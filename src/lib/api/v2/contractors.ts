@@ -121,6 +121,7 @@ export async function createContractorV2(
     throw new ApiV2Error("Destination country is required to register a foreign agency.", 400);
   }
 
+  const rawUserEmail = (payload.user_email || payload.email || "").trim().toLowerCase();
   const result = await requestV2<any>(
     "/api/method/agency_tracking.api.contractor.write?op=create_contractor",
     {
@@ -128,7 +129,7 @@ export async function createContractorV2(
       body: {
         contractor_name: payload.contractor_name || payload.company_name,
         country: payload.country.trim(),
-        user_email: payload.user_email || payload.email,
+        user_email: rawUserEmail,
         user_first_name: payload.user_first_name || payload.contact_person,
         ...(payload.communication_manager ? { communication_manager: payload.communication_manager } : {}),
         ...(payload.notes?.trim() ? { notes: payload.notes.trim() } : {}),
@@ -173,7 +174,7 @@ export async function updateContractorV2(
         communication_manager: payload.communication_manager,
         phone: payload.phone,
         whatsapp: payload.whatsapp,
-        ...(payload.email ? { email: payload.email.trim(), user_email: payload.email.trim() } : {}),
+        ...(payload.email ? { email: payload.email.trim() } : {}),
         // Staff notes (blank clears them).
         ...(payload.notes !== undefined ? { notes: payload.notes ?? "" } : {}),
         ...(payload.batch_mode !== undefined ? { batch_mode: payload.batch_mode } : {}),

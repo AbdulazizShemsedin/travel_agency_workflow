@@ -15,6 +15,7 @@
 
 import { requestV2, ApiV2Error, isV1Unavailable } from "./client";
 import { cleanFileId } from "./documents";
+import { formatLocalIsoDate, resolveSelectedMedicalEligibility } from "./medical";
 
 export type V2PlacementStatus =
   | "Requested"
@@ -651,6 +652,8 @@ export async function updatePlacementParsedFieldsV2(
     visa_reference_number?: string;
     contract_number?: string;
     contract_signed_date?: string;
+    contract_salary_amount?: string | number;
+    contract_salary_currency?: string;
     employer_name?: string;
     employer_national_id?: string;
     employer_address?: string;
@@ -663,10 +666,57 @@ export async function updatePlacementParsedFieldsV2(
     [key: string]: any;
   }
 ): Promise<V2PlacementRecord> {
+  const ALLOWED_PARSED_PROPS = new Set([
+    "contract_duration",
+    "contract_end_date",
+    "contract_number",
+    "contract_salary_amount",
+    "contract_salary_currency",
+    "contract_signed_date",
+    "contract_start_date",
+    "employer_address",
+    "employer_alt_phone",
+    "employer_city",
+    "employer_house_number",
+    "employer_name",
+    "employer_national_id",
+    "employer_phone",
+    "employment_site",
+    "kuwait_agency_license",
+    "kuwait_agency_name",
+    "saudi_agency_license",
+    "saudi_agency_name",
+    "sponsor_civil_id",
+    "sponsor_name",
+    "visa_expiry_date",
+    "visa_issue_date",
+    "visa_number",
+    "visa_reference_number",
+    "visa_type",
+  ]);
+
+  const ALIAS_MAP: Record<string, string> = {
+    salary_amount: "contract_salary_amount",
+    salary: "contract_salary_amount",
+    salary_currency: "contract_salary_currency",
+    currency: "contract_salary_currency",
+    contract_date: "contract_signed_date",
+    signed_date: "contract_signed_date",
+    sponsor_id: "employer_national_id",
+    employer_id: "employer_national_id",
+    civil_id: "sponsor_civil_id",
+    work_site: "employment_site",
+    duration: "contract_duration",
+    contract_period: "contract_duration",
+  };
+
   const cleanFields: Record<string, any> = {};
   for (const [k, v] of Object.entries(fields)) {
-    if (v !== undefined && v !== null) {
-      cleanFields[k] = typeof v === "string" ? v.trim() : v;
+    if (v !== undefined && v !== null && v !== "") {
+      const canonicalKey = ALIAS_MAP[k] || k;
+      if (ALLOWED_PARSED_PROPS.has(canonicalKey)) {
+        cleanFields[canonicalKey] = typeof v === "string" ? v.trim() : v;
+      }
     }
   }
 
@@ -921,6 +971,258 @@ export async function makeApplicantAvailableV2(
       },
     }
   );
+}
+
+export interface PlacementDocumentReadiness {
+  isKuwait: boolean;
+  hasContract: boolean;
+  hasKuwaitVisa: boolean;
+  hasRequiredDocument: boolean;
+}
+
+type UnknownRecord = Record<string, unknown>;
+
+function firstTruthyString(...values: unknown[]): string | null {
+  for (const val of values) {
+    if (typeof val === "string" && val.trim()) return val;
+    if (typeof val === "number") return String(val);
+  }
+  return null;
+}
+
+/**
+ * Determines whether a placement has the contract or (for Kuwait) eVisa
+ * document/details required to proceed cleanly from Selected -> Processing.
+ */
+export function resolvePlacementDocumentReadiness(
+  applicant?: UnknownRecord | null,
+  plcRecord?: UnknownRecord | null
+): PlacementDocumentReadiness {
+  const effectiveContractFile = firstTruthyString(
+    applicant?.contract_file_url,
+    applicant?.contract_doc_url,
+    applicant?.contract_file,
+    plcRecord?.contract_file,
+    plcRecord?.contract_file_url
+  );
+  const effectiveContractDate = firstTruthyString(
+    applicant?.contract_signed_date,
+    applicant?.contract_date,
+    plcRecord?.contract_signed_date
+  );
+  const effectiveContractNo = firstTruthyString(
+    applicant?.contract_number,
+    applicant?.contract_no,
+    plcRecord?.contract_number,
+    plcRecord?.contract_no
+  );
+
+  const isKuwait = String(
+    applicant?.destination_country ||
+      applicant?.country ||
+      plcRecord?.destination_country ||
+      ""
+  )
+    .toLowerCase()
+    .includes("kuwait");
+
+  const hasContract = Boolean(
+    effectiveContractNo ||
+      effectiveContractFile ||
+      (isKuwait &&
+        (effectiveContractDate ||
+          applicant?.employment_site ||
+          plcRecord?.employment_site))
+  );
+
+  const hasKuwaitVisa = Boolean(
+    isKuwait &&
+      (plcRecord?.visa_file ||
+        plcRecord?.visa_file_url ||
+        applicant?.visa_file ||
+        applicant?.visa_file_url ||
+        plcRecord?.visa_number ||
+        plcRecord?.visa_no ||
+        plcRecord?.visa_reference_number ||
+        plcRecord?.visa_issue_date ||
+        plcRecord?.visa_expiry_date)
+  );
+
+  return {
+    isKuwait,
+    hasContract,
+    hasKuwaitVisa,
+    hasRequiredDocument: Boolean(hasContract || hasKuwaitVisa),
+  };
+}
+
+export interface AdvanceToProcessingOptions {
+  placementName: string;
+  applicant?: UnknownRecord | null;
+  placement?: UnknownRecord | null;
+}
+
+function isSelectedMedicalPendingGateError(err: unknown): boolean {
+  const errObj = (err && typeof err === "object" ? err : null) as UnknownRecord | null;
+  const msg = String(errObj?.message || err || "").toLowerCase();
+  const statusCode = errObj?.statusCode;
+  if (statusCode !== undefined && statusCode !== 417 && statusCode !== 400) {
+    return false;
+  }
+  return (
+    msg.includes("medical") &&
+    (msg.includes("selected") || msg.includes("pending") || msg.includes("fit"))
+  );
+}
+
+/**
+ * Advances a Selected placement to Processing.
+ * First attempts the direct backend advance_placement RPC; if the backend
+ * requires an explicit Selected-stage medical result while the candidate
+ * already holds an unexpired Registration FIT medical, records that FIT
+ * result via record_selected_medical_result and retries advancing cleanly.
+ */
+export async function advancePlacementToProcessingWithMedicalSyncV2({
+  placementName,
+  applicant,
+  placement,
+}: AdvanceToProcessingOptions): Promise<Record<string, unknown>> {
+  try {
+    return await advancePlacementV2(placementName, "Processing");
+  } catch (err) {
+    const eligibility = resolveSelectedMedicalEligibility(applicant, placement);
+    const canSyncRegistrationFit =
+      eligibility.isEligible &&
+      eligibility.coveredByRegistrationMedical &&
+      placement?.medical_selected_status !== "FIT" &&
+      isSelectedMedicalPendingGateError(err);
+
+    if (!canSyncRegistrationFit) {
+      throw err;
+    }
+
+    const examDate =
+      firstTruthyString(
+        placement?.medical_selected_examination_date,
+        eligibility.examDate,
+        applicant?.medical_issue_date,
+        applicant?.exam_date
+      ) || formatLocalIsoDate();
+    const expiryDate =
+      firstTruthyString(
+        placement?.medical_selected_expiry_date,
+        eligibility.expiryDate,
+        applicant?.medical_expiry_date
+      ) || undefined;
+
+    await recordSelectedMedicalResultV2(placementName, "FIT", examDate, expiryDate);
+    return await advancePlacementV2(placementName, "Processing");
+  }
+}
+
+export interface AdvanceToDepartedOptions {
+  placementName: string;
+  currentStatus?: string | null;
+  ticketNumber?: string | null;
+  flightDate?: string | null;
+  flightTime?: string | null;
+  ticketCost?: number;
+  medical2Status?: string | null;
+  ensureMedical2Fit?: boolean;
+  allowFallbackTicketNumber?: boolean;
+}
+
+/**
+ * Transitions a Placement to Departed along the authoritative state machine:
+ * Stamped -> (record_ticket_details if needed) -> Ticketed -> (Medical 2 FIT if needed) -> Departed.
+ * Reads live Placement state from getPlacementV2 first so stale UI state never
+ * skips Stamped -> Ticketed and throws "Cannot move Placement from 'Stamped' to 'Departed'".
+ */
+export async function advancePlacementToDepartedV2({
+  placementName,
+  currentStatus,
+  ticketNumber,
+  flightDate,
+  flightTime,
+  ticketCost,
+  medical2Status,
+  ensureMedical2Fit = false,
+  allowFallbackTicketNumber = false,
+}: AdvanceToDepartedOptions): Promise<Record<string, unknown>> {
+  let livePlacement: V2PlacementRecord | null = null;
+  try {
+    livePlacement = await getPlacementV2(placementName);
+  } catch {
+    livePlacement = null;
+  }
+
+  let status = String(livePlacement?.status || currentStatus || "").trim();
+  if (status === "Departed") {
+    return (livePlacement as Record<string, unknown>) || { name: placementName, status: "Departed" };
+  }
+  if (status === "Cancelled") {
+    throw new Error(`Placement ${placementName} is Cancelled and cannot be moved to Departed.`);
+  }
+
+  const sanitizeDisplayPlaceholder = (val?: string | null) => {
+    const trimmed = String(val || "").trim();
+    return trimmed === "—" || trimmed === "-" ? "" : trimmed;
+  };
+
+  const providedTicket = sanitizeDisplayPlaceholder(ticketNumber);
+  const serverTicket = sanitizeDisplayPlaceholder(livePlacement?.ticket_number);
+  const providedFlightDate = sanitizeDisplayPlaceholder(flightDate);
+  const serverFlightDate = sanitizeDisplayPlaceholder(
+    String(livePlacement?.flight_date || "").split(" ")[0]
+  );
+  const providedFlightTime = sanitizeDisplayPlaceholder(flightTime);
+  const serverFlightTime = sanitizeDisplayPlaceholder((livePlacement as any)?.flight_time);
+
+  if (status.toLowerCase() === "stamped") {
+    const effectiveTicket =
+      providedTicket || serverTicket || (allowFallbackTicketNumber ? "TKT-PENDING" : "");
+    if (!effectiveTicket) {
+      throw new Error(
+        `Ticket number is required before moving Placement ${placementName} from Stamped to Ticketed and Departed.`
+      );
+    }
+    const effectiveFlightDate = providedFlightDate || serverFlightDate || formatLocalIsoDate();
+    const needsTicketWrite =
+      !serverTicket ||
+      (providedTicket && providedTicket !== serverTicket) ||
+      (providedFlightDate && providedFlightDate !== serverFlightDate) ||
+      (typeof ticketCost === "number" && ticketCost > 0) ||
+      Boolean(providedFlightTime && providedFlightTime !== serverFlightTime);
+
+    if (needsTicketWrite) {
+      await recordTicketDetailsV2(
+        placementName,
+        effectiveTicket,
+        effectiveFlightDate,
+        ticketCost,
+        providedFlightTime || undefined
+      );
+    }
+
+    const ticketedPlc = await advancePlacementV2(placementName, "Ticketed");
+    status = String(ticketedPlc?.status || "Ticketed").trim();
+  }
+
+  const liveMed2 = String(livePlacement?.medical_2_status || medical2Status || "")
+    .toUpperCase()
+    .trim();
+  if (liveMed2 === "UNFIT") {
+    throw new Error("Cannot depart candidate: Medical 2 result is UNFIT.");
+  }
+  if (ensureMedical2Fit && liveMed2 !== "FIT") {
+    await recordPredepartureMedicalResultV2(placementName, "FIT");
+  }
+
+  if (status.toLowerCase() === "stamped") {
+    throw new Error(`Placement ${placementName} must reach Ticketed before moving to Departed.`);
+  }
+
+  return await advancePlacementV2(placementName, "Departed");
 }
 
 

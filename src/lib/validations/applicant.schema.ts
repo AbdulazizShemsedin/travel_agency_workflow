@@ -289,6 +289,7 @@ export const baseApplicantSchema = z.object({
   original_id_scan: optionalString,
 
   // Video & Intro Attachments
+  experience_video: optionalString,
   video_url: optionalString,
   intro_video: optionalString,
   video: optionalString,

@@ -72,6 +72,7 @@ import {
 import {
   recordTicketDetailsV2,
   advancePlacementV2,
+  advancePlacementToDepartedV2,
   updatePlacementParsedFieldsV2,
   recordPredepartureMedicalResultV2,
   setTicketingRemarksV2,
@@ -1234,15 +1235,16 @@ export function FollowUpWorkspace({
         const placementName = row.placementName || row.placementId || row.dsrName;
         if (!placementName) throw new Error("Placement record not found.");
 
-        const currentStatus = (row.rawPlacement?.status || row.stage || "").toLowerCase();
-        if (currentStatus === "stamped") {
-          try {
-            await advancePlacementV2(placementName, "Ticketed");
-          } catch (advTicketErr) {
-            console.warn("Could not auto-advance to Ticketed before Departed:", advTicketErr);
-          }
-        }
-        await advancePlacementV2(placementName, "Departed");
+        await advancePlacementToDepartedV2({
+          placementName,
+          currentStatus: row.placementStatus || row.plc?.status || row.stageStatus,
+          ticketNumber: row.ticketNumber,
+          flightDate: row.flightDate,
+          flightTime: row.flightTime,
+          medical2Status: row.medical2Status,
+          ensureMedical2Fit: row.medical2Status !== "UNFIT",
+          allowFallbackTicketNumber: true,
+        });
         await handleMutationSuccess(`Candidate ${row.fullName} marked as Departed`);
         setStageModalState(null);
       }
@@ -1490,18 +1492,27 @@ export function FollowUpWorkspace({
         stageDetailsSaved = true;
 
         if (andComplete || formDepartureStatus === "Departed") {
-          const currentStatus = (row.rawPlacement?.status || row.stage || "").toLowerCase();
-          if (currentStatus === "stamped") {
-            try {
-              await advancePlacementV2(placementName, "Ticketed");
-            } catch (advTicketErr) {
-              console.warn("Could not auto-advance to Ticketed before Departed:", advTicketErr);
-            }
-          }
-          await advancePlacementV2(placementName, "Departed");
+          await advancePlacementToDepartedV2({
+            placementName,
+            currentStatus: row.placementStatus || row.plc?.status || row.stageStatus,
+            ticketNumber: formTicketNumber.trim() || row.ticketNumber,
+            flightDate: formDepartureDate || row.flightDate,
+            flightTime: formDepartureTime || row.flightTime,
+            medical2Status: formMedical2Status || row.medical2Status,
+            ensureMedical2Fit: (formMedical2Status || row.medical2Status) !== "UNFIT",
+            allowFallbackTicketNumber: true,
+          });
           await handleMutationSuccess(`Candidate ${row.fullName} marked as Departed`);
           setStageModalState(null);
         } else {
+          if (
+            formDepartureStatus === "Ticketed" &&
+            formTicketNumber.trim() &&
+            formDepartureDate &&
+            String(row.placementStatus || row.plc?.status || "").trim().toLowerCase() === "stamped"
+          ) {
+            await advancePlacementV2(placementName, "Ticketed");
+          }
           await handleMutationSuccess(`Departure ticket details saved for ${row.fullName}`);
           setStageModalState(null);
         }
@@ -1924,22 +1935,24 @@ export function FollowUpWorkspace({
   return (
     <>
       {/* LEVEL 1: Compact Main Follow-up Table */}
-      <OperationalTable
-        title="Follow-up Tracking"
-        subtitle="Operational summary workspace for later workflow stages (LMIS, Taeshir, Embassy, Medical 2, Departure)."
-        columns={columns}
-        data={filteredData}
-        isLoading={isLoading}
-        onRowClick={(row) => {
-          router.push(`/applicants/${encodeURIComponent(row.applicantId)}/follow-up`);
-        }}
-        onRefresh={onRefresh}
-        corridorFilter={corridorFilter}
-        onCorridorChange={onCorridorChange}
-        availableCorridors={availableCorridors}
-        hideStatusFilter={true}
-        extraHeaderActions={extraHeaderControls}
-      />
+      <div data-tour="followup-workspace-table">
+        <OperationalTable
+          title="Follow-up Tracking"
+          subtitle="Operational summary workspace for later workflow stages (LMIS, Taeshir, Embassy, Medical 2, Departure)."
+          columns={columns}
+          data={filteredData}
+          isLoading={isLoading}
+          onRowClick={(row) => {
+            router.push(`/applicants/${encodeURIComponent(row.applicantId)}/follow-up`);
+          }}
+          onRefresh={onRefresh}
+          corridorFilter={corridorFilter}
+          onCorridorChange={onCorridorChange}
+          availableCorridors={availableCorridors}
+          hideStatusFilter={true}
+          extraHeaderActions={extraHeaderControls}
+        />
+      </div>
 
       {/* Quick In-Table LMIS Rejection Reasons Dialog */}
       <Dialog

@@ -51,7 +51,12 @@ import {
 } from "@/lib/api/v2/applicants";
 import { sendApplicantToExtension } from "@/lib/extensionBridge";
 import { generateCvV2, renderCvPdfV2 } from "@/lib/api/v2/cv";
-import { recordSelectedMedicalResultV2, clearSelectedMedicalResultV2, advancePlacementV2 } from "@/lib/api/v2/placements";
+import {
+  recordSelectedMedicalResultV2,
+  clearSelectedMedicalResultV2,
+  advancePlacementToProcessingWithMedicalSyncV2,
+  resolvePlacementDocumentReadiness,
+} from "@/lib/api/v2/placements";
 import { TicketingDepartureModal } from "@/components/applicant/TicketingDepartureModal";
 import { MuayenaPlacementModal } from "@/components/applicant/MuayenaPlacementModal";
 import { SelectForAgencyModal } from "@/components/applicant/SelectForAgencyModal";
@@ -75,7 +80,7 @@ import { AssignEmployeeModal } from "./AssignEmployeeModal";
 import { SimpleSelect } from "@/components/ui/select";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { extractRoleName } from "@/lib/auth/permissions";
-import { resolveEffectiveMedical } from "@/lib/api/v2/medical";
+import { getCalendarDaysRemaining, resolveEffectiveMedical, resolveSelectedMedicalEligibility } from "@/lib/api/v2/medical";
 import { isRoleReadOnly } from "@/lib/auth/v2Roles";
 import { cn } from "@/lib/utils";
 
@@ -175,7 +180,8 @@ function stepStatusClass(status?: string | null): string {
 /** Days remaining from today to a target date (positive = future, negative = past) */
 function daysRemaining(targetDate?: string | null): string {
   if (!targetDate) return "—";
-  const diff = Math.floor((new Date(targetDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+  const diff = getCalendarDaysRemaining(targetDate);
+  if (diff === null) return "—";
   if (diff === 0) return "TODAY";
   if (diff > 0) return `${diff} DAYS LEFT`;
   return `${Math.abs(diff)} DAYS AGO`;
@@ -353,7 +359,7 @@ export function ApplicantTable() {
   });
 
   // Join active-placement derived fields onto each applicant row.
-  const { data: placementsData = [] } = useQuery({
+  const { data: placementsData = [], refetch: refetchPlacementsJoin } = useQuery({
     queryKey: ["applicants-placement-join"],
     // The badge shows the case's status (a worker's own status stays "CV Generated" for the whole
     // case), so load as many cases as one /v1 page allows: with the default 100, an older case
@@ -502,12 +508,27 @@ export function ApplicantTable() {
 
   // Inline Advance to Processing mutation
   const advanceToProcessingMutation = useMutation({
-    mutationFn: async (placementName: string) => {
-      return advancePlacementV2(placementName, "Processing");
+    mutationFn: async (
+      input:
+        | string
+        | {
+            placementName: string;
+            applicant?: Record<string, unknown> | null;
+            placement?: Record<string, unknown> | null;
+          }
+    ) => {
+      const payload =
+        typeof input === "string" ? { placementName: input } : input;
+      return advancePlacementToProcessingWithMedicalSyncV2(payload);
     },
-    onSuccess: (_data, placementName) => {
+    onSuccess: (_data, input) => {
+      const placementName =
+        typeof input === "string" ? input : input.placementName;
       queryClient.invalidateQueries({ queryKey: ["applicants-placement-join"] });
       queryClient.invalidateQueries({ queryKey: ["applicants"] });
+      queryClient.invalidateQueries({ queryKey: ["placements"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-clearance-steps"] });
+      queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
       toast.success("Placement advanced to Processing.", {
         description: `Placement ${placementName} is now in the Processing stage.`,
       });
@@ -1244,42 +1265,21 @@ export function ApplicantTable() {
                   const plcRecord = plcName ? placementByName.get(plcName) : undefined;
                   const clrSteps = plcName ? (clearanceByPlacement.get(plcName) || {}) : {};
 
-                  const effectiveContractFile =
-                    contractFileUrl ||
-                    plcRecord?.contract_file ||
-                    (plcRecord as any)?.contract_file_url ||
-                    null;
-                  const effectiveContractDate =
-                    contractDate ||
-                    plcRecord?.contract_signed_date ||
-                    null;
-                  const effectiveContractNo =
-                    contractNo ||
-                    plcRecord?.contract_number ||
-                    (plcRecord as any)?.contract_no ||
-                    null;
+                  const docReadiness = resolvePlacementDocumentReadiness(applicant, plcRecord);
+                  const isKuwaitRow = docReadiness.isKuwait;
+                  const hasContract = docReadiness.hasContract;
+                  const hasKuwaitVisa = docReadiness.hasKuwaitVisa;
+                  const hasRequiredPlacementDoc = docReadiness.hasRequiredDocument;
 
-                  const isKuwaitRow =
-                    (applicant.destination_country || (applicant as any).country || plcRecord?.destination_country || "")
-                      .toLowerCase()
-                      .includes("kuwait");
-
-                  const hasContract = Boolean(
-                    effectiveContractNo ||
-                    effectiveContractFile ||
-                    (isKuwaitRow && (effectiveContractDate || (applicant as any).employment_site || plcRecord?.employment_site))
-                  );
-
-                  // Authoritative hierarchical medical resolution
+                  // Authoritative hierarchical medical resolution & Selected -> Processing gate check
                   const effectiveMedical = resolveEffectiveMedical(applicant, plcRecord);
+                  const selectedMedicalEligibility = resolveSelectedMedicalEligibility(applicant, plcRecord);
                   const medicalStatus = effectiveMedical.status;
                   const examDate = effectiveMedical.examDate;
                   const examExpiry = effectiveMedical.expiryDate;
 
-                  // Check if Selected medical gate is satisfied (FIT)
-                  const isMedicalFit =
-                    plcRecord?.medical_selected_status === "FIT" ||
-                    medicalStatus === "FIT";
+                  // Check if Selected medical gate is satisfied (Selected FIT or unexpired Registration FIT with expiry >= today)
+                  const isMedicalFit = selectedMedicalEligibility.isEligible;
 
                   const teshirStatus = (clrSteps as any).teshir?.status || null;
                   const injazStatus = (clrSteps as any).injaz?.status || null;
@@ -1414,7 +1414,14 @@ export function ApplicantTable() {
                       </td>
 
                       {/* Medical Status */}
-                      <td className="px-1 py-2 xl:py-2.5 text-center text-xs xl:text-[12px] truncate border-r border-slate-100 dark:border-[#1e1e26]">
+                      <td
+                        className="px-1 py-2 xl:py-2.5 text-center text-xs xl:text-[12px] truncate border-r border-slate-100 dark:border-[#1e1e26]"
+                        title={
+                          stage === "Selected"
+                            ? `${selectedMedicalEligibility.summaryTitle}: ${selectedMedicalEligibility.summaryDetail}`
+                            : undefined
+                        }
+                      >
                         <span className={medicalClass}>
                           {medicalStatus || "—"}
                         </span>
@@ -1437,7 +1444,7 @@ export function ApplicantTable() {
                           <span
                             className={cn(
                               "font-semibold text-[10.5px] xl:text-[11px]",
-                              new Date(examExpiry) > new Date()
+                              (getCalendarDaysRemaining(examExpiry) ?? -1) >= 0
                                 ? "text-emerald-700 dark:text-emerald-400"
                                 : "text-rose-600 dark:text-rose-400"
                             )}
@@ -1505,26 +1512,22 @@ export function ApplicantTable() {
                             </button>
                           )}
 
-                          {/* Muayena Track — Create Muayena Placement */}
+                          {/* Muayena Track — Upload Contract / Doc */}
                           {Boolean(
                             (applicant.entry_track === "Muayena" || applicant.applicant_type === "Muayena" || Boolean((applicant as any).is_muayena)) &&
                             !(applicant as any)._activePlacementName &&
                             canCreateMuayena &&
                             (stage === "Draft" || stage === "Registered")
                           ) && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setMuayenaTargetApplicant(applicant);
-                                setIsMuayenaModalOpen(true);
-                              }}
-                              className="hidden 2xl:inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold text-emerald-950 dark:text-emerald-200 bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950/80 dark:hover:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 transition cursor-pointer shadow-2xs"
-                              title="Create Muayena Placement directly with foreign agency"
+                            <Link
+                              href={`/applicants/${encodeURIComponent(applicant.name)}/contractor-doc`}
+                              onClick={(e) => e.stopPropagation()}
+                              className="hidden 2xl:inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold text-amber-950 dark:text-amber-200 bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/80 dark:hover:bg-amber-900 border border-amber-300 dark:border-amber-700 transition cursor-pointer shadow-2xs"
+                              title="Upload bilateral contract for Muayena candidate"
                             >
-                              <Building2 className="h-2.5 w-2.5 text-emerald-700 dark:text-emerald-400" />
-                              <span>Muayena</span>
-                            </button>
+                              <FileText className="h-2.5 w-2.5 text-amber-700 dark:text-amber-400" />
+                              <span>Doc</span>
+                            </Link>
                           )}
 
                           {/* Generate CV — shown for Registered stage while CV not yet generated (Standard track only; Muayena skips CV) */}
@@ -1588,15 +1591,21 @@ export function ApplicantTable() {
                               href={`/applicants/${encodeURIComponent(applicant.name)}/contractor-doc`}
                               onClick={(e) => e.stopPropagation()}
                               className="hidden 2xl:inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold text-amber-950 dark:text-amber-200 bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/80 dark:hover:bg-amber-900 border border-amber-300 dark:border-amber-700 transition cursor-pointer shadow-2xs"
-                              title={hasContract ? "View signed bilateral employment contract" : "Generate/Upload bilateral contract"}
+                              title={
+                                hasContract
+                                  ? "View signed bilateral employment contract"
+                                  : hasKuwaitVisa
+                                    ? "View Kuwait eVisa & placement documents"
+                                    : "Generate/Upload bilateral contract"
+                              }
                             >
                               <FileText className="h-2.5 w-2.5 text-amber-700 dark:text-amber-400" />
-                              <span>{hasContract ? "Contract" : "Doc"}</span>
+                              <span>{hasContract ? "Contract" : hasKuwaitVisa ? "eVisa" : "Doc"}</span>
                             </Link>
                           )}
 
-                          {/* Record Medical — Selected stage, opens inline modal only if NOT yet recorded on placement */}
-                          {stage === "Selected" && (applicant as any)._activePlacementName && (plcRecord?.medical_selected_status !== "FIT" && plcRecord?.medical_selected_status !== "UNFIT") && (
+                          {/* Record Medical — Selected stage, opens inline modal only if no valid FIT/UNFIT result covers Selected stage */}
+                          {stage === "Selected" && (applicant as any)._activePlacementName && !isMedicalFit && medicalStatus !== "UNFIT" && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1609,24 +1618,32 @@ export function ApplicantTable() {
                                 setIsMedicalModalOpen(true);
                               }}
                               className="hidden 2xl:inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold border transition cursor-pointer shadow-2xs text-rose-800 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border-rose-300 dark:border-rose-700"
-                              title="Record Medical Status (FIT / UNFIT)"
+                              title={selectedMedicalEligibility.summaryDetail || "Record Medical Status (FIT / UNFIT)"}
                             >
                               <HeartPulse className="h-2.5 w-2.5 text-rose-500" />
                               <span>Medical</span>
                             </button>
                           )}
 
-                          {/* Advance to Processing — Selected stage with contract + FIT medical */}
-                          {stage === "Selected" && (applicant as any)._activePlacementName && hasContract && isMedicalFit && !isStaffReadOnly && (
+                          {/* Advance to Processing — Selected stage with contract or Kuwait eVisa + valid FIT medical */}
+                          {stage === "Selected" && (applicant as any)._activePlacementName && hasRequiredPlacementDoc && isMedicalFit && !isStaffReadOnly && (
                             <button
                               type="button"
                               disabled={advanceToProcessingMutation.isPending}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                advanceToProcessingMutation.mutate((applicant as any)._activePlacementName);
+                                advanceToProcessingMutation.mutate({
+                                  placementName: (applicant as any)._activePlacementName,
+                                  applicant,
+                                  placement: plcRecord,
+                                });
                               }}
                               className="hidden 2xl:inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold text-blue-950 dark:text-blue-200 bg-blue-100 hover:bg-blue-200 dark:bg-blue-950/80 dark:hover:bg-blue-900 border border-blue-300 dark:border-blue-700 transition cursor-pointer shadow-2xs disabled:opacity-60 disabled:cursor-not-allowed"
-                              title="Advance this placement to Processing stage"
+                              title={
+                                selectedMedicalEligibility.coveredByRegistrationMedical
+                                  ? `Proceed to Processing (${selectedMedicalEligibility.summaryTitle}: ${selectedMedicalEligibility.summaryDetail})`
+                                  : "Proceed to Processing stage"
+                              }
                             >
                               {advanceToProcessingMutation.isPending ? (
                                 <Loader2 className="h-2.5 w-2.5 animate-spin text-blue-600" />
@@ -1730,7 +1747,7 @@ export function ApplicantTable() {
                                 setManageBanActiveRecord(activeBan || null);
                                 setIsManageBanModalOpen(true);
                               }}
-                              className="hidden 2xl:inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold text-rose-950 dark:text-rose-200 bg-rose-100 hover:bg-rose-200 dark:bg-rose-950/80 dark:hover:bg-rose-900 border border-rose-300 dark:border-rose-700 transition cursor-pointer shadow-2xs"
+                              className="inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold text-rose-950 dark:text-rose-200 bg-rose-100 hover:bg-rose-200 dark:bg-rose-950/80 dark:hover:bg-rose-900 border border-rose-300 dark:border-rose-700 transition cursor-pointer shadow-2xs"
                               title={`Manage country ban details and exception requests for ${activeBan?.country || "restricted destination"}`}
                             >
                               <ShieldAlert className="h-2.5 w-2.5 text-rose-700 dark:text-rose-400" />
@@ -1856,7 +1873,7 @@ export function ApplicantTable() {
                                     className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-slate-700 dark:text-zinc-200 hover:bg-amber-50 hover:text-amber-700 dark:hover:bg-amber-950/40 dark:hover:text-amber-300 transition"
                                   >
                                     <FileText className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-                                    <span>{hasContract ? "View Contract" : "Contract Doc"}</span>
+                                    <span>{hasContract ? "View Contract" : hasKuwaitVisa ? "View eVisa" : "Contract Doc"}</span>
                                   </Link>
                                 )}
 
@@ -1877,7 +1894,7 @@ export function ApplicantTable() {
                                   >
                                     <HeartPulse className="h-3.5 w-3.5 text-rose-500" />
                                     <span>
-                                      {plcRecord?.medical_selected_status === "FIT" || plcRecord?.medical_selected_status === "UNFIT"
+                                      {isMedicalFit || medicalStatus === "UNFIT"
                                         ? "Update Medical (FIT/UNFIT)"
                                         : "Record Medical (FIT/UNFIT)"}
                                     </span>
@@ -1885,13 +1902,17 @@ export function ApplicantTable() {
                                 )}
 
                                 {/* Advance to Processing (Selected stage) */}
-                                {stage === "Selected" && (applicant as any)._activePlacementName && hasContract && isMedicalFit && !isStaffReadOnly && (
+                                {stage === "Selected" && (applicant as any)._activePlacementName && hasRequiredPlacementDoc && isMedicalFit && !isStaffReadOnly && (
                                   <button
                                     type="button"
                                     disabled={advanceToProcessingMutation.isPending}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      advanceToProcessingMutation.mutate((applicant as any)._activePlacementName);
+                                      advanceToProcessingMutation.mutate({
+                                        placementName: (applicant as any)._activePlacementName,
+                                        applicant,
+                                        placement: plcRecord,
+                                      });
                                     }}
                                     className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition disabled:opacity-60 cursor-pointer"
                                   >
@@ -1970,24 +1991,19 @@ export function ApplicantTable() {
                                   </button>
                                 )}
 
-                                {/* Create Muayena Placement */}
+                                {/* Muayena Track — Upload Contract */}
                                 {Boolean(
                                   (applicant.entry_track === "Muayena" || applicant.applicant_type === "Muayena" || Boolean((applicant as any).is_muayena)) &&
                                   !(applicant as any)._activePlacementName &&
                                   canCreateMuayena
                                 ) && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setMuayenaTargetApplicant(applicant);
-                                      setIsMuayenaModalOpen(true);
-                                    }}
-                                    className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition"
+                                  <Link
+                                    href={`/applicants/${encodeURIComponent(applicant.name)}/contractor-doc`}
+                                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 transition"
                                   >
-                                    <Building2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                                    <span>Create Muayena Placement</span>
-                                  </button>
+                                    <FileText className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                                    <span>Upload Contract (Muayena)</span>
+                                  </Link>
                                 )}
 
                                 {/* Reschedule Flight */}
@@ -2644,6 +2660,7 @@ export function ApplicantTable() {
           applicant={selectAgencyTargetApplicant}
           onSuccess={() => {
             refetchApplicants();
+            refetchPlacementsJoin();
           }}
         />
       )}

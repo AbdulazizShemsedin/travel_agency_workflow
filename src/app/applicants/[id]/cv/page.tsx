@@ -703,7 +703,13 @@ export default function CandidateCvPreviewPage() {
                   </tr>
                   <tr className="border-t border-black">
                     <td className="py-0.5 px-2 font-bold border-r border-black">No. of Children</td>
-                    <td className="py-0.5 px-2 font-bold text-center">{applicant.number_of_children ?? applicant.children_count ?? ""}</td>
+                    <td className="py-0.5 px-2 font-bold text-center">
+                      {applicant.children !== undefined &&
+                      applicant.children !== null &&
+                      String(applicant.children).trim() !== ""
+                        ? applicant.children
+                        : (applicant.number_of_children ?? applicant.children_count ?? "")}
+                    </td>
                     <td className="py-0.5 px-2 text-right font-arabic border-l border-black" dir="rtl">عدد الاطفال</td>
                   </tr>
                   <tr className="border-t border-black">

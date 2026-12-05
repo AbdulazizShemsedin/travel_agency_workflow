@@ -355,7 +355,7 @@ export function RoleWorkspaceContainer() {
       {/* Operational Workspace Navigation Tabs                         */}
       {/* ------------------------------------------------------------- */}
       {availableTabs.length > 1 && (
-        <div data-tour="applicants-workspace-tabs" className="flex items-center gap-1 overflow-x-auto lg:overflow-x-hidden pb-0.5 border-b border-slate-200 dark:border-[#272730] scrollbar-none shrink-0">
+        <div data-tour="applicants-workspace-tabs" className="flex items-center gap-1 overflow-x-auto pb-1 border-b border-slate-200 dark:border-[#272730] scrollbar-thin shrink-0">
           {availableTabs.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -487,7 +487,7 @@ export function RoleWorkspaceContainer() {
         )}
 
         {activeTab === "ban_requests" && isTabAllowed && (
-          <div className="w-full h-full min-h-0 flex flex-col">
+          <div data-tour="ban-requests-workspace-table" className="w-full h-full min-h-0 flex flex-col">
             <CountryBanRequestsWorkspace onRefresh={refetch} />
           </div>
         )}

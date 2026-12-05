@@ -4,6 +4,7 @@ import * as React from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { loginUser, logoutUser, getLoggedUser, fetchCurrentUserContext, AuthUser } from "@/lib/api/auth";
+import { ApiV2Error } from "@/lib/api/v2/client";
 import { hasRole, hasAnyRole, hasAllRoles, can, PermissionAction, ROUTE_PERMISSION_MAP, isPureForeignAgency } from "@/lib/auth/permissions";
 import { isDemoMode } from "@/lib/config/env";
 import { DEMO_USERS, DemoUserProfile } from "@/lib/demo/users";
@@ -127,27 +128,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     loadUserContext();
   }, [loadUserContext]);
 
+  const isForeignAgencySession = (u: AuthUser | null | undefined): boolean => {
+    if (!u) return false;
+    return isPureForeignAgency(u) || (u.is_internal_staff === false && Boolean(u.contractor));
+  };
+
   const login = async (email: string, pass: string) => {
     setIsLoading(true);
     try {
+      // Clear any previous session's cached queries before authenticating a different account
+      queryClient.clear();
       await loginUser(email, pass);
       // Retry fetching user context up to 3 times
       let userContext: AuthUser | null = null;
       for (let i = 0; i < 3; i++) {
-        userContext = await fetchCurrentUserContext();
+        userContext = await fetchCurrentUserContext({ throwOnUnexpectedError: true });
         if (userContext) break;
         await new Promise((r) => setTimeout(r, 500));
       }
       if (!userContext) {
-        // Fallback minimal info assuming login succeeded
-        userContext = {
-          email,
-          full_name: email,
-          roles: [],
-          is_internal_staff: true,
-          contractor: null,
-          enabled: true,
-        } as AuthUser;
+        throw new ApiV2Error(
+          "Sign-in was acknowledged, but your session could not be verified. Please ensure cookies are enabled and try again.",
+          401,
+          "SessionError"
+        );
       }
       setUser(userContext.email);
       setAuthUser(userContext);
@@ -162,11 +166,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else {
         setAgencyContext(null);
       }
-      // Redirect based on role
-      if (userContext.roles?.includes("Foreign Agency") && !userContext.is_internal_staff) {
-        router.push("/agent");
+      // Redirect based on authoritative role and portal context
+      if (isForeignAgencySession(userContext)) {
+        router.replace("/agent");
       } else {
-        router.push("/dashboard");
+        router.replace("/dashboard");
       }
       return userContext;
     } finally {
@@ -178,10 +182,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!authUser && pathname !== "/login" && !pathname.startsWith("/login")) {
         router.push("/login");
       } else if (authUser && (pathname === "/login" || pathname?.startsWith("/login"))) {
-        if (authUser.roles?.includes("Foreign Agency") && !authUser.is_internal_staff) {
-          router.push("/agent");
+        if (isForeignAgencySession(authUser)) {
+          router.replace("/agent");
         } else {
-          router.push("/dashboard");
+          router.replace("/dashboard");
         }
       }
     }

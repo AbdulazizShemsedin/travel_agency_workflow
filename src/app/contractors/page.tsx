@@ -100,6 +100,7 @@ export default function ContractorsPage() {
   const [confirmAgentPassword, setConfirmAgentPassword] = React.useState("");
   const [showAgentPassword, setShowAgentPassword] = React.useState(false);
   const [copiedCredentials, setCopiedCredentials] = React.useState(false);
+  const [copiedPasswordOnly, setCopiedPasswordOnly] = React.useState(false);
   const [justResetPassword, setJustResetPassword] = React.useState<string | null>(null);
   const [sessionPasswords, setSessionPasswords] = React.useState<Record<string, string>>({});
 
@@ -236,8 +237,6 @@ export default function ContractorsPage() {
               whatsapp: variables.values.whatsapp !== undefined ? variables.values.whatsapp : con.whatsapp,
               communication_manager: variables.values.communication_manager !== undefined ? variables.values.communication_manager : con.communication_manager,
               email: variables.values.email !== undefined ? variables.values.email : con.email,
-              user_email: variables.values.email !== undefined ? variables.values.email : con.user_email,
-              user: variables.values.email !== undefined ? variables.values.email : con.user,
               notes: variables.values.notes !== undefined ? variables.values.notes : con.notes,
             };
           }
@@ -272,7 +271,11 @@ export default function ContractorsPage() {
       });
       setAgentNewPassword("");
       setConfirmAgentPassword("");
-      toast.success("Agent portal password updated successfully!");
+      setCopiedCredentials(false);
+      setCopiedPasswordOnly(false);
+      toast.success("Password set successfully!", {
+        description: "Copy the password from the green panel now and share it securely with the agency.",
+      });
     },
     onError: (err: any) => {
       toast.error("Failed to update agent password", {
@@ -301,6 +304,7 @@ export default function ContractorsPage() {
     setConfirmAgentPassword("");
     setShowAgentPassword(false);
     setCopiedCredentials(false);
+    setCopiedPasswordOnly(false);
     const targetUser = (c.user || c.user_email || c.email || "").toLowerCase().trim();
     const cachedPwd = sessionPasswords[targetUser] || sessionPasswords[c.name] || null;
     setJustResetPassword(cachedPwd);
@@ -312,6 +316,7 @@ export default function ContractorsPage() {
     setConfirmAgentPassword("");
     setShowAgentPassword(false);
     setCopiedCredentials(false);
+    setCopiedPasswordOnly(false);
   };
 
   const handleGenerateRandomPassword = () => {
@@ -327,10 +332,21 @@ export default function ContractorsPage() {
 
   const handleCopyCredentials = () => {
     if (!credentialsContractor) return;
-    const loginUser = credentialsContractor.user || credentialsContractor.user_email || credentialsContractor.email || "";
+    if (agentNewPassword || confirmAgentPassword) {
+      toast.error("Update password first", {
+        description: "Click Update Password to save the new password on the server before copying credentials.",
+      });
+      return;
+    }
+    if (!justResetPassword) {
+      toast.info("Set a new password first", {
+        description: "Passwords are stored one-way and cannot be retrieved. Set a new password above first to copy credentials.",
+      });
+      return;
+    }
+    const loginUser = (credentialsContractor.user || credentialsContractor.user_email || credentialsContractor.email || "").trim();
     const portalUrl = typeof window !== "undefined" ? `${window.location.origin}/login` : "Portal Login";
-    const activePwd = justResetPassword || (agentNewPassword.trim() ? agentNewPassword : "(Existing password set - reset below to issue a new one)");
-    const text = `Foreign Agent Portal Credentials:\nAgency: ${credentialsContractor.contractor_name || credentialsContractor.name}\nURL: ${portalUrl}\nUsername: ${loginUser}\nPassword: ${activePwd}`;
+    const text = `Foreign Agent Portal Credentials:\nAgency: ${credentialsContractor.contractor_name || credentialsContractor.name}\nURL: ${portalUrl}\nUsername: ${loginUser}\nPassword: ${justResetPassword}`;
     navigator.clipboard.writeText(text);
     setCopiedCredentials(true);
     toast.success("Credentials copied to clipboard!");
@@ -364,7 +380,7 @@ export default function ContractorsPage() {
       contact_person: formData.contact_person.trim(),
       phone: formData.phone.trim(),
       whatsapp: (formData.whatsapp || formData.phone).trim(),
-      email: formData.email.trim(),
+      email: formData.email.trim().toLowerCase(),
       active_status: 1,
       notes: formData.notes.trim(),
     });
@@ -919,9 +935,28 @@ export default function ContractorsPage() {
                 </div>
               </div>
 
+              {(editingContractor.user || editingContractor.user_email) && (
+                <div className="space-y-1">
+                  <Label htmlFor="edit_login_user" className="text-xs font-semibold">
+                    Portal Login Username / Account
+                  </Label>
+                  <Input
+                    id="edit_login_user"
+                    type="text"
+                    readOnly
+                    disabled
+                    value={editingContractor.user || editingContractor.user_email || ""}
+                    className="bg-slate-50 dark:bg-[#16161d] text-slate-500 font-mono text-xs"
+                  />
+                  <p className="text-[10px] text-slate-400">
+                    The foreign agency&apos;s login account is fixed once created.
+                  </p>
+                </div>
+              )}
+
               <div className="space-y-1">
                 <Label htmlFor="edit_email" className="text-xs font-semibold">
-                  Portal Login Email / Account
+                  Agency Contact Email
                 </Label>
                 <Input
                   id="edit_email"
@@ -931,7 +966,7 @@ export default function ContractorsPage() {
                   placeholder="e.g. agency@example.com"
                   className="font-mono text-xs"
                 />
-                <p className="text-[10px] text-slate-400">Foreign agency login and communication email address.</p>
+                <p className="text-[10px] text-slate-400">Agency contact email address.</p>
               </div>
 
               <div className="space-y-1">
@@ -1053,10 +1088,10 @@ export default function ContractorsPage() {
 
               {justResetPassword && (
                 <div className="rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50/90 dark:bg-emerald-950/40 p-3 space-y-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
-                      <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                      Active Portal Password (Set in This Session)
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                      Active Portal Password (One-Time Display)
                     </span>
                     <Button
                       type="button"
@@ -1064,18 +1099,28 @@ export default function ContractorsPage() {
                       variant="outline"
                       onClick={() => {
                         navigator.clipboard.writeText(justResetPassword);
+                        setCopiedPasswordOnly(true);
                         toast.success("Password copied to clipboard!");
+                        setTimeout(() => setCopiedPasswordOnly(false), 3000);
                       }}
-                      className="h-6 text-[11px] px-2 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40"
+                      className="h-6 text-[11px] px-2 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 shrink-0"
                     >
-                      <Copy className="h-3 w-3 mr-1" /> Copy Password
+                      {copiedPasswordOnly ? (
+                        <>
+                          <Check className="h-3 w-3 mr-1" /> Copied!
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3 mr-1" /> Copy Password
+                        </>
+                      )}
                     </Button>
                   </div>
                   <div className="bg-white dark:bg-[#121215] p-2 rounded border border-emerald-200 dark:border-emerald-900/60 font-mono text-sm font-bold text-emerald-900 dark:text-emerald-200 select-all break-all">
                     {justResetPassword}
                   </div>
                   <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-sans">
-                    This password was set in the current session and persists while using this page. You can copy and share it with the agency representative.
+                    Password set successfully. Copy this password now and share it securely with the agency. It will not be displayed again after you leave or refresh this page.
                   </p>
                 </div>
               )}
@@ -1103,9 +1148,9 @@ export default function ContractorsPage() {
                   const rawTarget = credentialsContractor.user || credentialsContractor.user_email || credentialsContractor.email;
                   const targetUser = (rawTarget || "").trim().toLowerCase();
                   if (!targetUser || resetAgentPasswordMutation.isPending) return;
-                  if (agentNewPassword.trim().length < 8) {
+                  if (!agentNewPassword.trim() || agentNewPassword.length < 8) {
                     toast.error("Password Too Short", {
-                      description: "Password must be at least 8 characters long for security compliance.",
+                      description: "Password must be at least 8 characters long and cannot be blank.",
                     });
                     return;
                   }
@@ -1117,7 +1162,7 @@ export default function ContractorsPage() {
                   }
                   resetAgentPasswordMutation.mutate({
                     userEmail: targetUser,
-                    newPassword: agentNewPassword.trim(),
+                    newPassword: agentNewPassword,
                   });
                 }}
                 className="space-y-3"
@@ -1200,8 +1245,9 @@ export default function ContractorsPage() {
                     size="sm"
                     disabled={
                       !canManageCredentials ||
-                      agentNewPassword.trim().length < 8 ||
-                      confirmAgentPassword.trim().length < 8 ||
+                      !agentNewPassword.trim() ||
+                      agentNewPassword.length < 8 ||
+                      confirmAgentPassword.length < 8 ||
                       agentNewPassword !== confirmAgentPassword ||
                       !(credentialsContractor.user || credentialsContractor.user_email || credentialsContractor.email) ||
                       resetAgentPasswordMutation.isPending

@@ -355,7 +355,8 @@ export async function resetEmployeePasswordApiV2(
     "/api/method/agency_tracking.api.employee.write?op=reset_employee_password",
     {
       method: "POST",
-      body: { email: normalizedEmail, new_password: newPassword.trim() },
+      // Send the exact entered password without silently trimming/altering characters.
+      body: { email: normalizedEmail, new_password: newPassword },
     }
   );
 }

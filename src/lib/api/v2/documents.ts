@@ -144,10 +144,9 @@ export function getFileDownloadUrl(fileIdOrUrl?: string | null): string {
   }
 
   // Go backend file ID pattern: starts with "file_" or is a technical hash without path slashes
+  // Directly resolves to canonical /v1/files/:id to avoid redundant 307 proxy redirects
   if (s.startsWith("file_") || (!s.startsWith("/") && !s.includes("/"))) {
-    // The old address on purpose: the /api/method proxy sends it on to /v1/files/<id> when the
-    // backend serves /v1, and to the old route when it doesn't.
-    return `/api/method/agency_tracking.api.file.read?op=download_file&file_id=${encodeURIComponent(s)}`;
+    return `/v1/files/${encodeURIComponent(s)}`;
   }
 
   // Relative file paths without leading slash
@@ -232,7 +231,9 @@ export async function uploadFileV2(
           filename: file.name,
           size: file.size,
           is_private: isPrivate ? 1 : 0,
-          ...(doctype && docname ? { doctype: doctype.trim(), docname: docname.trim() } : {}),
+          ...(doctype && docname && typeof docname === "string" && docname.trim()
+            ? { doctype: doctype.trim(), docname: docname.trim() }
+            : {}),
         },
       }
     );
@@ -283,19 +284,30 @@ export async function uploadFileV2(
     }
   } catch (err: any) {
     const msg = String(err?.message || "");
-    const isR2NotConfigured = err?.status === 417 || msg.includes("Cloudflare R2 is not configured");
-    const isMethodMissing = err?.status === 404 || msg.includes("upload_guard");
+    const msgLower = msg.toLowerCase();
+    const status = err?.statusCode ?? err?.status;
+
+    // Never fall back to multipart /v1/files when the backend instructs using dedicated video upload
+    // or rejects for business/validation/permission rules unrelated to unconfigured direct storage.
+    const isVideoEndpointRequired = msgLower.includes("start_video_upload");
+    const isR2NotConfigured =
+      !isVideoEndpointRequired &&
+      ((status === 417 &&
+        (msgLower.includes("not configured") || msgLower.includes("r2") || msgLower.includes("storage"))) ||
+        msg.includes("Cloudflare R2 is not configured"));
+    const isMethodMissing = status === 404 || msg.includes("upload_guard");
 
     if (isR2NotConfigured || isMethodMissing) {
-      if (file.size > 4.5 * 1024 * 1024) {
+      if (file.size <= 4.5 * 1024 * 1024) {
+        console.warn("[Upload] Direct upload unavailable, using legacy upload_file fallback for small file:", msg);
+      } else {
         throw new ApiV2Error(
           `Direct storage is not configured on this environment (HTTP 417). The file (${(file.size / (1024 * 1024)).toFixed(1)} MB) exceeds the 4.5 MB server proxy limit and cannot be uploaded via the legacy fallback. Please configure storage or upload a file under 4.5 MB.`,
           417
         );
       }
-      console.warn("[Upload] Direct upload unavailable, using legacy upload_file fallback for small file:", msg);
     } else {
-      // Honest error propagation for file size, MIME kind, or backend permission rejections
+      // Honest error propagation for dedicated video endpoint rejections, file size, MIME kind, or permissions
       throw err;
     }
   }

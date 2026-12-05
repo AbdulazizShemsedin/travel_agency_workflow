@@ -369,7 +369,11 @@ export async function requestV2<T = any>(
 
     // 1b. A /v1 error (problem+json): `detail` is the message for the user, `kind` the error type
     if (!errorMsg && isV1 && typeof jsonResponse?.detail === "string" && jsonResponse.detail) {
-      errorMsg = jsonResponse.detail;
+      if (isLogin && response.status === 401 && /^unauthorized$/i.test(jsonResponse.detail.trim())) {
+        errorMsg = "Invalid email/username or password. Please verify your credentials and try again.";
+      } else {
+        errorMsg = jsonResponse.detail;
+      }
     }
 
     // 2. Try message field
@@ -419,9 +423,13 @@ export async function requestV2<T = any>(
       if (response.status === 400) {
         errorMsg = "Some of the entered details need correction. Please check the form and try again.";
       } else if (response.status === 401) {
-        errorMsg = "Your session has expired. Please sign in again.";
+        errorMsg = isLogin
+          ? "Invalid email/username or password. Please verify your credentials and try again."
+          : "Your session has expired. Please sign in again.";
       } else if (response.status === 403) {
-        errorMsg = "You have read-only access here, or your assigned role does not have authorization for this operation.";
+        errorMsg = isLogin
+          ? "Your account is inactive or does not have permission to sign in."
+          : "You have read-only access here, or your assigned role does not have authorization for this operation.";
       } else if (response.status === 404) {
         errorMsg = "The requested record was not found.";
       } else if (response.status === 409) {

@@ -469,3 +469,132 @@ export async function listChatContactsV2(): Promise<V2ChatContact[]> {
   });
   return Array.isArray(result) ? result : [];
 }
+
+export interface SelectionQueryClientLike {
+  setQueryData?: <T = unknown>(
+    queryKey: unknown[],
+    updater: (oldData: T | undefined) => T | undefined
+  ) => unknown;
+  invalidateQueries: (filters: {
+    queryKey: unknown[];
+    refetchType?: "active" | "inactive" | "all" | "none";
+  }) => Promise<void> | void;
+}
+
+export interface SelectionCacheSyncOptions {
+  applicantName?: string;
+  placementResponse?: unknown;
+  contractorName?: string;
+  destinationCountry?: string;
+}
+
+type SelectionRecord = Record<string, unknown>;
+
+function unwrapPlacementResponse(response: unknown): SelectionRecord | null {
+  if (!response || typeof response !== "object") return null;
+  const obj = response as SelectionRecord;
+  if (obj.placement && typeof obj.placement === "object") {
+    return obj.placement as SelectionRecord;
+  }
+  if (obj.message && typeof obj.message === "object") {
+    return obj.message as SelectionRecord;
+  }
+  return obj;
+}
+
+/**
+ * Synchronizes React Query caches across Applicant Directory, Foreign Agency Portal,
+ * and Placement views immediately after selecting a candidate or undoing a selection.
+ */
+export async function syncSelectionQueryCaches(
+  queryClient: SelectionQueryClientLike,
+  options: SelectionCacheSyncOptions = {}
+): Promise<void> {
+  const rawResponse = unwrapPlacementResponse(options.placementResponse);
+
+  const placementName = String(
+    rawResponse?.name || rawResponse?.placement_name || ""
+  ).trim();
+  const applicantName = String(
+    rawResponse?.applicant || options.applicantName || ""
+  ).trim();
+  const resolvedStatus = String(rawResponse?.status || "").trim();
+
+  if (queryClient.setQueryData && applicantName && placementName && resolvedStatus) {
+    const resolvedContractor = String(
+      rawResponse?.contractor ||
+        rawResponse?.contractor_name ||
+        options.contractorName ||
+        ""
+    );
+    const resolvedContractorName = String(
+      rawResponse?.contractor_name ||
+        rawResponse?.contractor ||
+        options.contractorName ||
+        ""
+    );
+    const optimisticPlacement: SelectionRecord = {
+      ...rawResponse,
+      name: placementName,
+      applicant: applicantName,
+      contractor: resolvedContractor,
+      contractor_name: resolvedContractorName,
+      destination_country:
+        rawResponse?.destination_country || options.destinationCountry || "",
+      status: resolvedStatus,
+      modified: rawResponse?.modified || new Date().toISOString(),
+    };
+
+    queryClient.setQueryData<SelectionRecord[]>(["applicants-placement-join"], (old) => {
+      if (!Array.isArray(old)) return old;
+      const lowerPlc = placementName.toLowerCase();
+      const filtered = old.filter(
+        (p) => String(p?.name || "").toLowerCase().trim() !== lowerPlc
+      );
+      return [optimisticPlacement, ...filtered];
+    });
+
+    queryClient.setQueryData<SelectionRecord[]>(["applicants"], (old) => {
+      if (!Array.isArray(old)) return old;
+      const lowerApp = applicantName.toLowerCase();
+      return old.map((row) => {
+        if (String(row?.name || "").toLowerCase().trim() !== lowerApp) return row;
+        return {
+          ...row,
+          active_placement: placementName,
+          contractor_name:
+            optimisticPlacement.contractor_name || row.contractor_name,
+          modified: optimisticPlacement.modified,
+        };
+      });
+    });
+  }
+
+  const keysToInvalidate: unknown[][] = [
+    ["applicant"],
+    ["applicants"],
+    ["applicants-placement-join"],
+    ["placement"],
+    ["placements"],
+    ["applicant-placements"],
+    ["dashboard-clearance-steps"],
+    ["operational_workspace_v2"],
+    ["agency-pipeline"],
+    ["agency-reserved-candidates"],
+    ["portal-available-candidates"],
+    ["v2_selection_requests_list"],
+    ["v2_selection_requests_count"],
+    ["selection-requests"],
+    ["v2_applicant_doc_center"],
+    ["v2_placements_for_doc_center"],
+    ["undoable_step"],
+  ];
+
+  await Promise.all(
+    keysToInvalidate.map((queryKey) =>
+      Promise.resolve(
+        queryClient.invalidateQueries({ queryKey, refetchType: "active" })
+      )
+    )
+  );
+}

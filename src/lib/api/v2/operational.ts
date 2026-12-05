@@ -16,9 +16,9 @@
 import { ApiV2Error } from "./client";
 import { toClientCocStatus } from "@/lib/validations/applicant.schema";
 import { getApplicantV2, listApplicantsV2, V2ApplicantDetails } from "./applicants";
-import { listPlacementsForApplicantV2, listPlacementsV2, V2PlacementRecord } from "./placements";
+import { getPlacementV2, listPlacementsForApplicantV2, listPlacementsV2, V2PlacementRecord } from "./placements";
 import { listMyClearanceStepsV2, getClearanceStepDocV2, V2ClearanceStepItem } from "./clearance";
-import { resolveEffectiveMedical } from "./medical";
+import { getCalendarDaysRemaining, resolveEffectiveMedical } from "./medical";
 import type { WorkspaceApplicantRow, OperationalStreamType } from "@/types/workspace";
 
 function calculateAge(dobStr?: string): number | string {
@@ -117,10 +117,16 @@ export async function fetchOperationalWorkspaceDataV2(
     for (const p of placements) {
       if (p.status === "Cancelled") continue;
       if (p.applicant) {
-        placementsByApplicant.set(p.applicant.toLowerCase().trim(), p);
+        const aKey = p.applicant.toLowerCase().trim();
+        if (!placementsByApplicant.has(aKey)) {
+          placementsByApplicant.set(aKey, p);
+        }
       }
       if (p.name) {
-        placementsByApplicant.set(p.name.toLowerCase().trim(), p);
+        const pKey = p.name.toLowerCase().trim();
+        if (!placementsByApplicant.has(pKey)) {
+          placementsByApplicant.set(pKey, p);
+        }
       }
     }
 
@@ -168,10 +174,16 @@ export async function fetchOperationalWorkspaceDataV2(
       const applicantKey = (applicant.name || "").toLowerCase().trim();
       let plc = placementsByApplicant.get(applicantKey);
       if (applicant.active_placement) {
-        const preferred = placementsByApplicant.get(
-          String(applicant.active_placement).toLowerCase().trim()
-        );
-        if (preferred) plc = preferred;
+        const activePlcKey = String(applicant.active_placement).toLowerCase().trim();
+        const preferred = placementsByApplicant.get(activePlcKey);
+        if (preferred) {
+          plc = preferred;
+        } else if (single && (!plc || plc.name.toLowerCase().trim() !== activePlcKey)) {
+          const directPlc = await getPlacementV2(String(applicant.active_placement).trim()).catch(() => null);
+          if (directPlc?.name && directPlc.status !== "Cancelled") {
+            plc = directPlc;
+          }
+        }
       }
       const dest =
         plc?.destination_country ||
@@ -373,11 +385,10 @@ export async function fetchOperationalWorkspaceDataV2(
       let medicalRemainingDays: number | undefined = undefined;
 
       if (medicalExpiryDate) {
-        const exp = new Date(medicalExpiryDate);
-        if (!isNaN(exp.getTime())) {
-          const diffDays = Math.ceil((exp.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+        const diffDays = getCalendarDaysRemaining(medicalExpiryDate);
+        if (diffDays !== null) {
           medicalRemainingDays = diffDays;
-          medicalRemaining = `${diffDays} DAYS LEFT`;
+          medicalRemaining = diffDays === 0 ? "TODAY" : `${diffDays} DAYS LEFT`;
         }
       }
 
@@ -567,9 +578,17 @@ export async function fetchOperationalWorkspaceDataV2(
         policeAsharaRemark,
         medical2Status: (plc as any)?.medical_2_status || (applicant as any)?.medical_2_status || "—",
         departureStatus:
-          plc?.status === "Departed" || (plc as any)?.departure_status === "Departed"
+          (plc as any)?.flight_outcome === "Local return" ||
+          (plc as any)?.flight_outcome === "International return"
+            ? (plc as any).flight_outcome
+            : plc?.status === "Departed" ||
+              (plc as any)?.departure_status === "Departed" ||
+              applicant.applicant_state === "Departed" ||
+              applicant.status === "Departed"
             ? "Departed"
-            : (plc as any)?.departure_status || (applicant as any)?.departure_status || (plc?.status === "Ticketed" ? "Ticketed" : (ticketStatus || "—")),
+            : (plc as any)?.departure_status ||
+              (applicant as any)?.departure_status ||
+              (plc?.status === "Ticketed" ? "Ticketed" : ticketStatus || "—"),
         lmisStatus,
         lmisRejectionReasons:
           typeof lmisRejectionReasons === "string"

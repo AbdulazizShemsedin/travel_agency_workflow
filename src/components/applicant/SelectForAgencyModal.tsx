@@ -15,7 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { listContractorsV2, V2ContractorRecord } from "@/lib/api/v2/contractors";
-import { selectCandidateDirectlyV2 } from "@/lib/api/v2/portal";
+import { selectCandidateDirectlyV2, syncSelectionQueryCaches } from "@/lib/api/v2/portal";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { useAuth } from "@/components/providers/AuthProvider";
 
@@ -105,15 +105,13 @@ export function SelectForAgencyModal({
           `Candidate selected directly for ${agencyLabel} without request step. Case is now Selected.`
       );
 
-      // Invalidate relevant queries across the app
-      queryClient.invalidateQueries({ queryKey: ["applicant"] });
-      queryClient.invalidateQueries({ queryKey: ["applicants"] });
-      queryClient.invalidateQueries({ queryKey: ["placement"] });
-      queryClient.invalidateQueries({ queryKey: ["placements"] });
-      queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
-      queryClient.invalidateQueries({ queryKey: ["agency-pipeline"] });
-      queryClient.invalidateQueries({ queryKey: ["portal-available-candidates"] });
-      queryClient.invalidateQueries({ queryKey: ["undoable_step"] });
+      // Synchronize caches immediately across applicant table, placements, and agency views
+      void syncSelectionQueryCaches(queryClient, {
+        applicantName: applicant?.name,
+        placementResponse: res,
+        contractorName: selectedContractor,
+        destinationCountry: applicant?.destination_country,
+      });
 
       onSuccess?.();
       onClose();

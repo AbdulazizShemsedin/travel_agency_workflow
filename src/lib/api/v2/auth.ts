@@ -38,6 +38,7 @@ export async function loginV2(usr: string, pwd: string): Promise<V2LoginResponse
     });
   } catch (err: any) {
     const isTimestampMismatch =
+      err?.statusCode === 417 ||
       err?.status === 417 ||
       String(err?.message || "").includes("Document has been modified") ||
       err?.excType === "TimestampMismatchError";

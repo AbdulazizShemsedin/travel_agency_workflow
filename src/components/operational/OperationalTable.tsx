@@ -741,6 +741,8 @@ export function OperationalTable<T extends Record<string, any> = any>({
                   <tr
                     key={row.id}
                     onClick={() => onRowClick?.(row.original)}
+                    data-candidate-id={(row.original as any)?.applicantId || (row.original as any)?.applicant_id || (row.original as any)?.name}
+                    data-tour="followup-candidate-row"
                     className={cn(
                       "group transition-colors duration-100 hover:bg-emerald-50/60 dark:hover:bg-[#1a2e26]/30",
                       onRowClick ? "cursor-pointer" : "cursor-default",

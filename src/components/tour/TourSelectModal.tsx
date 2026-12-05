@@ -20,6 +20,7 @@ import {
   Layers,
   GraduationCap,
 } from "lucide-react";
+import { PRESENTATION_SECTIONS, ONBOARDING_STEPS } from "./tourConfig";
 
 interface TourSelectModalProps {
   isOpen: boolean;
@@ -79,11 +80,11 @@ export function TourSelectModal({
                     </Badge>
                   </div>
                   <p className="text-xs text-slate-600 dark:text-zinc-300 mt-1">
-                    Structured 11-section walkthrough designed for presenting the entire system to a client. Includes narrative section introductions, table of contents for jumping between sections, pause/resume, and progress indicators.
+                    Structured {PRESENTATION_SECTIONS.length}-section walkthrough designed for presenting the entire system to a client. Includes narrative section introductions, table of contents for jumping between sections, pause/resume, and progress indicators.
                   </p>
                   <div className="flex items-center gap-3 mt-2.5 text-[11px] text-emerald-800 dark:text-emerald-400 font-semibold">
                     <span className="flex items-center gap-1">
-                      <Layers className="h-3 w-3" /> 11 Logical Sections
+                      <Layers className="h-3 w-3" /> {PRESENTATION_SECTIONS.length} Logical Sections
                     </span>
                     <span className="flex items-center gap-1">
                       <Sparkles className="h-3 w-3" /> Live Demonstrations
@@ -117,7 +118,7 @@ export function TourSelectModal({
                       User Onboarding Tour
                     </h4>
                     <Badge variant="outline" className="text-[10px] uppercase font-bold text-slate-500">
-                      8 Quick Steps
+                      {ONBOARDING_STEPS.length} Quick Steps
                     </Badge>
                   </div>
                   <p className="text-xs text-slate-600 dark:text-zinc-400 mt-1">

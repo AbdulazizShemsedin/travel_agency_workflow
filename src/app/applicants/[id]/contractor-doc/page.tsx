@@ -31,11 +31,14 @@ import {
   Pencil,
   AlertTriangle,
   Save,
+  HeartPulse,
+  ArrowRight,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { PremiumDropzone } from "@/components/ui/PremiumDropzone";
 import {
   Dialog,
@@ -44,8 +47,12 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
+import { useAuth } from "@/components/providers/AuthProvider";
+import { isPureForeignAgency } from "@/lib/auth/permissions";
 import { getApplicantV2, updateApplicantV2, V2ApplicantDetails } from "@/lib/api/v2/applicants";
+import { resolveSelectedMedicalEligibility } from "@/lib/api/v2/medical";
 import {
+  createMuayenaPlacementV2,
   getPlacementV2,
   listPlacementsV2,
   listPlacementsForApplicantV2,
@@ -54,11 +61,12 @@ import {
   uploadPlacementContractV2,
   uploadVisaV2,
   uploadPlacementVisaV2,
-  recordSelectedMedicalResultV2,
-  advancePlacementV2,
+  advancePlacementToProcessingWithMedicalSyncV2,
+  resolvePlacementDocumentReadiness,
   updatePlacementParsedFieldsV2,
   V2PlacementRecord,
 } from "@/lib/api/v2/placements";
+import { listContractorsV2, V2ContractorRecord } from "@/lib/api/v2/contractors";
 import {
   uploadFileV2,
   parseContractFileV2,
@@ -147,6 +155,18 @@ export default function PlacementDocumentCenterPage() {
   const [contractExtractionMeta, setContractExtractionMeta] = React.useState<V2ContractExtractionMetadata | null>(null);
   const [isApprovingContract, setIsApprovingContract] = React.useState(false);
   const [isContractApproved, setIsContractApproved] = React.useState(false);
+  const [isAdvancingToProcessing, setIsAdvancingToProcessing] = React.useState(false);
+
+  const { authUser, roles = [], isReadOnly } = useAuth();
+  const isForeignAgencyUser = React.useMemo(() => isPureForeignAgency(authUser), [authUser]);
+  const canAdvancePlacement = React.useMemo(() => {
+    if (!authUser || isForeignAgencyUser || isReadOnly()) return false;
+    return roles.some((r) =>
+      ["admin", "manager", "system manager", "administrator", "contract parser", "ticketer"].includes(
+        String(r).toLowerCase().trim()
+      )
+    );
+  }, [authUser, isForeignAgencyUser, isReadOnly, roles]);
 
   // Visa upload state
   const [visaFile, setVisaFile] = React.useState<File | null>(null);
@@ -291,19 +311,65 @@ export default function PlacementDocumentCenterPage() {
 
   const activePlacement = React.useMemo(() => {
     if (!placements || placements.length === 0) return null;
+    const isApplicantCancelled = applicant?.status === "Cancelled" || (applicant as any)?.workflow_stage === "Cancelled";
     const linkedName = typeof applicant?.active_placement === "string"
       ? applicant.active_placement.trim().toLowerCase()
       : (applicant?.active_placement as any)?.name?.trim()?.toLowerCase();
     if (linkedName) {
       const matchedLinked = placements.find((p) => p.name?.toLowerCase().trim() === linkedName);
-      if (matchedLinked) return matchedLinked;
+      if (matchedLinked) {
+        if (!isApplicantCancelled && matchedLinked.status === "Cancelled") {
+          const nonCancelledAlternative = placements.find((p) => p.status !== "Cancelled");
+          if (nonCancelledAlternative) return nonCancelledAlternative;
+          return null;
+        }
+        return matchedLinked;
+      }
     }
     const nonCancelled = placements.find((p) => p.status !== "Cancelled");
     if (nonCancelled) return nonCancelled;
-    return placements[0];
-  }, [placements, applicant?.active_placement]);
+    if (isApplicantCancelled) return placements[0];
+    return null;
+  }, [placements, applicant?.active_placement, applicant?.status, (applicant as any)?.workflow_stage]);
   const destinationCountry = activePlacement?.destination_country || applicant?.destination_country || "Saudi Arabia";
   const isKuwait = destinationCountry === "Kuwait";
+
+  const isMuayena = React.useMemo(() => {
+    return (
+      applicant?.entry_track === "Muayena" ||
+      applicant?.applicant_type === "Muayena" ||
+      Boolean((applicant as any)?.is_muayena)
+    );
+  }, [applicant]);
+
+  // Separate document readiness and Selected -> Processing medical eligibility checks
+  const docReadiness = React.useMemo(
+    () => resolvePlacementDocumentReadiness(applicant, activePlacement),
+    [applicant, activePlacement]
+  );
+  const selectedMedicalEligibility = React.useMemo(
+    () => resolveSelectedMedicalEligibility(applicant, activePlacement),
+    [applicant, activePlacement]
+  );
+
+  // List agencies for destination country when Muayena candidate needs placement initialization
+  const { data: muayenaContractors = [] } = useQuery({
+    queryKey: ["contractors_list_for_muayena_doc_center", destinationCountry],
+    queryFn: () => listContractorsV2(destinationCountry ? { country: destinationCountry } : undefined),
+    enabled: Boolean(isMuayena && !activePlacement),
+    staleTime: 60_000,
+  });
+
+  const [muayenaContractor, setMuayenaContractor] = React.useState<string>("");
+
+  React.useEffect(() => {
+    if (applicant) {
+      const initialAgency = applicant.agent || applicant.muayena_agency || (applicant as any)?.contractor || "";
+      if (initialAgency) {
+        setMuayenaContractor(initialAgency);
+      }
+    }
+  }, [applicant]);
 
   // Set default preview from existing placement files
   React.useEffect(() => {
@@ -418,8 +484,16 @@ export default function PlacementDocumentCenterPage() {
   // Dynamic resolver for target placement ensuring resilience across race conditions,
   // multi-role access (Registrar/Parser/Foreign Agency), and direct placement linking
   const resolveTargetPlacement = React.useCallback(async (): Promise<V2PlacementRecord | null> => {
+    const isApplicantCancelled = applicant?.status === "Cancelled" || (applicant as any)?.workflow_stage === "Cancelled";
+
     // 1. If activePlacement is already set in component state, use it
-    if (activePlacement) return activePlacement;
+    if (activePlacement) {
+      if (!isApplicantCancelled && activePlacement.status === "Cancelled") {
+        // Do not use cancelled placement for an active applicant
+      } else {
+        return activePlacement;
+      }
+    }
 
     const cleanApplicantId = (applicantId || "").trim();
     const lowerApplicantId = cleanApplicantId.toLowerCase();
@@ -445,7 +519,13 @@ export default function PlacementDocumentCenterPage() {
     if (pName) {
       try {
         const direct = await getPlacementV2(pName);
-        if (direct && direct.name) return direct;
+        if (direct && direct.name) {
+          if (!isApplicantCancelled && direct.status === "Cancelled") {
+            // Do not treat cancelled placement as active
+          } else {
+            return direct;
+          }
+        }
       } catch {
         // Fall through
       }
@@ -455,7 +535,13 @@ export default function PlacementDocumentCenterPage() {
     if (cleanApplicantId.toUpperCase().startsWith("PLM-")) {
       try {
         const direct = await getPlacementV2(cleanApplicantId);
-        if (direct && direct.name) return direct;
+        if (direct && direct.name) {
+          if (!isApplicantCancelled && direct.status === "Cancelled") {
+            // Do not treat cancelled placement as active
+          } else {
+            return direct;
+          }
+        }
       } catch {
         // Fall through
       }
@@ -465,7 +551,9 @@ export default function PlacementDocumentCenterPage() {
     try {
       const filtered = await listPlacementsForApplicantV2(cleanApplicantId);
       if (filtered.length > 0) {
-        return filtered.find((p) => p.status !== "Cancelled") || filtered[0];
+        const nonCanc = filtered.find((p) => p.status !== "Cancelled");
+        if (nonCanc) return nonCanc;
+        if (isApplicantCancelled) return filtered[0];
       }
     } catch {
       // Fall through
@@ -480,7 +568,9 @@ export default function PlacementDocumentCenterPage() {
           (p.name && p.name.toLowerCase().trim() === lowerApplicantId)
       );
       if (matched.length > 0) {
-        return matched.find((p) => p.status !== "Cancelled") || matched[0];
+        const nonCanc = matched.find((p) => p.status !== "Cancelled");
+        if (nonCanc) return nonCanc;
+        if (isApplicantCancelled) return matched[0];
       }
     } catch {
       // Fall through
@@ -495,7 +585,9 @@ export default function PlacementDocumentCenterPage() {
           (p.name && p.name.toLowerCase().trim() === lowerApplicantId)
       );
       if (matched.length > 0) {
-        return matched.find((p) => p.status !== "Cancelled") || matched[0];
+        const nonCanc = matched.find((p) => p.status !== "Cancelled");
+        if (nonCanc) return nonCanc;
+        if (isApplicantCancelled) return matched[0];
       }
     } catch {
       // Fall through
@@ -531,18 +623,82 @@ export default function PlacementDocumentCenterPage() {
         });
         return;
       }
+
+      const isApplicantCancelled = applicant?.status === "Cancelled" || (applicant as any)?.workflow_stage === "Cancelled";
+
+      // If placement is cancelled but applicant is active (e.g. restarted), Muayena track creates a new placement case
+      if (targetPlacement && targetPlacement.status === "Cancelled") {
+        if (isMuayena && !isApplicantCancelled) {
+          targetPlacement = null;
+        } else if (!previewOnly) {
+          toast.error("Placement Cancelled", {
+            description: "This placement case has been cancelled. Contracts cannot be attached to cancelled placements.",
+          });
+          return;
+        }
+      }
       if (!targetPlacement && !previewOnly) {
+        if (isMuayena) {
+          if (!muayenaContractor && muayenaContractors.length > 0) {
+            toast.error("Partner Agency Required", {
+              description: "Please select an allocated partner agency before uploading the contract.",
+            });
+            return;
+          }
+          // 1. Upload contract file
+          const uploadRes = await uploadFileV2(
+            contractFile,
+            false,
+            "Placement"
+          );
+          const fileId = uploadRes.id || uploadRes.file_id || uploadRes.file_url || "";
+          if (!fileId) {
+            throw new Error("Upload completed but no file reference was returned by the server.");
+          }
+          const downloadUrl = getFileDownloadUrl(fileId);
+          setPreviewFileUrl(downloadUrl);
+          setContractPreviewUrl(downloadUrl);
+
+          // 2. Initialize Muayena Placement with uploaded contract
+          const muayenaRes = await createMuayenaPlacementV2(
+            applicantId,
+            muayenaContractor.trim() || undefined,
+            fileId
+          );
+          const createdPlacement = (muayenaRes as any)?.placement || (muayenaRes as any)?.message || muayenaRes;
+
+          toast.success("Muayena Placement Case Initialized", {
+            description: `Placement case created at Selected stage with contract attached.`,
+          });
+
+          await queryClient.invalidateQueries({ queryKey: ["v2_placements_for_doc_center", applicantId] });
+          await queryClient.invalidateQueries({ queryKey: ["v2_applicant_doc_center", applicantId] });
+          await refetchPlacements();
+          await refetchApplicant();
+
+          // Pre-fill parsed fields if returned by backend
+          const validPlacement = extractValidContractFields(createdPlacement);
+          if (Object.keys(validPlacement).length > 0) {
+            setContractParseResult((prev: any) => ({
+              ...(prev ? extractValidContractFields(prev) : {}),
+              ...validPlacement,
+            }));
+          }
+          const extraction = createdPlacement?.extraction || (createdPlacement as any)?.message?.extraction;
+          if (extraction) {
+            setContractExtractionMeta(extraction);
+          }
+
+          setContractFile(null);
+          return;
+        }
+
         toast.error("No Active Placement", {
           description: "Candidate must be Selected with an active Placement record before attaching contracts.",
         });
         return;
       }
-      if (targetPlacement && targetPlacement.status === "Cancelled" && !previewOnly) {
-        toast.error("Placement Cancelled", {
-          description: "This placement case has been cancelled. Contracts cannot be attached to cancelled placements.",
-        });
-        return;
-      }
+
 
       // 1. Upload file via uploadFileV2
       const uploadRes = await uploadFileV2(
@@ -686,9 +842,14 @@ export default function PlacementDocumentCenterPage() {
         }
 
         setContractFile(null);
-        queryClient.invalidateQueries({ queryKey: ["v2_placements_for_doc_center"] });
-        refetchPlacements();
-        refetchApplicant();
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["v2_placements_for_doc_center"] }),
+          queryClient.invalidateQueries({ queryKey: ["v2_applicant_doc_center", applicantId] }),
+          queryClient.invalidateQueries({ queryKey: ["placements"] }),
+          queryClient.invalidateQueries({ queryKey: ["applicants"] }),
+          queryClient.invalidateQueries({ queryKey: ["applicants-placement-join"] }),
+        ]);
+        await Promise.all([refetchPlacements(), refetchApplicant()]);
       }
     } catch (err: any) {
       toast.error("Contract Upload Failed", {
@@ -722,6 +883,11 @@ export default function PlacementDocumentCenterPage() {
         ...(prev ? extractValidContractFields(prev) : {}),
         ...combined,
       }));
+
+      const newlyExtractedCount = countExtractedContractFields(validParsed);
+      if (newlyExtractedCount > 0) {
+        setIsContractDirty(true);
+      }
 
       const count = countExtractedContractFields(combined);
       const extraction = parsed.extraction;
@@ -805,19 +971,8 @@ export default function PlacementDocumentCenterPage() {
 
     setIsApprovingContract(true);
     try {
-      // 1. Optionally sync medical status if recorded
-      const isFit = targetPlacement.medical_selected_status === "FIT" || applicant?.medical_status === "FIT";
-      const medDate = targetPlacement.medical_selected_examination_date || applicant?.medical_issue_date;
-      if (isFit && medDate && targetPlacement.medical_selected_status !== "FIT") {
-        await recordSelectedMedicalResultV2(
-          targetPlacement.name,
-          "FIT",
-          medDate,
-          targetPlacement.medical_selected_expiry_date || applicant?.medical_expiry_date || undefined
-        );
-      }
-
-      // 2. Save and approve the extracted contract fields on the placement
+      // Save and approve the extracted contract fields on the placement without
+      // duplicating an already-valid registration medical record.
       const payloadToUpdate: Record<string, any> = {};
       const employerName = contractFields.employer_name || contractParseResult?.employer_name || contractParseResult?.sponsor_name;
       const employerId = contractFields.employer_national_id || contractParseResult?.employer_national_id || contractParseResult?.sponsor_id;
@@ -891,6 +1046,9 @@ export default function PlacementDocumentCenterPage() {
       queryClient.invalidateQueries({ queryKey: ["applicant_v2", applicantId] });
       queryClient.invalidateQueries({ queryKey: ["applicant", applicantId] });
       queryClient.invalidateQueries({ queryKey: ["applicant-placements", applicantId] });
+      queryClient.invalidateQueries({ queryKey: ["placements"] });
+      queryClient.invalidateQueries({ queryKey: ["applicants"] });
+      queryClient.invalidateQueries({ queryKey: ["applicants-placement-join"] });
       queryClient.invalidateQueries({ queryKey: ["clearance_queue_workspace"] });
 
       setTimeout(() => {
@@ -962,6 +1120,9 @@ export default function PlacementDocumentCenterPage() {
       queryClient.invalidateQueries({ queryKey: ["v2_placements_for_doc_center", applicantId] });
       queryClient.invalidateQueries({ queryKey: ["v2_applicant_doc_center", applicantId] });
       queryClient.invalidateQueries({ queryKey: ["applicant_v2", applicantId] });
+      queryClient.invalidateQueries({ queryKey: ["placements"] });
+      queryClient.invalidateQueries({ queryKey: ["applicants"] });
+      queryClient.invalidateQueries({ queryKey: ["applicants-placement-join"] });
     } catch (err: any) {
       toast.error("Failed to Save Contract Terms", {
         description: err?.message || "Failed to update placement contract terms.",
@@ -1017,17 +1178,86 @@ export default function PlacementDocumentCenterPage() {
       }));
       setIsVisaDirty(false);
       toast.success("Kuwait eVisa Details Saved", {
-        description: "eVisa information updated and saved to placement successfully.",
+        description: "eVisa information updated and saved to placement. Redirecting to applicants list...",
       });
       queryClient.invalidateQueries({ queryKey: ["v2_placements_for_doc_center", applicantId] });
       queryClient.invalidateQueries({ queryKey: ["v2_applicant_doc_center", applicantId] });
       queryClient.invalidateQueries({ queryKey: ["applicant_v2", applicantId] });
+      queryClient.invalidateQueries({ queryKey: ["applicant", applicantId] });
+      queryClient.invalidateQueries({ queryKey: ["applicant-placements", applicantId] });
+      queryClient.invalidateQueries({ queryKey: ["placements"] });
+      queryClient.invalidateQueries({ queryKey: ["applicants"] });
+      queryClient.invalidateQueries({ queryKey: ["applicants-placement-join"] });
+      queryClient.invalidateQueries({ queryKey: ["clearance_queue_workspace"] });
+      queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
+      router.push("/applicants");
     } catch (err: any) {
       toast.error("Failed to Save Visa Details", {
         description: err?.message || "Failed to update placement visa details.",
       });
     } finally {
       setIsSavingVisaFields(false);
+    }
+  };
+
+  // Proceed from Selected -> Processing using the documented registration/Selected medical rule
+  const handleProceedToProcessing = async () => {
+    let targetPlacement = activePlacement;
+    if (!targetPlacement) {
+      targetPlacement = await resolveTargetPlacement();
+    }
+    if (!targetPlacement) {
+      toast.error("No active placement record found.");
+      return;
+    }
+
+    const readiness = resolvePlacementDocumentReadiness(applicant, targetPlacement);
+    if (!readiness.hasRequiredDocument) {
+      toast.error("Document Required", {
+        description: "Please upload and save the signed contract or Kuwait eVisa before proceeding to Processing.",
+      });
+      return;
+    }
+
+    const medEligibility = resolveSelectedMedicalEligibility(applicant, targetPlacement);
+    if (!medEligibility.isEligible) {
+      toast.error(medEligibility.summaryTitle, {
+        description: medEligibility.summaryDetail,
+      });
+      return;
+    }
+
+    setIsAdvancingToProcessing(true);
+    try {
+      await advancePlacementToProcessingWithMedicalSyncV2({
+        placementName: targetPlacement.name,
+        applicant,
+        placement: targetPlacement,
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["v2_placements_for_doc_center", applicantId] }),
+        queryClient.invalidateQueries({ queryKey: ["v2_applicant_doc_center", applicantId] }),
+        queryClient.invalidateQueries({ queryKey: ["applicant_v2", applicantId] }),
+        queryClient.invalidateQueries({ queryKey: ["applicant", applicantId] }),
+        queryClient.invalidateQueries({ queryKey: ["placements", applicantId] }),
+        queryClient.invalidateQueries({ queryKey: ["applicant-placements", applicantId] }),
+        queryClient.invalidateQueries({ queryKey: ["placements"] }),
+        queryClient.invalidateQueries({ queryKey: ["applicants"] }),
+        queryClient.invalidateQueries({ queryKey: ["applicants-placement-join"] }),
+        queryClient.invalidateQueries({ queryKey: ["clearance_steps_for_applicant"] }),
+        queryClient.invalidateQueries({ queryKey: ["clearance_queue_workspace"] }),
+        queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] }),
+      ]);
+      await Promise.all([refetchPlacements(), refetchApplicant()]);
+      toast.success("Placement advanced to Processing", {
+        description: `Placement ${targetPlacement.name} is now in Processing.`,
+      });
+    } catch (err: any) {
+      toast.error("Proceed to Processing Failed", {
+        description: err?.message || "Could not advance placement to Processing.",
+      });
+    } finally {
+      setIsAdvancingToProcessing(false);
     }
   };
 
@@ -1157,6 +1387,9 @@ export default function PlacementDocumentCenterPage() {
 
         setVisaFile(null);
         queryClient.invalidateQueries({ queryKey: ["v2_placements_for_doc_center"] });
+        queryClient.invalidateQueries({ queryKey: ["applicants"] });
+        queryClient.invalidateQueries({ queryKey: ["applicants-placement-join"] });
+        queryClient.invalidateQueries({ queryKey: ["placements"] });
         refetchPlacements();
         refetchApplicant();
       }
@@ -1303,6 +1536,112 @@ export default function PlacementDocumentCenterPage() {
     }
   };
 
+  const renderMedicalEligibilityNotice = () => {
+    if (selectedMedicalEligibility.coveredByRegistrationMedical) {
+      return (
+        <div className="rounded-md bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/60 px-2.5 py-1.5 text-xs text-emerald-900 dark:text-emerald-300 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-[11px]">
+            <Shield className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <div>
+              <span className="font-bold">Covered by registration medical</span>
+              <span className="ml-1.5 font-mono text-[10.5px] text-emerald-700 dark:text-emerald-400">
+                {selectedMedicalEligibility.summaryDetail}
+              </span>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (selectedMedicalEligibility.isEligible) {
+      return (
+        <div className="rounded-md bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/60 px-2.5 py-1.5 text-xs text-emerald-900 dark:text-emerald-300 flex items-center gap-1.5">
+          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <div className="text-[11px]">
+            <span className="font-bold">{selectedMedicalEligibility.summaryTitle}</span>
+            <span className="ml-1.5 text-emerald-700 dark:text-emerald-400">
+              {selectedMedicalEligibility.summaryDetail}
+            </span>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        className={cn(
+          "rounded-md border px-2.5 py-1.5 text-xs flex items-start gap-1.5",
+          selectedMedicalEligibility.isUnfit
+            ? "bg-rose-50 dark:bg-rose-950/40 border-rose-200/80 dark:border-rose-800/60 text-rose-900 dark:text-rose-300"
+            : "bg-amber-50 dark:bg-amber-950/40 border-amber-200/70 dark:border-amber-800/60 text-amber-900 dark:text-amber-300"
+        )}
+      >
+        <AlertTriangle
+          className={cn(
+            "h-3.5 w-3.5 shrink-0 mt-0.5",
+            selectedMedicalEligibility.isUnfit
+              ? "text-rose-600 dark:text-rose-400"
+              : "text-amber-600 dark:text-amber-400"
+          )}
+        />
+        <div className="text-[11px] leading-snug">
+          <span className="font-bold block">{selectedMedicalEligibility.summaryTitle}</span>
+          <span className="block opacity-90">{selectedMedicalEligibility.summaryDetail}</span>
+        </div>
+      </div>
+    );
+  };
+
+  const renderProceedToProcessingButton = (hasUnsavedEdits: boolean) => {
+    if (!activePlacement || activePlacement.status !== "Selected" || !canAdvancePlacement) {
+      return null;
+    }
+
+    const canProceed =
+      docReadiness.hasRequiredDocument &&
+      selectedMedicalEligibility.isEligible &&
+      !hasUnsavedEdits &&
+      !isAdvancingToProcessing &&
+      !isApprovingContract &&
+      !isSavingContractFields &&
+      !isSavingVisaFields;
+
+    const disabledReason = !docReadiness.hasRequiredDocument
+      ? "Upload and save the contract or Kuwait eVisa document before proceeding to Processing."
+      : hasUnsavedEdits
+      ? "Save your extracted field edits before proceeding to Processing."
+      : !selectedMedicalEligibility.isEligible
+      ? selectedMedicalEligibility.summaryDetail
+      : "Advance this placement from Selected to Processing";
+
+    return (
+      <Button
+        type="button"
+        disabled={!canProceed}
+        onClick={handleProceedToProcessing}
+        title={disabledReason}
+        className={cn(
+          "w-full font-bold text-xs h-8.5 shadow-sm flex items-center justify-center gap-2",
+          canProceed
+            ? "bg-blue-700 hover:bg-blue-800 text-white cursor-pointer"
+            : "bg-slate-200 dark:bg-zinc-800 text-slate-400 dark:text-zinc-500 cursor-not-allowed"
+        )}
+      >
+        {isAdvancingToProcessing ? (
+          <>
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            Proceeding to Processing...
+          </>
+        ) : (
+          <>
+            <Plane className="h-3.5 w-3.5" />
+            Proceed to Processing
+          </>
+        )}
+      </Button>
+    );
+  };
+
   if (isApplicantLoading || isPlacementsLoading) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[400px] text-xs text-slate-500 gap-3">
@@ -1391,6 +1730,10 @@ export default function PlacementDocumentCenterPage() {
             <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
               {shortRef(activePlacement.name)}
             </span>
+          ) : isMuayena ? (
+            <span className="text-emerald-700 dark:text-emerald-400 font-semibold text-[11px]">
+              Muayena In-Hand
+            </span>
           ) : (
             <span className="text-amber-700 dark:text-amber-400 font-semibold">
               No Placement Yet
@@ -1407,6 +1750,13 @@ export default function PlacementDocumentCenterPage() {
             >
               {activePlacement.status}
             </Badge>
+          ) : isMuayena ? (
+            <Badge
+              variant="outline"
+              className="text-[10px] py-0 font-semibold border-amber-300 text-amber-800 dark:text-amber-400 bg-amber-50/50"
+            >
+              Direct Placement
+            </Badge>
           ) : (
             <span className="text-slate-400">N/A</span>
           )}
@@ -1415,7 +1765,7 @@ export default function PlacementDocumentCenterPage() {
         <div className="flex items-center gap-1.5">
           <span className="text-[10px] uppercase font-bold text-slate-400">Contractor:</span>
           <span className="font-semibold text-slate-800 dark:text-zinc-200 truncate max-w-[140px]">
-            {activePlacement?.contractor || activePlacement?.contractor_name || "Unassigned"}
+            {activePlacement?.contractor || activePlacement?.contractor_name || (isMuayena && muayenaContractor) || "Unassigned"}
           </span>
         </div>
       </div>
@@ -1640,6 +1990,31 @@ export default function PlacementDocumentCenterPage() {
                   </div>
                 ) : (
                   <>
+                    {isMuayena && !activePlacement && (
+                      <div className="space-y-1.5 pb-2.5">
+                        <Label className="text-xs font-bold text-slate-800 dark:text-zinc-200 flex items-center gap-1.5">
+                          <Building2 className="h-3.5 w-3.5 text-emerald-700" />
+                          Allocated Partner Agency ({destinationCountry}) <span className="text-rose-500">*</span>
+                        </Label>
+                        <select
+                          value={muayenaContractor}
+                          onChange={(e) => setMuayenaContractor(e.target.value)}
+                          disabled={isContractUploading}
+                          className="select-styled w-full h-8 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-2.5 py-1 text-xs text-slate-900 dark:text-zinc-200"
+                        >
+                          <option value="">Select Partner Agency...</option>
+                          {muayenaContractors.map((c: V2ContractorRecord) => (
+                            <option key={c.name} value={c.name}>
+                              {c.company_name || c.name} {c.country ? `(${c.country})` : ""}
+                            </option>
+                          ))}
+                        </select>
+                        <p className="text-[10.5px] text-slate-500 dark:text-zinc-400">
+                          Prefilled with worker&apos;s registered agency. Uploading contract binds candidate directly to this partner agency.
+                        </p>
+                      </div>
+                    )}
+
                     <PremiumDropzone
                       id="contract-doc-dropzone"
                       variant="compact"
@@ -1671,7 +2046,12 @@ export default function PlacementDocumentCenterPage() {
                       <div className="flex items-center gap-2 pt-0.5">
                         <Button
                           type="button"
-                          disabled={!contractFile || isContractUploading || (isPlacementsLoading && !activePlacement)}
+                          disabled={
+                            !contractFile ||
+                            isContractUploading ||
+                            (!isMuayena && isPlacementsLoading && !activePlacement) ||
+                            (isMuayena && !activePlacement && !muayenaContractor && muayenaContractors.length > 0)
+                          }
                           onClick={() => handleUploadContract(false)}
                           className="flex-1 bg-emerald-900 hover:bg-emerald-950 dark:bg-emerald-700 text-white text-xs font-semibold h-7.5 shadow-xs"
                         >
@@ -1680,7 +2060,11 @@ export default function PlacementDocumentCenterPage() {
                           ) : (
                             <FileCheck2 className="h-3 w-3 mr-1.5" />
                           )}
-                          {isPlacementsLoading && !activePlacement ? "Verifying placement..." : "Extract contract info"}
+                          {isMuayena && !activePlacement
+                            ? "Create Case & Extract Contract"
+                            : isPlacementsLoading && !activePlacement
+                            ? "Verifying placement..."
+                            : "Extract contract info"}
                         </Button>
                       </div>
                     )}
@@ -1996,11 +2380,15 @@ export default function PlacementDocumentCenterPage() {
                   <div className="pt-2 border-t border-slate-100 dark:border-[#222228] space-y-1.5">
                     {activePlacement.status === "Selected" ? (
                       <>
-                        {Boolean(activePlacement.contract_file || activePlacement.contract_number) ? (
+                        {docReadiness.hasRequiredDocument ? (
                           <div className="rounded-md bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/60 px-2.5 py-1.5 text-xs text-emerald-900 dark:text-emerald-300 flex items-center justify-between gap-2">
                             <div className="font-semibold flex items-center gap-1.5 text-[11px]">
                               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                              <span>Contract Attached — Ready for Verification</span>
+                              <span>
+                                {docReadiness.hasContract
+                                  ? "Contract Attached — Ready for Verification"
+                                  : "Kuwait eVisa Saved — Ready for Processing"}
+                              </span>
                             </div>
                             <span className="text-[10px] text-emerald-700/80 dark:text-emerald-400/80 hidden sm:inline">
                               Approving terms saves extracted details to placement
@@ -2012,6 +2400,7 @@ export default function PlacementDocumentCenterPage() {
                             <span className="text-[11px] font-semibold">Signed Contract Document Required before approving</span>
                           </div>
                         )}
+                        {renderMedicalEligibilityNotice()}
                         {isContractApproved ? (
                           <div className="rounded-md bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 p-2 text-xs text-emerald-900 dark:text-emerald-300 flex items-center justify-between gap-2 animate-in fade-in">
                             <div className="flex items-center gap-1.5 font-bold text-xs text-emerald-800 dark:text-emerald-300">
@@ -2049,6 +2438,7 @@ export default function PlacementDocumentCenterPage() {
                             )}
                           </Button>
                         )}
+                        {renderProceedToProcessingButton(isContractDirty)}
                       </>
                     ) : activePlacement.status === "Processing" ? (
                       <div className="rounded-md bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 px-2.5 py-1.5 text-xs text-blue-900 dark:text-blue-300 flex items-center justify-between">
@@ -2378,6 +2768,13 @@ export default function PlacementDocumentCenterPage() {
                         )}
                       </Button>
                     </div>
+
+                    {activePlacement?.status === "Selected" && (
+                      <div className="pt-2 border-t border-slate-100 dark:border-[#222228] space-y-1.5">
+                        {renderMedicalEligibilityNotice()}
+                        {renderProceedToProcessingButton(isVisaDirty)}
+                      </div>
+                    )}
 
                     {activePlacement?.visa_file && (
                       <div className="pt-1">

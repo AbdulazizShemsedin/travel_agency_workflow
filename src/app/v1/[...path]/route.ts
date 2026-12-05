@@ -45,12 +45,21 @@ function backendUrl(): string | null {
 }
 
 function isHttps(req: NextRequest) {
-  return req.headers.get("x-forwarded-proto") === "https" || req.nextUrl.protocol === "https:";
+  const forwardedProto = (req.headers.get("x-forwarded-proto") || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  return forwardedProto === "https" || req.nextUrl.protocol === "https:";
 }
 
 function sanitizeCookie(cookie: string, https: boolean) {
-  let cleaned = cookie.replace(/;\s*Domain=[^;]+/gi, "");
-  if (!/;\s*SameSite=/i.test(cleaned)) cleaned += "; SameSite=Lax";
+  let cleaned = cookie.replace(/;\s*Domain=[^;]*/gi, "");
+  if (!/;\s*SameSite=/i.test(cleaned)) {
+    cleaned += "; SameSite=Lax";
+  } else if (!https && /;\s*SameSite=None/i.test(cleaned)) {
+    // Browsers reject SameSite=None cookies on plain HTTP (e.g. localhost) when Secure is stripped
+    cleaned = cleaned.replace(/;\s*SameSite=None/gi, "; SameSite=Lax");
+  }
   if (https) {
     if (!/;\s*Secure/i.test(cleaned)) cleaned += "; Secure";
   } else {
@@ -125,6 +134,19 @@ async function pass(req: NextRequest, ctx: { params: Promise<{ path: string[] }>
   // Never pass auth-clearing cookies back on file/media requests
   if (!isFileOrMedia) {
     for (const c of cookies) out.append("set-cookie", sanitizeCookie(c, https));
+    if (path.length === 1 && path[0] === "logout") {
+      const hasClearedSid = cookies.some((c) => /^sid=;\s*/i.test(c) || /max-age=0/i.test(c));
+      if (!hasClearedSid) {
+        const expiredDate = "Thu, 01 Jan 1970 00:00:00 GMT";
+        const sec = https ? "; Secure" : "";
+        ["sid", "system_user", "full_name", "user_id", "user_image"].forEach((cookieName) => {
+          out.append(
+            "set-cookie",
+            `${cookieName}=; Path=/; Expires=${expiredDate}; Max-Age=0; HttpOnly; SameSite=Lax${sec}`
+          );
+        });
+      }
+    }
   }
 
   // A body can't go with 204/304; otherwise stream it (the timer covers the wait for headers only).

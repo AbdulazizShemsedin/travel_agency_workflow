@@ -599,7 +599,7 @@ export default function PastRecordsPage() {
   };
 
   return (
-    <div className="container mx-auto px-4 py-6 max-w-7xl space-y-6">
+    <div data-tour="past-records-container" className="container mx-auto px-4 py-6 max-w-7xl space-y-6">
       {/* Top Header */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-slate-200 dark:border-zinc-800 pb-5">
         <div>
@@ -619,7 +619,7 @@ export default function PastRecordsPage() {
         </div>
 
         {/* View Switcher Tabs */}
-        <div className="flex items-center gap-2 bg-slate-100 dark:bg-zinc-800/60 p-1 rounded-lg border border-slate-200 dark:border-zinc-700">
+        <div data-tour="past-records-tabs" className="flex items-center gap-2 bg-slate-100 dark:bg-zinc-800/60 p-1 rounded-lg border border-slate-200 dark:border-zinc-700">
           <button
             type="button"
             onClick={() => setActiveTab("form")}

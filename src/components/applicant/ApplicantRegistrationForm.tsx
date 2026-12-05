@@ -67,14 +67,12 @@ import {
   uploadFileV2,
   parsePassportFileV2,
   cleanFileId,
+  getFileDownloadUrl,
   normalizeApplicantFields,
   mapEducationLevelToBackend,
   isExperiencedCountry,
   attachVideoToApplicantV2,
-  startVideoUploadV2,
-  finishVideoUploadV2,
-  getApplicantMediaUrlV2,
-  uploadVideoFileDirectly,
+  uploadApplicantVideoV2,
 } from "@/lib/api/v2";
 import { checkApplicantUniquenessV2 } from "@/lib/api/v2/applicants";
 import { listContractorsV2 } from "@/lib/api/v2/contractors";
@@ -213,6 +211,8 @@ export function ApplicantRegistrationForm({
   });
   // The bucket is private, so a just-uploaded video previews from the browser's own copy.
   const [videoPreviewFile, setVideoPreviewFile] = React.useState<File | null>(null);
+  // Pre-registration video queued locally until an Applicant record ID exists for /v1/applicants/{name}/video/start
+  const [pendingVideoFile, setPendingVideoFile] = React.useState<File | null>(null);
 
   // Passport Scanner & MRZ dialog states
   const [isScanningOCR, setIsScanningOCR] = React.useState(false);
@@ -297,7 +297,11 @@ export function ApplicantRegistrationForm({
       gender: initialData?.gender || "Female",
       religion: (initialData?.religion as string) === "Islam" ? "Muslim" : initialData?.religion || "Muslim",
       marital_status: initialData?.marital_status || "Single",
-      children: initialData?.children ?? 0,
+      children:
+        initialData?.children ??
+        (initialData as any)?.number_of_children ??
+        (initialData as any)?.children_count ??
+        0,
       nationality: initialData?.nationality || "Ethiopia",
       phone_number: initialData?.phone_number || (initialData as any)?.phone || "",
       city: initialData?.city || "",
@@ -325,9 +329,10 @@ export function ApplicantRegistrationForm({
       profile_photo_url: initialData?.profile_photo_url || initialData?.photograph || "",
       photo_full_body: initialData?.photo_full_body || "",
       passport_scan: initialData?.passport_scan || "",
-      video_url: initialData?.video_url || (initialData as any)?.intro_video || (initialData as any)?.video || "",
-      intro_video: initialData?.video_url || (initialData as any)?.intro_video || (initialData as any)?.video || "",
-      video: initialData?.video_url || (initialData as any)?.intro_video || (initialData as any)?.video || "",
+      experience_video: (initialData as any)?.experience_video || "",
+      video_url: (initialData as any)?.experience_video || initialData?.video_url || (initialData as any)?.intro_video || (initialData as any)?.video || "",
+      intro_video: (initialData as any)?.experience_video || initialData?.video_url || (initialData as any)?.intro_video || (initialData as any)?.video || "",
+      video: (initialData as any)?.experience_video || initialData?.video_url || (initialData as any)?.intro_video || (initialData as any)?.video || "",
       is_active: (initialData as any)?.is_active ?? true,
       registration_date: (initialData as any)?.registration_date || new Date().toISOString().slice(0, 10),
 
@@ -744,11 +749,18 @@ export function ApplicantRegistrationForm({
           normalized.middle_name || "",
           normalized.last_name || ""
         );
-      const currentFormVideo = getValues("video_url") || (getValues() as any)?.intro_video || (getValues() as any)?.video || "";
+      const currentFormVideo =
+        (getValues() as any)?.experience_video ||
+        getValues("video_url") ||
+        (getValues() as any)?.intro_video ||
+        (getValues() as any)?.video ||
+        "";
       const resolvedVideo =
+        normalized.experience_video ||
         normalized.video_url ||
         (normalized as any)?.intro_video ||
         (normalized as any)?.video ||
+        (initialData as any)?.experience_video ||
         (initialData as any)?.video_url ||
         (initialData as any)?.intro_video ||
         (initialData as any)?.video ||
@@ -760,6 +772,7 @@ export function ApplicantRegistrationForm({
         ...normalized,
         coc_status: resolvedCoc,
         full_name: name,
+        ...(normalized.experience_video ? { experience_video: normalized.experience_video } : {}),
         video_url: resolvedVideo,
         intro_video: resolvedVideo,
         video: resolvedVideo,
@@ -909,7 +922,7 @@ export function ApplicantRegistrationForm({
 
     try {
       // 1. Upload scan file (private per T12 security requirements)
-      const uploadRes = await uploadFileV2(file, true, "Applicant", draftApplicantId || undefined);
+      const uploadRes = await uploadFileV2(file, true, draftApplicantId ? "Applicant" : undefined, draftApplicantId || undefined);
       if (isOcrCancelledRef.current) return;
       const rawFileId = (uploadRes as any)?.id || (uploadRes as any)?.file_id || (uploadRes as any)?.message?.id || (uploadRes as any)?.message?.file_id || (uploadRes as any)?.file_url || (uploadRes as any)?.message?.file_url;
       const fileId = cleanFileId(rawFileId) || rawFileId;
@@ -1052,6 +1065,15 @@ export function ApplicantRegistrationForm({
       religion: (data.religion as string) === "Islam" ? "Muslim" : data.religion || "Muslim",
       gender: data.gender || "Female",
       marital_status: data.marital_status || "Single",
+      children: (() => {
+        const raw: unknown =
+          data.children ??
+          (data as any)?.number_of_children ??
+          (data as any)?.children_count;
+        if (raw === null || raw === undefined || String(raw).trim() === "") return 0;
+        const parsed = Number(raw);
+        return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : 0;
+      })(),
       visa_type: data.visa_type || "Work",
       application_number: data.application_number || "",
       salary_amount: salaryNum,
@@ -1084,16 +1106,43 @@ export function ApplicantRegistrationForm({
       national_id: (data.national_id || "").trim() || (existingApplicantId ? "" : undefined),
     };
 
-    const videoFileId =
+    const rawVideoFileId =
       (data as any).experience_video ||
       getValues("experience_video" as any) ||
       (data as any).video_key ||
       getValues("video_key" as any);
-    if (videoFileId) {
-      rawPayload.experience_video = videoFileId;
+    const cleanedVideoId = cleanFileId(rawVideoFileId || "");
+    if (
+      cleanedVideoId &&
+      !cleanedVideoId.startsWith("http://") &&
+      !cleanedVideoId.startsWith("https://") &&
+      !cleanedVideoId.startsWith("blob:")
+    ) {
+      rawPayload.experience_video = cleanedVideoId;
+    } else {
+      delete rawPayload.experience_video;
     }
 
     return normalizeApplicantFields(stripLockedIdentityFields(rawPayload, lockedIdentityFields));
+  };
+
+  const uploadAndAttachVideo = async (targetId: string, file: File) => {
+    setUploadingTabs((prev) => ({ ...prev, video: true }));
+    try {
+      const { fileId } = await uploadApplicantVideoV2(targetId, file);
+      if (fileId) {
+        setValue("experience_video" as any, fileId, { shouldDirty: true });
+        const playUrl = getFileDownloadUrl(fileId) || fileId;
+        setValue("video_url", playUrl, { shouldDirty: true });
+        setValue("intro_video" as any, playUrl, { shouldDirty: true });
+        setValue("video" as any, playUrl, { shouldDirty: true });
+      }
+      setVideoPreviewFile(file);
+      setPendingVideoFile(null);
+      return fileId;
+    } finally {
+      setUploadingTabs((prev) => ({ ...prev, video: false }));
+    }
   };
 
   const handleVideoUpload = async (file: File) => {
@@ -1117,45 +1166,30 @@ export function ApplicantRegistrationForm({
       (initialData as any)?.name ||
       (initialData as any)?.applicant_id;
 
-    setUploadingTabs((prev) => ({ ...prev, video: true }));
     try {
       if (activeTargetId) {
-        // Direct video upload for existing applicant
-        const uploadMeta = await startVideoUploadV2(activeTargetId, file.name, file.size);
-        await uploadVideoFileDirectly(uploadMeta.upload_url, uploadMeta.headers || {}, file);
-        const finishRes = await finishVideoUploadV2(activeTargetId, uploadMeta.file_id || uploadMeta.key);
-        const resolvedId = finishRes?.experience_video || finishRes?.id || finishRes?.file_id || uploadMeta.file_id || uploadMeta.key;
-        if (resolvedId) {
-          setValue("experience_video" as any, resolvedId, { shouldDirty: true });
-        }
-        const playUrl = uploadMeta.upload_url.split("?")[0];
-        setValue("video_url", playUrl, { shouldDirty: true });
-        setValue("intro_video" as any, playUrl, { shouldDirty: true });
-        setValue("video" as any, playUrl, { shouldDirty: true });
-        setVideoPreviewFile(file);
+        // Dedicated video protocol for existing applicant: start_video_upload -> direct PUT -> finish_video_upload
+        await uploadAndAttachVideo(activeTargetId, file);
         toast.success("Candidate video uploaded successfully!");
         return;
-      } else {
-        // Direct staged video upload for new applicant before save (Go backend file-ID contract)
-        const uploadMeta = await startVideoUploadV2(undefined, file.name, file.size);
-        await uploadVideoFileDirectly(uploadMeta.upload_url, uploadMeta.headers || {}, file);
-        const finishRes = await finishVideoUploadV2(undefined, uploadMeta.file_id || uploadMeta.key);
-        const resolvedId = finishRes?.id || finishRes?.file_id || finishRes?.message?.id || uploadMeta.file_id || uploadMeta.key;
-        setValue("experience_video" as any, resolvedId, { shouldDirty: true });
-        const playUrl = uploadMeta.upload_url.split("?")[0];
-        setValue("video_url", playUrl, { shouldDirty: true });
-        setValue("intro_video" as any, playUrl, { shouldDirty: true });
-        setValue("video" as any, playUrl, { shouldDirty: true });
-        setVideoPreviewFile(file);
-        toast.success("Candidate video staged successfully! Will be attached upon saving.");
-        return;
       }
+
+      // Dedicated /v1/applicants/{name}/video/start requires an existing Applicant ID ({name}),
+      // and /v1/uploads explicitly rejects videos ("start_video_upload").
+      // Stage locally for preview and automatically execute the dedicated video upload once Save/Register creates the applicant.
+      setPendingVideoFile(file);
+      setVideoPreviewFile(file);
+      setValue("experience_video" as any, "", { shouldDirty: true });
+      setValue("video_url", "", { shouldDirty: true });
+      setValue("intro_video" as any, "", { shouldDirty: true });
+      setValue("video" as any, "", { shouldDirty: true });
+      toast.info("Candidate video ready for upload", {
+        description: "It will upload via the dedicated video pipeline when you Save Draft or Register Applicant.",
+      });
     } catch (err: any) {
       toast.error("Video upload failed", {
-        description: err?.message || "Could not upload the video directly to storage. Please verify file format and size, and try again.",
+        description: formatCleanErrorMessage(err) || "Could not upload the video directly to storage. Please verify file format and size, and try again.",
       });
-    } finally {
-      setUploadingTabs((prev) => ({ ...prev, video: false }));
     }
   };
 
@@ -1179,7 +1213,7 @@ export function ApplicantRegistrationForm({
         (initialData as any)?.name ||
         (initialData as any)?.applicant_id;
 
-      const res = await uploadFileV2(file, isPrivate, "Applicant", activeTargetId || undefined);
+      const res = await uploadFileV2(file, isPrivate, activeTargetId ? "Applicant" : undefined, activeTargetId || undefined);
       const rawId = (res as any)?.id || (res as any)?.file_id || (res as any)?.message?.id || (res as any)?.message?.file_id || (res as any)?.file_url || (res as any)?.message?.file_url;
       const fileIdentifier = cleanFileId(rawId) || rawId;
       if (!fileIdentifier) throw new Error("Upload succeeded but no file identifier returned.");
@@ -1227,6 +1261,12 @@ export function ApplicantRegistrationForm({
       }
 
       const savedId = res?.name || targetExistingId;
+      if (savedId && !draftApplicantId) {
+        setDraftApplicantId(savedId);
+      }
+      if (pendingVideoFile && savedId) {
+        await uploadAndAttachVideo(savedId, pendingVideoFile);
+      }
       const videoToAttach = payload.video_url || getValues("video_url") || "";
       if (videoToAttach && savedId) {
         await attachVideoToApplicantV2(savedId, videoToAttach);
@@ -1293,6 +1333,9 @@ export function ApplicantRegistrationForm({
       if (!targetId) throw new Error("No applicant ID to update.");
       const payload = buildPayload();
       const res = await updateApplicantV2(targetId, payload);
+      if (pendingVideoFile && targetId) {
+        await uploadAndAttachVideo(targetId, pendingVideoFile);
+      }
       const videoToAttach = payload.video_url || getValues("video_url") || "";
       if (videoToAttach && targetId) {
         await attachVideoToApplicantV2(targetId, videoToAttach);
@@ -1388,6 +1431,10 @@ export function ApplicantRegistrationForm({
         throw new Error("Could not initialize applicant record before transitioning to Registered.");
       }
 
+      if (pendingVideoFile) {
+        await uploadAndAttachVideo(activeId, pendingVideoFile);
+      }
+
       const videoToAttach = payload.video_url || getValues("video_url") || "";
       if (videoToAttach && activeId) {
         await attachVideoToApplicantV2(activeId, videoToAttach);
@@ -1407,7 +1454,10 @@ export function ApplicantRegistrationForm({
       setIsConfirmRegisterOpen(false);
       queryClient.invalidateQueries({ queryKey: ["applicants"] });
       queryClient.invalidateQueries({ queryKey: ["applicants_v2_dashboard"] });
-      if (targetId) queryClient.invalidateQueries({ queryKey: ["applicant", targetId] });
+      if (targetId) {
+        queryClient.invalidateQueries({ queryKey: ["applicant", targetId] });
+        queryClient.invalidateQueries({ queryKey: ["applicant-media-url", targetId, "experience_video"] });
+      }
       toast.success("Applicant Registered Successfully!", {
         description: `Record ${targetId} is now Registered. Redirecting to applicant list...`,
       });
@@ -1464,9 +1514,11 @@ export function ApplicantRegistrationForm({
   const fullSizeValue = watch("photo_full_body");
   const passportValue = watch("passport_scan");
   const videoValue =
+    watch("experience_video" as any) ||
     watch("video_url") ||
     (watch() as any)?.intro_video ||
     (watch() as any)?.video ||
+    (initialData as any)?.experience_video ||
     (initialData as any)?.video_url ||
     (initialData as any)?.intro_video ||
     (initialData as any)?.video ||
@@ -1941,8 +1993,8 @@ export function ApplicantRegistrationForm({
                 <span className="ml-1 text-[10px] uppercase font-bold bg-emerald-800 dark:bg-emerald-600 px-1.5 py-0.5 rounded text-white flex items-center gap-1">
                   <Check className="h-2.5 w-2.5" /> Selected
                 </span>
-              ) : videoValue ? (
-                <span className="h-2 w-2 rounded-full bg-emerald-600" title="File uploaded" />
+              ) : (videoValue || pendingVideoFile) ? (
+                <span className="h-2 w-2 rounded-full bg-emerald-600" title="File attached" />
               ) : null}
             </button>
           </div>
@@ -1963,6 +2015,10 @@ export function ApplicantRegistrationForm({
             {(activeMediaTab === "passport" ? (uploadingTabs.passport || isScanningOCR) : uploadingTabs[activeMediaTab]) ? (
               <span className="text-amber-700 dark:text-amber-400 font-semibold flex items-center gap-1 animate-pulse">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" /> Uploading in progress...
+              </span>
+            ) : activeMediaTab === "video" && pendingVideoFile ? (
+              <span className="text-emerald-700 dark:text-emerald-400 font-semibold flex items-center gap-1">
+                <CheckCircle2 className="h-3.5 w-3.5" /> Video staged locally — uploads on Save/Register
               </span>
             ) : activeMediaUrl ? (
               <span className="text-emerald-700 dark:text-emerald-400 font-semibold flex items-center gap-1">
@@ -2030,7 +2086,7 @@ export function ApplicantRegistrationForm({
                     existingApplicantId ||
                     (initialData as any)?.name ||
                     (initialData as any)?.applicant_id;
-                  const res = await uploadFileV2(file, isPrivate, "Applicant", activeTargetId || undefined);
+                  const res = await uploadFileV2(file, isPrivate, activeTargetId ? "Applicant" : undefined, activeTargetId || undefined);
                   const rawId = (res as any)?.id || (res as any)?.file_id || (res as any)?.message?.id || (res as any)?.message?.file_id || (res as any)?.file_url || (res as any)?.message?.file_url;
                   const fileIdentifier = cleanFileId(rawId) || rawId;
                   if (fileIdentifier) {
@@ -2061,7 +2117,9 @@ export function ApplicantRegistrationForm({
               } else if (activeMediaTab === "passport") {
                 setValue("passport_scan", "");
               } else if (activeMediaTab === "video") {
+                setPendingVideoFile(null);
                 setVideoPreviewFile(null);
+                setValue("experience_video" as any, "", { shouldDirty: true });
                 setValue("video_url", "", { shouldDirty: true });
                 setValue("intro_video" as any, "", { shouldDirty: true });
                 setValue("video" as any, "", { shouldDirty: true });
@@ -3190,6 +3248,8 @@ export function ApplicantRegistrationForm({
                 </Label>
                 <Input
                   type="number"
+                  min={0}
+                  max={25}
                   placeholder="0"
                   {...register("children")}
                   className="text-xs border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]"

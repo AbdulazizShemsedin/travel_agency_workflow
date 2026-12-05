@@ -197,7 +197,7 @@ export function MakeMuayenaCaseModal({
       });
 
       if (parsedForm.salary_amount && !isNaN(Number(parsedForm.salary_amount))) {
-        payload.salary_amount = Number(parsedForm.salary_amount);
+        payload.contract_salary_amount = Number(parsedForm.salary_amount);
       }
 
       await updatePlacementParsedFieldsV2(pName, payload);

@@ -17,7 +17,8 @@
  * - POST /api/method/agency_tracking.applicant_api.log_applicant_fee
  */
 
-import { requestV2 } from "./client";
+import { requestV2, ApiV2Error, isV1Unavailable } from "./client";
+import { cleanFileId } from "./documents";
 import { reverseLastStepV2 } from "./undo";
 import type { V2MedicalCurrent } from "./medical";
 import {
@@ -608,6 +609,31 @@ export function normalizeApplicantFields<T extends Record<string, any>>(payload:
     delete result.certified_date;
   }
 
+  // 13. Integer count fields — backend Applicant.children is Int; coerce form strings/aliases
+  //     without injecting children: 0 onto partial updates that omit the field.
+  if (
+    result.children !== undefined ||
+    result.number_of_children !== undefined ||
+    result.children_count !== undefined
+  ) {
+    const rawChildren =
+      result.children !== undefined && result.children !== null && result.children !== ""
+        ? result.children
+        : result.number_of_children !== undefined &&
+            result.number_of_children !== null &&
+            result.number_of_children !== ""
+          ? result.number_of_children
+          : result.children_count;
+    if (rawChildren === "" || rawChildren === null || rawChildren === undefined) {
+      result.children = 0;
+    } else {
+      const parsedChildren = Number(rawChildren);
+      if (Number.isFinite(parsedChildren) && parsedChildren >= 0) {
+        result.children = Math.trunc(parsedChildren);
+      }
+    }
+  }
+
   return result as T;
 }
 
@@ -864,7 +890,18 @@ export async function updateApplicantForCvV2(
   };
   for (const key of allowlist) {
     if (fields[key] !== undefined) {
-      body[key] = fields[key];
+      if (key === "children") {
+        const raw: unknown = fields[key];
+        if (raw === null || raw === undefined || String(raw).trim() === "") {
+          body[key] = 0;
+        } else {
+          const parsed = Number(raw);
+          body[key] =
+            Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : raw;
+        }
+      } else {
+        body[key] = fields[key];
+      }
     }
   }
   return requestV2(
@@ -1380,23 +1417,38 @@ export async function checkApplicantUniquenessV2(
 }
 
 /**
- * October 21 direct video upload protocol:
- * 1. startVideoUploadV2(applicantName, filename, sizeBytes) -> { upload_url, headers, key }
- * 2. PUT file binary directly to upload_url with headers
- * 3. finishVideoUploadV2(applicantName, key)
- * 4. getApplicantMediaUrlV2(applicantName, kind) -> temporary signed 2-hr expiring URL
+ * Direct video upload protocol (Go /v1 contract):
+ * 1. startVideoUploadV2(applicantName, filename, sizeBytes) -> POST /v1/applicants/{name}/video/start -> { upload_url, headers, file_id, method? }
+ * 2. uploadVideoFileDirectly(upload_url, headers, file, onProgress, method) -> direct binary PUT to storage URL (bypasses 4.5MB proxy limit)
+ * 3. finishVideoUploadV2(applicantName, fileId) -> POST /v1/applicants/{name}/video/finish -> attaches experience_video on backend
+ * 4. getApplicantMediaUrlV2(applicantName, "experience_video") -> GET /v1/applicants/{name}/media/experience_video/url -> temporary signed URL
  */
 export async function startVideoUploadV2(
   applicantName?: string | null,
   filename?: string,
   sizeBytes?: number
-): Promise<{ upload_url: string; headers?: Record<string, string>; key: string; file_id: string; [key: string]: any }> {
+): Promise<{
+  upload_url: string;
+  method?: string;
+  headers?: Record<string, string>;
+  key: string;
+  file_id: string;
+  [key: string]: any;
+}> {
+  const trimmedName = typeof applicantName === "string" ? applicantName.trim() : "";
+  if (!trimmedName && !isV1Unavailable()) {
+    throw new ApiV2Error(
+      "An existing applicant record ID is required to start video upload on /v1/applicants/{name}/video/start.",
+      400,
+      "ValidationError"
+    );
+  }
   const body: Record<string, any> = {
     filename,
     size: sizeBytes,
   };
-  if (applicantName) {
-    body.applicant_name = applicantName;
+  if (trimmedName) {
+    body.applicant_name = trimmedName;
   }
   const res = await requestV2<any>(
     "/api/method/agency_tracking.api.applicant.write?op=start_video_upload",
@@ -1406,9 +1458,11 @@ export async function startVideoUploadV2(
     }
   );
   const payload = res?.message || res || {};
-  const resolvedId = payload.file_id || payload.key || payload.id || "";
+  const resolvedId = String(payload.file_id || payload.key || payload.id || "").trim();
+  const uploadUrl = String(payload.upload_url || payload.url || "").trim();
   return {
     ...payload,
+    upload_url: uploadUrl,
     key: resolvedId,
     file_id: resolvedId,
   };
@@ -1418,12 +1472,20 @@ export async function finishVideoUploadV2(
   applicantName?: string | null,
   fileIdOrKey?: string
 ): Promise<any> {
+  const trimmedName = typeof applicantName === "string" ? applicantName.trim() : "";
+  if (!trimmedName && !isV1Unavailable()) {
+    throw new ApiV2Error(
+      "An existing applicant record ID is required to finalize video upload on /v1/applicants/{name}/video/finish.",
+      400,
+      "ValidationError"
+    );
+  }
   const body: Record<string, any> = {};
   if (fileIdOrKey) {
-    body.file_id = fileIdOrKey;
+    body.file_id = cleanFileId(fileIdOrKey) || fileIdOrKey;
   }
-  if (applicantName) {
-    body.applicant_name = applicantName;
+  if (trimmedName) {
+    body.applicant_name = trimmedName;
   }
   const res = await requestV2<any>(
     "/api/method/agency_tracking.api.applicant.write?op=finish_video_upload",
@@ -1473,15 +1535,22 @@ export async function uploadVideoFileDirectly(
   uploadUrl: string,
   headers: Record<string, string> = {},
   file: File,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  method: string = "PUT"
 ): Promise<void> {
+  if (!uploadUrl || !uploadUrl.trim()) {
+    throw new ApiV2Error("Storage upload URL was not returned by start_video_upload.", 502);
+  }
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("PUT", uploadUrl, true);
+    xhr.open((method || "PUT").toUpperCase(), uploadUrl, true);
 
     if (headers) {
+      const forbiddenHeaders = new Set(["host", "content-length", "connection", "origin"]);
       Object.entries(headers).forEach(([k, v]) => {
-        xhr.setRequestHeader(k, v);
+        if (!forbiddenHeaders.has(k.toLowerCase()) && v !== undefined && v !== null) {
+          xhr.setRequestHeader(k, String(v));
+        }
       });
     }
 
@@ -1498,7 +1567,14 @@ export async function uploadVideoFileDirectly(
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve();
       } else {
-        reject(new Error(`Direct storage upload failed with status ${xhr.status}: ${xhr.statusText}`));
+        const snippet = String(xhr.responseText || "").replace(/\s+/g, " ").trim().slice(0, 160);
+        reject(
+          new Error(
+            `Direct storage upload failed with status ${xhr.status}${xhr.statusText ? `: ${xhr.statusText}` : ""}${
+              snippet ? ` (${snippet})` : ""
+            }`
+          )
+        );
       }
     };
 
@@ -1508,5 +1584,55 @@ export async function uploadVideoFileDirectly(
 
     xhr.send(file);
   });
+}
+
+/**
+ * Executes the full dedicated video upload workflow for an existing Applicant record:
+ * start_video_upload -> direct PUT to presigned upload_url -> finish_video_upload.
+ * Never falls back to generic document /v1/uploads or multipart /v1/files.
+ */
+export async function uploadApplicantVideoV2(
+  applicantName: string,
+  file: File,
+  onProgress?: (percent: number) => void
+): Promise<{ fileId: string; finishRes: any; uploadMeta: any }> {
+  const uploadMeta = await startVideoUploadV2(applicantName, file.name, file.size);
+  if (!uploadMeta?.upload_url) {
+    throw new ApiV2Error(
+      "Video upload start succeeded, but the server did not return a storage upload URL.",
+      502
+    );
+  }
+  const initialFileId = cleanFileId(uploadMeta.file_id || uploadMeta.key || uploadMeta.id);
+  if (!initialFileId) {
+    throw new ApiV2Error(
+      "Video upload start succeeded, but the server did not return a file identifier.",
+      502
+    );
+  }
+
+  await uploadVideoFileDirectly(
+    uploadMeta.upload_url,
+    uploadMeta.headers || {},
+    file,
+    onProgress,
+    uploadMeta.method || "PUT"
+  );
+
+  const finishRes = await finishVideoUploadV2(applicantName, initialFileId);
+  const candidateExp = typeof finishRes?.experience_video === "string" ? finishRes.experience_video.trim() : "";
+  const candidateNonUrlExp =
+    candidateExp && !/^https?:\/\//i.test(candidateExp) && !candidateExp.startsWith("blob:")
+      ? cleanFileId(candidateExp)
+      : "";
+  const resolvedId = cleanFileId(
+    finishRes?.file_id || finishRes?.id || finishRes?.message?.file_id || finishRes?.message?.id || candidateNonUrlExp || initialFileId
+  );
+
+  return {
+    fileId: resolvedId || initialFileId,
+    finishRes,
+    uploadMeta,
+  };
 }
 

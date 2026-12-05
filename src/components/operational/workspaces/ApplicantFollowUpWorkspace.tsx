@@ -83,6 +83,8 @@ import {
   recordTicketDetailsV2,
   recordRescheduleV2,
   advancePlacementV2,
+  advancePlacementToDepartedV2,
+  getPlacementV2,
   uploadPlacementVisaV2,
   updatePlacementParsedFieldsV2,
   updatePlacementForLmisV2,
@@ -515,6 +517,8 @@ export function ApplicantFollowUpWorkspace({
         queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] }),
         queryClient.invalidateQueries({ queryKey: ["v2_clearance_queue"] }),
         queryClient.invalidateQueries({ queryKey: ["applicants"] }),
+        queryClient.invalidateQueries({ queryKey: ["applicant"] }),
+        queryClient.invalidateQueries({ queryKey: ["placements"] }),
         queryClient.invalidateQueries({ queryKey: ["placement_clearance_steps"] }),
       ]);
       onRefresh?.();
@@ -664,16 +668,15 @@ export function ApplicantFollowUpWorkspace({
     );
 
   const isDepartureConfirmedFinished =
-    ["departed"].includes(String(currentRow.placementStatus || "").toLowerCase()) ||
-    (currentRow.plc as any)?.status === "Departed" ||
-    currentRow.departureStatus === "Departed";
+    ["departed"].includes(String(currentRow.placementStatus || currentRow.stageStatus || "").toLowerCase()) ||
+    (currentRow.plc as any)?.status === "Departed";
 
   // Semantic aliases
   const isLmisComplete = isLmisConfirmedFinished;
   const isTeshirCompleted = isTeshirConfirmedFinished;
   const isEmbassyStamped = isEmbassyConfirmedFinished;
   const isDepartureComplete = isDepartureConfirmedFinished;
-  const isPlacementDeparted = isDepartureConfirmedFinished || currentRow.departureStatus === "Departed";
+  const isPlacementDeparted = isDepartureConfirmedFinished;
 
   // Plain values, not hooks: this runs after the early return above, where a hook would change React's hook order.
   const normalizedInjazPayment = (() => {
@@ -1385,9 +1388,11 @@ export function ApplicantFollowUpWorkspace({
         val,
         flightDateVal || new Date().toISOString().split("T")[0]
       );
+      let advancedToTicketed = false;
       if (val && (currentRow?.placementStatus === "Stamped" || currentRow?.plc?.status === "Stamped")) {
         try {
           await advancePlacementV2(placementName, "Ticketed");
+          advancedToTicketed = true;
         } catch (advErr) {
           console.warn("Auto-advance placement to Ticketed warning:", advErr);
         }
@@ -1395,9 +1400,9 @@ export function ApplicantFollowUpWorkspace({
       setCurrentRow((prev) => prev ? { 
         ...prev, 
         ticketNumber: val,
-        stageStatus: prev.placementStatus === "Stamped" ? "Ticketed" : prev.stageStatus,
-        placementStatus: prev.placementStatus === "Stamped" ? "Ticketed" : prev.placementStatus,
-        plc: prev.plc ? { ...prev.plc, ticket_number: val, status: prev.plc.status === "Stamped" ? "Ticketed" : prev.plc.status } : prev.plc 
+        stageStatus: advancedToTicketed ? "Ticketed" : prev.stageStatus,
+        placementStatus: advancedToTicketed ? "Ticketed" : prev.placementStatus,
+        plc: prev.plc ? { ...prev.plc, ticket_number: val, status: advancedToTicketed ? "Ticketed" : prev.plc.status } : prev.plc 
       } : null);
       triggerSavedFeedback("ticketNumber");
       toast.success("Ticket number recorded");
@@ -1407,6 +1412,122 @@ export function ApplicantFollowUpWorkspace({
     } finally {
       setSavingField((prev) => ({ ...prev, ticketNumber: false }));
     }
+  };
+
+  const persistDepartureOutcome = async (outcome: string) => {
+    if (!placementName) {
+      throw new Error("Candidate placement record not found.");
+    }
+    if (isTicketLocked) {
+      throw new Error("Embassy Status must be Stamped before Ticket & Departure can be updated.");
+    }
+    if (outcome === "Departed" && currentRow.medical2Status === "UNFIT") {
+      throw new Error("Cannot depart candidate: Medical 2 result is UNFIT.");
+    }
+
+    const rawTicket =
+      ticketNumberVal.trim() ||
+      (currentRow.ticketNumber && currentRow.ticketNumber !== "—" ? currentRow.ticketNumber.trim() : "") ||
+      String((currentRow.plc as any)?.ticket_number || "").trim();
+    const rawFlightDate =
+      flightDateVal.trim() ||
+      (currentRow.flightDate && currentRow.flightDate !== "—" ? currentRow.flightDate.trim() : "") ||
+      String((currentRow.plc as any)?.flight_date || "").split(" ")[0].trim();
+
+    const tktNum = rawTicket || "TKT-PENDING";
+    const fltDate = rawFlightDate || new Date().toISOString().split("T")[0];
+    const currentPlcStatus = String(currentRow.placementStatus || currentRow.plc?.status || "").trim();
+
+    let apiRes: any;
+    let resolvedMedical2 = currentRow.medical2Status;
+
+    if (outcome === "Departed") {
+      apiRes = await advancePlacementToDepartedV2({
+        placementName,
+        currentStatus: currentPlcStatus,
+        ticketNumber: rawTicket,
+        flightDate: rawFlightDate,
+        medical2Status: currentRow.medical2Status,
+        ensureMedical2Fit: currentRow.medical2Status !== "FIT",
+        allowFallbackTicketNumber: true,
+      });
+      resolvedMedical2 = String((apiRes as any)?.medical_2_status || "FIT");
+    } else {
+      let livePlc: any = null;
+      try {
+        livePlc = await getPlacementV2(placementName);
+      } catch {
+        livePlc = null;
+      }
+      const liveStatus = String(livePlc?.status || currentPlcStatus || "").trim();
+
+      if (liveStatus !== "Departed" && liveStatus !== "Cancelled") {
+        const serverTicket = String(livePlc?.ticket_number || (currentRow.plc as any)?.ticket_number || "").trim();
+        const serverFlightDate = String(livePlc?.flight_date || (currentRow.plc as any)?.flight_date || "").split(" ")[0].trim();
+        if (!serverTicket || tktNum !== serverTicket || (flightDateVal.trim() && fltDate !== serverFlightDate)) {
+          await recordTicketDetailsV2(placementName, tktNum, fltDate);
+        }
+      }
+
+      if (
+        outcome !== "International return" &&
+        liveStatus !== "Ticketed" &&
+        liveStatus !== "Departed" &&
+        liveStatus !== "Cancelled"
+      ) {
+        await advancePlacementV2(placementName, "Ticketed");
+      }
+
+      apiRes = await recordFlightOutcomeV2(placementName, outcome as any);
+    }
+
+    const confirmedPlc =
+      apiRes?.message && typeof apiRes.message === "object" ? apiRes.message : apiRes;
+    const confirmedStatus =
+      confirmedPlc?.status ||
+      (outcome === "Departed" ? "Departed" : currentPlcStatus || "Ticketed");
+
+    setSelectedFlightOutcome(outcome as any);
+
+    const mergeConfirmedRow = (target: WorkspaceApplicantRow): WorkspaceApplicantRow => {
+      const nextPlc = {
+        ...(target.plc || {}),
+        ...(confirmedPlc && typeof confirmedPlc === "object" ? confirmedPlc : {}),
+        status: confirmedStatus,
+        ...(outcome !== "Departed" ? { flight_outcome: outcome } : {}),
+      };
+      return {
+        ...target,
+        stageStatus: confirmedStatus === "Departed" ? "Departed" : target.stageStatus,
+        placementStatus: confirmedStatus,
+        departureStatus: outcome,
+        medical2Status:
+          confirmedPlc?.medical_2_status ||
+          (outcome === "Departed" ? resolvedMedical2 || "FIT" : target.medical2Status),
+        ticketNumber:
+          target.ticketNumber === "—"
+            ? confirmedPlc?.ticket_number || rawTicket || tktNum
+            : target.ticketNumber,
+        flightDate: target.flightDate || confirmedPlc?.flight_date?.split(" ")[0] || fltDate,
+        isDeparted: confirmedStatus === "Departed" || target.isDeparted,
+        plc: nextPlc as any,
+      };
+    };
+
+    setCurrentRow((prev) => (prev ? mergeConfirmedRow(prev) : null));
+    queryClient.setQueriesData<WorkspaceApplicantRow[]>(
+      { queryKey: ["operational_workspace_v2"] },
+      (oldRows) => {
+        if (!Array.isArray(oldRows)) return oldRows;
+        return oldRows.map((r) =>
+          r.applicantId === currentRow.applicantId ||
+          r.placementName === placementName ||
+          r.placementId === placementName
+            ? mergeConfirmedRow(r)
+            : r
+        );
+      }
+    );
   };
 
   return (
@@ -1441,7 +1562,7 @@ export function ApplicantFollowUpWorkspace({
           {/* ============================================================= */}
           {/* SECTION 4: APPLICANT HEADER                                   */}
           {/* ============================================================= */}
-          <div className="sticky top-0 z-20 bg-white dark:bg-[#121217] border-b border-slate-200 dark:border-[#202028] px-3.5 py-2 sm:px-4 sm:py-2.5 shadow-2xs">
+          <div data-tour="followup-header" className="sticky top-0 z-20 bg-white dark:bg-[#121217] border-b border-slate-200 dark:border-[#202028] px-3.5 py-2 sm:px-4 sm:py-2.5 shadow-2xs">
             {onClose && (
               <button
                 type="button"
@@ -1526,7 +1647,7 @@ export function ApplicantFollowUpWorkspace({
           {/* ============================================================= */}
           {/* FOUR-CARD 2x2 GRID WORKSPACE                                 */}
           {/* ============================================================= */}
-          <div className="p-2 sm:p-2.5 lg:p-3 flex-1 flex flex-col justify-between">
+          <div data-tour="followup-details-grid" className="p-2 sm:p-2.5 lg:p-3 flex-1 flex flex-col justify-between">
             {/* Warning banner when candidate has not reached Processing */}
             {!hasReachedProcessing && (
               <div className="mb-2.5 p-3 sm:p-3.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 shadow-xs flex items-start gap-3 animate-in fade-in duration-200">
@@ -1598,7 +1719,7 @@ export function ApplicantFollowUpWorkspace({
               {/* CARD 1: LMIS (Top-Left)                                     */}
               {/* ----------------------------------------------------------- */}
               <fieldset disabled={!canEditLmis} className="contents">
-              <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between">
+              <div data-tour="followup-card-lmis" className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between">
                 <div>
                   {/* Card Header */}
                   <div className="px-3.5 py-1.5 sm:py-2 border-b border-slate-100 dark:border-[#202028] flex items-center justify-between">
@@ -2190,7 +2311,7 @@ export function ApplicantFollowUpWorkspace({
               {/* ----------------------------------------------------------- */}
               <fieldset disabled={!canEditTaeshir} className="contents">
               {isKuwait ? (
-                <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between">
+                <div data-tour="followup-card-mofa" className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between">
                   <div>
                     {/* Card Header */}
                     <div className="px-3.5 py-1.5 sm:py-2 border-b border-slate-100 dark:border-[#202028] flex items-center justify-between">
@@ -2522,7 +2643,7 @@ export function ApplicantFollowUpWorkspace({
                   </div>
                 </div>
               ) : (
-                <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between">
+                <div data-tour="followup-card-mofa" className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between">
                   <div>
                     {/* Card Header */}
                     <div className="px-3.5 py-1.5 sm:py-2 border-b border-slate-100 dark:border-[#202028] flex items-center justify-between">
@@ -3009,7 +3130,7 @@ export function ApplicantFollowUpWorkspace({
               {/* CARD 3: EMBASSY / WAKALA (Bottom-Left)                      */}
               {/* ----------------------------------------------------------- */}
               <fieldset disabled={!canEditEmbassy} className="contents">
-              <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between overflow-hidden">
+              <div data-tour="followup-card-embassy" className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between overflow-hidden">
                 <div>
                   {/* Card Header */}
                   <div className="px-3.5 py-1.5 sm:py-2 border-b border-slate-100 dark:border-[#202028] flex items-center justify-between">
@@ -3809,7 +3930,7 @@ export function ApplicantFollowUpWorkspace({
               {/* CARD 4: TICKET & DEPARTURE (Bottom-Right)                   */}
               {/* ----------------------------------------------------------- */}
               <fieldset disabled={!canEditMedical} className="contents">
-              <div className={cn("rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between overflow-hidden transition-opacity", isTicketLocked && "opacity-60 bg-slate-50/50 dark:bg-[#121216]/50")}>
+              <div data-tour="followup-card-departure" className={cn("rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between overflow-hidden transition-opacity", isTicketLocked && "opacity-60 bg-slate-50/50 dark:bg-[#121216]/50")}>
                 <div>
                   {/* Card Header */}
                   <div className="px-3.5 py-1.5 sm:py-2 border-b border-slate-100 dark:border-[#202028] flex items-center justify-between">
@@ -4021,28 +4142,59 @@ export function ApplicantFollowUpWorkspace({
 
                       {/* Field 5: Departure Status */}
                       <div className="space-y-0.5">
-                        <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
-                          Departure Status
-                        </Label>
+                        <div className="flex items-center justify-between">
+                          <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                            Departure Status
+                          </Label>
+                          {savingField.departureStatus && (
+                            <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 animate-pulse">
+                              <Loader2 className="h-2.5 w-2.5 animate-spin" /> Saving...
+                            </span>
+                          )}
+                          {savedField.departureStatus && (
+                            <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
+                              <Check className="h-3 w-3" /> Saved
+                            </span>
+                          )}
+                        </div>
                         {canEditDeparture && placementName && !isPlacementDeparted ? (
                           <select
-                            value={currentRow.departureStatus || "Pending"}
-                            disabled={isTicketLocked}
-                            onChange={(e) => {
-                              if (isTicketLocked) return;
+                            value={
+                              currentRow.departureStatus === "Departed" ||
+                              currentRow.departureStatus === "Local return" ||
+                              currentRow.departureStatus === "International return"
+                                ? currentRow.departureStatus
+                                : "Pending"
+                            }
+                            disabled={isTicketLocked || savingField.departureStatus || isFinishingDepart}
+                            onChange={async (e) => {
+                              if (isTicketLocked || savingField.departureStatus || isFinishingDepart) return;
                               const val = e.target.value;
                               if (val === "Departed" && currentRow.medical2Status === "UNFIT") {
                                 toast.error("Candidate cannot be departed because Medical 2 result is UNFIT.");
                                 return;
                               }
-                              setCurrentRow((prev) => (prev ? { ...prev, departureStatus: val } : null));
-                              if (val === "Departed" || val === "Local return" || val === "International return") {
-                                setSelectedFlightOutcome(val as any);
+                              if (val === "Pending") {
+                                setCurrentRow((prev) => (prev ? { ...prev, departureStatus: "Pending" } : null));
+                                return;
+                              }
+                              setSelectedFlightOutcome(val as any);
+                              try {
+                                setSavingField((prev) => ({ ...prev, departureStatus: true }));
+                                await persistDepartureOutcome(val);
+                                triggerSavedFeedback("departureStatus");
+                                toast.success(`Candidate marked as ${val}! Departure stage finished.`);
+                                await refreshAll();
+                              } catch (err) {
+                                toast.error(formatCleanErrorMessage(err));
+                              } finally {
+                                setSavingField((prev) => ({ ...prev, departureStatus: false }));
                               }
                             }}
                             className={cn(
-                              "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold",
-                              isTicketLocked && "opacity-60 cursor-not-allowed",
+                              "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold cursor-pointer",
+                              (isTicketLocked || savingField.departureStatus || isFinishingDepart) && "opacity-60 cursor-not-allowed",
+                              savedField.departureStatus && "border-emerald-500 ring-1 ring-emerald-500/20",
                               currentRow.departureStatus === "Departed"
                                 ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500"
                                 : "bg-white dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
@@ -5376,59 +5528,11 @@ export function ApplicantFollowUpWorkspace({
                 }
                 try {
                   setIsFinishingDepart(true);
-                  const tktNum = (ticketNumberVal || currentRow.ticketNumber || (currentRow.plc as any)?.ticket_number || "").trim() || "TKT-PENDING";
-                  const fltDate = (flightDateVal || currentRow.flightDate || (currentRow.plc as any)?.flight_date || "").trim() || new Date().toISOString().split("T")[0];
-
-                  // 1. Ensure ticket details are recorded on placement
-                  try {
-                    await recordTicketDetailsV2(placementName, tktNum, fltDate);
-                  } catch (tktErr) {
-                    console.warn("Ticket details record warning:", tktErr);
-                  }
-
-                  // 2. Authoritative State Machine Guard: Stamped -> Ticketed -> Departed
-                  // A placement in 'Stamped' must advance to 'Ticketed' before advancing to 'Departed'
-                  const currentPlcStatus = (currentRow.placementStatus || currentRow.plc?.status || "").trim();
-                  if (currentPlcStatus === "Stamped" || currentPlcStatus !== "Ticketed") {
-                    try {
-                      await advancePlacementV2(placementName, "Ticketed");
-                    } catch (tktAdvErr) {
-                      console.warn("Advance to Ticketed warning (may already be Ticketed):", tktAdvErr);
-                    }
-                  }
-
-                  // 3. Pre-departure Medical 2 check must be recorded as FIT for Departed stage gate
-                  if (selectedFlightOutcome === "Departed" && currentRow.medical2Status !== "FIT") {
-                    try {
-                      await recordPredepartureMedicalResultV2(placementName, "FIT");
-                    } catch (medErr) {
-                      console.warn("Medical 2 auto-FIT warning:", medErr);
-                    }
-                  }
-
-                  // 4. Advance to final departure status
-                  if (selectedFlightOutcome === "Departed") {
-                    await advancePlacementV2(placementName, "Departed");
-                  } else {
-                    // Local return or International return
-                    await recordFlightOutcomeV2(placementName, selectedFlightOutcome as any);
-                  }
-
+                  await persistDepartureOutcome(selectedFlightOutcome);
                   toast.success(`Candidate marked as ${selectedFlightOutcome}! Departure stage finished.`);
                   setIsConfirmDepartOpen(false);
-                  setCurrentRow((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          stageStatus: selectedFlightOutcome === "Departed" ? "Departed" : prev.stageStatus,
-                          placementStatus: selectedFlightOutcome,
-                          departureStatus: selectedFlightOutcome,
-                          medical2Status: selectedFlightOutcome === "Departed" ? "FIT" : prev.medical2Status,
-                          plc: prev.plc ? { ...prev.plc, status: selectedFlightOutcome } : prev.plc,
-                        }
-                      : null
-                  );
-                  refreshAll();
+                  triggerSavedFeedback("departureStatus");
+                  await refreshAll();
                 } catch (err) {
                   toast.error(formatCleanErrorMessage(err));
                 } finally {

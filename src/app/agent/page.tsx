@@ -26,6 +26,7 @@ import {
   listPortalCandidatesV2,
   requestCandidateSelectionV2,
   selectCandidateDirectlyV2,
+  syncSelectionQueryCaches,
   listContractorsV2,
   V2PortalCandidate,
   ApiV2Error,
@@ -356,14 +357,13 @@ export default function AgentDiscoveryPage() {
         setUndoState(null);
       }, 7000);
 
-      // Invalidate queries to refresh background
-      queryClient.invalidateQueries({ queryKey: ["portal-available-candidates"] });
-      queryClient.invalidateQueries({ queryKey: ["agency-pipeline"] });
-      queryClient.invalidateQueries({ queryKey: ["agency-reserved-candidates"] });
-      queryClient.invalidateQueries({ queryKey: ["applicants"] });
-      queryClient.invalidateQueries({ queryKey: ["v2_selection_requests_list"] });
-      queryClient.invalidateQueries({ queryKey: ["v2_selection_requests_count"] });
-      queryClient.invalidateQueries({ queryKey: ["selection-requests"] });
+      // Synchronize caches across portal, selection queue, and applicant directory
+      void syncSelectionQueryCaches(queryClient, {
+        applicantName: candidate.name,
+        placementResponse: res,
+        contractorName: (res as any)?.contractor,
+        destinationCountry: candidate.destination_country,
+      });
     },
     onError: (err: ApiV2Error | any, candidate) => {
       setSelectingCandidateId(null);
@@ -433,13 +433,7 @@ export default function AgentDiscoveryPage() {
         `↩ Undo successful. Candidate ${candidate?.full_name || ""} returned to the available pool.`
       );
       setTimeout(() => setSuccessToast(null), 6000);
-      queryClient.invalidateQueries({ queryKey: ["portal-available-candidates"] });
-      queryClient.invalidateQueries({ queryKey: ["agency-pipeline"] });
-      queryClient.invalidateQueries({ queryKey: ["agency-reserved-candidates"] });
-      queryClient.invalidateQueries({ queryKey: ["applicants"] });
-      queryClient.invalidateQueries({ queryKey: ["v2_selection_requests_list"] });
-      queryClient.invalidateQueries({ queryKey: ["v2_selection_requests_count"] });
-      queryClient.invalidateQueries({ queryKey: ["selection-requests"] });
+      void syncSelectionQueryCaches(queryClient);
     },
     onError: (err: ApiV2Error | any) => {
       setConflictToast(

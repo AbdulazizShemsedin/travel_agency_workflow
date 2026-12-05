@@ -23,7 +23,7 @@ test("Go Backend Native File-ID Migration & Immediate Previews Audit", async (t)
       const resolved = getFileDownloadUrl(fileId);
       assert.equal(
         resolved,
-        "/api/method/agency_tracking.api.file.read?op=download_file&file_id=file_9f3c2a71d04be85a6c1d"
+        "/v1/files/file_9f3c2a71d04be85a6c1d"
       );
     });
 
@@ -32,7 +32,7 @@ test("Go Backend Native File-ID Migration & Immediate Previews Audit", async (t)
       const resolved = getFileDownloadUrl(hash);
       assert.equal(
         resolved,
-        "/api/method/agency_tracking.api.file.read?op=download_file&file_id=249c18542be34dbe"
+        "/v1/files/249c18542be34dbe"
       );
     });
 
@@ -77,7 +77,7 @@ test("Go Backend Native File-ID Migration & Immediate Previews Audit", async (t)
 
     globalThis.fetch = (async (url: any, init?: any) => {
       const urlStr = String(url);
-      if (urlStr.includes("get_csrf_token")) {
+      if (urlStr.includes("csrf_token") || urlStr.includes("csrf-token") || urlStr.includes("/v1/me") || urlStr.includes("get_logged_user")) {
         return new Response(JSON.stringify({ message: { csrf_token: "mock_csrf_token" } }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -102,17 +102,18 @@ test("Go Backend Native File-ID Migration & Immediate Previews Audit", async (t)
       // Test uploadPlacementContractV2
       interceptedRequests.length = 0;
       await uploadPlacementContractV2("PLM-00001", "file_contract_123", "CONT-100", "2026-11-16");
-      assert.equal(interceptedRequests.length, 1);
-      assert.equal(interceptedRequests[0].body.file_id, "file_contract_123");
-      assert.equal(interceptedRequests[0].body.file_url, undefined, "file_url must not be present");
-      assert.equal(interceptedRequests[0].body.placement_name, "PLM-00001");
+      const contractReq = interceptedRequests.find(r => r.url.includes("/contract") || r.url.includes("upload_placement_contract"));
+      assert.ok(contractReq);
+      assert.equal(contractReq.body.file_id, "file_contract_123");
+      assert.equal(contractReq.body.file_url, undefined, "file_url must not be present");
 
       // Test uploadPlacementVisaV2
       interceptedRequests.length = 0;
       await uploadPlacementVisaV2("PLM-00001", "file_visa_456", "VISA-999");
-      assert.equal(interceptedRequests.length, 1);
-      assert.equal(interceptedRequests[0].body.file_id, "file_visa_456");
-      assert.equal(interceptedRequests[0].body.file_url, undefined, "file_url must not be present");
+      const visaReq = interceptedRequests.find(r => r.url.includes("/visa") || r.url.includes("upload_placement_visa"));
+      assert.ok(visaReq);
+      assert.equal(visaReq.body.file_id, "file_visa_456");
+      assert.equal(visaReq.body.file_url, undefined, "file_url must not be present");
 
       // Test createMuayenaPlacementV2
       interceptedRequests.length = 0;

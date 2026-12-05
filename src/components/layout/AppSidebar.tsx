@@ -80,7 +80,7 @@ export function AppSidebar({
 }: AppSidebarProps) {
   const pathname = usePathname();
   const { user, authUser, can, roles, logout } = useAuth();
-  const { openTourSelectModal, startPresentation, startOnboarding, openShortcutsModal } = useTour();
+  const { startPresentation, openShortcutsModal } = useTour();
 
   const [isUserMenuOpen, setIsUserMenuOpen] = React.useState(false);
   const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = React.useState(false);
@@ -367,36 +367,12 @@ export function AppSidebar({
                   type="button"
                   onClick={() => {
                     setIsUserMenuOpen(false);
-                    openTourSelectModal();
+                    startPresentation();
                   }}
                   className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-md transition font-semibold cursor-pointer"
                 >
                   <Sparkles className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                   <span>Interactive Tour &amp; Demo</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsUserMenuOpen(false);
-                    startPresentation();
-                  }}
-                  className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-[#1a1a22] rounded-md transition font-medium cursor-pointer"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-slate-400" />
-                  <span>Presentation Mode</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsUserMenuOpen(false);
-                    startOnboarding();
-                  }}
-                  className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-[#1a1a22] rounded-md transition font-medium cursor-pointer"
-                >
-                  <Compass className="h-3.5 w-3.5 text-slate-400" />
-                  <span>Onboarding Tour</span>
                 </button>
 
                 <button

@@ -18,6 +18,7 @@ import {
   Film,
   Video,
   Eye,
+  FileText,
   Briefcase,
   Building2,
   History,
@@ -513,16 +514,16 @@ export default function ApplicantDetailPage() {
               </Button>
             )}
 
-            {/* Make Case (Muayena) Button */}
+            {/* Upload Contract (Muayena) Button */}
             {isMuayena && !activePlacement && canCreateMuayena && currentStage !== "Cancelled" && (
               <Button
                 type="button"
                 size="sm"
-                onClick={() => setIsMuayenaModalOpen(true)}
+                onClick={() => router.push(`/applicants/${encodeURIComponent(applicantId)}/contractor-doc`)}
                 className="bg-amber-600 hover:bg-amber-700 text-white font-semibold text-xs shadow-xs gap-1.5"
               >
-                <Briefcase className="h-3.5 w-3.5" />
-                Make Case (Muayena)
+                <FileText className="h-3.5 w-3.5" />
+                Upload Contract (Muayena)
               </Button>
             )}
 

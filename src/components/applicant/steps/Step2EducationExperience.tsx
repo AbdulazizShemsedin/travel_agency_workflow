@@ -10,12 +10,9 @@ import {
   DESTINATION_COUNTRY_OPTIONS,
 } from "@/lib/validations/applicant.schema";
 import {
-  uploadFileV2,
   isExperiencedCountry,
-  startVideoUploadV2,
-  finishVideoUploadV2,
-  getApplicantMediaUrlV2,
-  uploadVideoFileDirectly,
+  uploadApplicantVideoV2,
+  getFileDownloadUrl,
 } from "@/lib/api/v2";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -80,37 +77,24 @@ export function Step2EducationExperience({
       setIsUploadingVideo(true);
       const activeApplicantName = ((watch("name" as any) || (form.getValues() as any)?.name) || "") as string;
 
-      if (activeApplicantName) {
-        // Direct video upload for existing applicant
-        const uploadMeta = await startVideoUploadV2(activeApplicantName, file.name, file.size);
-        await uploadVideoFileDirectly(uploadMeta.upload_url, uploadMeta.headers || {}, file);
-        const finishRes = await finishVideoUploadV2(activeApplicantName, uploadMeta.file_id || uploadMeta.key);
-        const resolvedId = finishRes?.experience_video || finishRes?.id || finishRes?.file_id || uploadMeta.file_id || uploadMeta.key;
-        if (resolvedId) {
-          setValue("experience_video" as any, resolvedId, { shouldDirty: true });
-        }
-        const playUrl = uploadMeta.upload_url.split("?")[0];
-        setValue("video_url" as any, playUrl, { shouldDirty: true });
-        setValue("intro_video" as any, playUrl, { shouldDirty: true });
-        setValue("video" as any, playUrl, { shouldDirty: true });
-        setVideoPreviewFile(file);
-        toast.success("Candidate video uploaded successfully!");
-        return;
-      } else {
-        // Staged direct video upload for new applicant before save (Go backend file-ID contract)
-        const uploadMeta = await startVideoUploadV2(undefined, file.name, file.size);
-        await uploadVideoFileDirectly(uploadMeta.upload_url, uploadMeta.headers || {}, file);
-        const finishRes = await finishVideoUploadV2(undefined, uploadMeta.file_id || uploadMeta.key);
-        const resolvedId = finishRes?.id || finishRes?.file_id || finishRes?.message?.id || uploadMeta.file_id || uploadMeta.key;
-        setValue("experience_video" as any, resolvedId, { shouldDirty: true });
-        const playUrl = uploadMeta.upload_url.split("?")[0];
-        setValue("video_url" as any, playUrl, { shouldDirty: true });
-        setValue("intro_video" as any, playUrl, { shouldDirty: true });
-        setValue("video" as any, playUrl, { shouldDirty: true });
-        setVideoPreviewFile(file);
-        toast.success("Candidate video staged successfully! Will be attached upon saving.");
+      if (!activeApplicantName) {
+        toast.error("Save Draft First", {
+          description: "An applicant record must exist before uploading a candidate video via /v1/applicants/{name}/video/start.",
+        });
         return;
       }
+
+      // Dedicated video protocol: start_video_upload -> direct PUT -> finish_video_upload (no /v1/uploads or /v1/files fallback)
+      const { fileId } = await uploadApplicantVideoV2(activeApplicantName, file);
+      if (fileId) {
+        setValue("experience_video" as any, fileId, { shouldDirty: true });
+        const playUrl = getFileDownloadUrl(fileId) || fileId;
+        setValue("video_url" as any, playUrl, { shouldDirty: true });
+        setValue("intro_video" as any, playUrl, { shouldDirty: true });
+        setValue("video" as any, playUrl, { shouldDirty: true });
+      }
+      setVideoPreviewFile(file);
+      toast.success("Candidate video uploaded successfully!");
     } catch (err: any) {
       toast.error("Video upload failed", { description: err?.message || "Could not upload the video directly to storage. Please verify file format and size, and try again." });
     } finally {
@@ -600,6 +584,7 @@ export function Step2EducationExperience({
                   onFileSelect={handleVideoFileSelect}
                   onRemove={() => {
                     setVideoPreviewFile(null);
+                    setValue("experience_video" as any, "", { shouldDirty: true });
                     setValue("video_url" as any, "", { shouldDirty: true });
                     setValue("intro_video" as any, "", { shouldDirty: true });
                     setValue("video" as any, "", { shouldDirty: true });

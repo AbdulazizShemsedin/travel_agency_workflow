@@ -40,6 +40,7 @@ import {
   recordRescheduleV2,
   recordPredepartureMedicalResultV2,
   advancePlacementV2,
+  advancePlacementToDepartedV2,
   getPlacementV2,
   setTicketingRemarksV2,
 } from "@/lib/api/v2/placements";
@@ -318,7 +319,16 @@ export function DepartureWorkspace({
     if (!placementName) return;
     try {
       if (status === "Departed") {
-        await advancePlacementV2(placementName, "Departed");
+        await advancePlacementToDepartedV2({
+          placementName,
+          currentStatus: row.placementStatus || row.plc?.status || row.stageStatus,
+          ticketNumber: row.ticketNumber,
+          flightDate: row.flightDate,
+          flightTime: row.flightTime,
+          medical2Status: row.medical2Status,
+          ensureMedical2Fit: row.medical2Status !== "UNFIT",
+          allowFallbackTicketNumber: true,
+        });
         toast.success(`Placement marked Departed for ${row.fullName}!`);
       }
       await queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
@@ -420,7 +430,17 @@ export function DepartureWorkspace({
 
       // 4. Record Departure Gate
       if (modalDepartureStatus === "Departed") {
-        await advancePlacementV2(placementName, "Departed");
+        await advancePlacementToDepartedV2({
+          placementName,
+          currentStatus: editingRow.placementStatus || editingRow.plc?.status || editingRow.stageStatus,
+          ticketNumber: modalTicketNumber.trim() || editingRow.ticketNumber,
+          flightDate: modalFlightDate || editingRow.flightDate,
+          flightTime: modalFlightTime.trim() || editingRow.flightTime,
+          ticketCost: typeof modalTicketCost === "number" ? modalTicketCost : undefined,
+          medical2Status: modalMedical2Result === "Pass" ? "FIT" : "UNFIT",
+          ensureMedical2Fit: false,
+          allowFallbackTicketNumber: true,
+        });
       }
     },
     onSuccess: async () => {

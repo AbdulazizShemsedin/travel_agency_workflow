@@ -45,7 +45,9 @@ export async function getLoggedUser(): Promise<string | null> {
   }
 }
 
-export async function fetchCurrentUserContext(): Promise<AuthUser | null> {
+export async function fetchCurrentUserContext(options?: {
+  throwOnUnexpectedError?: boolean;
+}): Promise<AuthUser | null> {
   try {
     const user = await getCurrentUserV2();
     if (!user || !user.user || user.user === "Guest") {
@@ -54,8 +56,8 @@ export async function fetchCurrentUserContext(): Promise<AuthUser | null> {
 
     const rawRoles = Array.isArray(user.roles) ? user.roles : [];
     const isForeignAgency = rawRoles.some((r) => {
-      const norm = (typeof r === "string" ? r : "").toLowerCase().trim();
-      return norm === "foreign agency";
+      const norm = (typeof r === "string" ? r : "").toLowerCase().trim().replace(/\s*\(view\)$/i, "");
+      return norm === "foreign agency" || norm === "foreign agent";
     });
     const internalStaffRoles = [
       "system manager",
@@ -75,13 +77,15 @@ export async function fetchCurrentUserContext(): Promise<AuthUser | null> {
       "kuwait lmis",
       "kuwait telesign",
       "kuwait embassy",
+      "cv",
+      "medical officer",
     ];
 
     const usernameLower = (user.user || "").toLowerCase().trim();
     const hasInternalStaffRole =
       usernameLower === "administrator" ||
       rawRoles.some((r) => {
-        const norm = (typeof r === "string" ? r : "").toLowerCase().trim();
+        const norm = (typeof r === "string" ? r : "").toLowerCase().trim().replace(/\s*\(view\)$/i, "");
         return internalStaffRoles.includes(norm);
       });
 
@@ -116,6 +120,9 @@ export async function fetchCurrentUserContext(): Promise<AuthUser | null> {
     // Only log unexpected errors.
     if (!(err instanceof ApiV2Error && err.statusCode === 401)) {
       console.warn("[Auth] fetchCurrentUserContext error:", err);
+      if (options?.throwOnUnexpectedError) {
+        throw err;
+      }
     }
     return null;
   }
