@@ -3421,7 +3421,7 @@ export function ApplicantRegistrationForm({
           <span>Medical Fitness & Regulatory Status</span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="space-y-1" id="field-medical_status">
             <div className="flex items-center justify-between">
               <Label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
@@ -3444,9 +3444,32 @@ export function ApplicantRegistrationForm({
             </select>
           </div>
 
+          <div className="space-y-1" id="field-medical_issue_date">
+            <Label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
+              Medical Exam Date <span className="text-slate-400 dark:text-zinc-500 font-normal text-[11px] ml-1">(Optional)</span>
+            </Label>
+            <Input
+              type="date"
+              disabled={isFormReadOnly}
+              {...register("medical_issue_date")}
+              className={cn(
+                "text-xs h-8 border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]",
+                getFieldClass("medical_issue_date")
+              )}
+            />
+            {errors.medical_issue_date && (
+              <p className="text-[11px] font-semibold text-rose-500 mt-0.5">{errors.medical_issue_date.message}</p>
+            )}
+          </div>
+
           <div className="space-y-1" id="field-medical_expiry_date">
             <Label className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
-              Medical Expiry Date <span className="text-slate-400 dark:text-zinc-500 font-normal text-[11px] ml-1">(Optional)</span>
+              Medical Expiry Date{" "}
+              <span className="text-slate-400 dark:text-zinc-500 font-normal text-[11px] ml-1">
+                {watch("medical_status") === "FIT"
+                  ? "(Required to cover Selected → Processing)"
+                  : "(Optional)"}
+              </span>
             </Label>
             <Input
               type="date"
@@ -3459,6 +3482,11 @@ export function ApplicantRegistrationForm({
             />
             {errors.medical_expiry_date && (
               <p className="text-[11px] font-semibold text-rose-500 mt-0.5">{errors.medical_expiry_date.message}</p>
+            )}
+            {watch("medical_status") === "FIT" && !watch("medical_expiry_date") && !errors.medical_expiry_date && (
+              <p className="text-[10.5px] text-amber-700 dark:text-amber-400 mt-0.5">
+                Enter an expiry date (today or later) so this FIT result also satisfies Selected → Processing without another exam.
+              </p>
             )}
           </div>
         </div>

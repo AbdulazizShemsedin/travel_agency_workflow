@@ -19,7 +19,12 @@ import {
   completeClearanceStepV2,
   stampEmbassyStepV2,
   rejectEmbassyStepV2,
+  getClearanceStepDocV2,
 } from "../src/lib/api/v2/clearance";
+import {
+  fetchOperationalWorkspaceDataV2,
+  applyPoliceAsharaUpdateToRows,
+} from "../src/lib/api/v2/operational";
 
 function createMockResponse(bodyData: any, status = 200): Response {
   return {
@@ -594,6 +599,246 @@ describe("Kuwait Standard Workflow Specification & Contract Conformance", () => 
       assert.equal(canCandidateDepart("UNFIT", "Departed"), false, "UNFIT candidate must NOT be allowed to depart");
       assert.equal(canCandidateDepart("FIT", "Departed"), true, "FIT candidate is permitted to depart");
       assert.equal(canCandidateDepart("UNFIT", "Local return"), true, "Return flows handle UNFIT candidate without Departed gate violation");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  // Test 17: Police Ashara Completed status persists onto Follow-up table row across refetch & wrapped step envelopes
+  test("17. Police Ashara Completed persists through fetchOperationalWorkspaceDataV2 when list_my_clearance_steps omits fields or uses wrapped step envelope", async () => {
+    const originalFetch = globalThis.fetch;
+    let backendPoliceAsharaStatus = "Pending";
+    let backendPoliceAsharaDate = "";
+    let listClearanceStepsUrls: string[] = [];
+
+    globalThis.fetch = (async (url: any, options: any = {}) => {
+      const urlStr = String(url);
+      if (urlStr.includes("get_csrf_token") || urlStr.includes("csrf-token")) {
+        return createMockResponse({ message: "mock-csrf-token" });
+      }
+      if (urlStr.startsWith("/v1/applicants?")) {
+        return createMockResponse({
+          items: [
+            {
+              name: "APP-KW-777",
+              full_name: "KADIGA ALI",
+              passport_number: "EP777888",
+              destination_country: "Kuwait",
+              status: "Processing",
+              active_placement: "PLM-KW-777",
+              labor_id: "KW-LAB-777",
+            },
+          ],
+          total: 1,
+        });
+      }
+      if (urlStr.startsWith("/v1/placements?")) {
+        return createMockResponse({
+          items: [
+            {
+              name: "PLM-KW-777",
+              applicant: "APP-KW-777",
+              destination_country: "Kuwait",
+              status: "Processing",
+              contractor: "Kuwait Agency",
+            },
+          ],
+          total: 1,
+        });
+      }
+      if (urlStr === "/v1/clearance-steps/CLR-KW-777/police-ashara") {
+        const body = options.body ? JSON.parse(String(options.body)) : {};
+        backendPoliceAsharaStatus = body.police_ashara_status || backendPoliceAsharaStatus;
+        backendPoliceAsharaDate = body.police_ashara_appointment_date || backendPoliceAsharaDate;
+        return createMockResponse({
+          step: {
+            name: "CLR-KW-777",
+            placement: "PLM-KW-777",
+            step_type: "Kuwait LMIS",
+            status: "In Progress",
+            police_ashara_status: backendPoliceAsharaStatus,
+            police_ashara_appointment_date: backendPoliceAsharaDate,
+          },
+        });
+      }
+      if (urlStr === "/v1/clearance-steps/CLR-KW-777") {
+        // Simulate backend returning full Clearance Step doc inside `{ step: ... }`
+        return createMockResponse({
+          step: {
+            name: "CLR-KW-777",
+            placement: "PLM-KW-777",
+            step_type: "Kuwait LMIS",
+            status: "In Progress",
+            police_ashara_status: backendPoliceAsharaStatus,
+            police_ashara_appointment_date: backendPoliceAsharaDate,
+          },
+        });
+      }
+      if (urlStr.startsWith("/v1/clearance-grid")) {
+        return createMockResponse({ data: [], total_count: 0 });
+      }
+      if (urlStr.startsWith("/v1/clearance-steps")) {
+        listClearanceStepsUrls.push(urlStr);
+        // Simulate global list omitting steps if no placement filter is supplied, and returning 6-field projection when queried by placement
+        if (urlStr.includes("placement=PLM-KW-777")) {
+          return createMockResponse({
+            items: [
+              {
+                name: "CLR-KW-777",
+                placement: "PLM-KW-777",
+                step_type: "Kuwait LMIS",
+                status: "In Progress",
+                sequence_order: 1,
+                is_mandatory: 1,
+              },
+            ],
+          });
+        }
+        return createMockResponse({ items: [] });
+      }
+      throw new Error(`Unexpected fetch URL: ${urlStr}`);
+    }) as any;
+
+    try {
+      await recordPoliceAsharaV2("CLR-KW-777", {
+        police_ashara_status: "Completed",
+        police_ashara_appointment_date: "2026-12-06",
+      });
+
+      const doc = await getClearanceStepDocV2("CLR-KW-777");
+      assert.equal(doc?.police_ashara_status, "Completed");
+
+      const rows = await fetchOperationalWorkspaceDataV2("follow_up", "All");
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].policeAsharaStatus, "Completed");
+      assert.equal(rows[0].policeAsharaAppointmentDate, "2026-12-06");
+      assert.equal((rows[0].lms as any)?.police_ashara_status, "Completed");
+      assert.ok(
+        listClearanceStepsUrls.some((u) => u.includes("limit=200")),
+        "Global clearance steps query should request expanded limit=200"
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  // Test 18: checkLmisStageRequirements recognizes operational.ts policeAsharaAppointmentDate
+  test("18. checkLmisStageRequirements accepts policeAsharaAppointmentDate from operational rows", () => {
+    const kuwaitRowFromOperational: any = {
+      destinationCountry: "Kuwait",
+      laborId: "KW-LAB-777",
+      issueDate: "2026-12-06",
+      policeAsharaStatus: "Completed",
+      policeAsharaAppointmentDate: "2026-12-06",
+    };
+
+    const res = checkLmisStageRequirements(kuwaitRowFromOperational);
+    assert.equal(res.isComplete, true);
+    assert.equal(res.fieldValues.policeAsharaStatus, "Completed");
+    assert.equal(res.fieldValues.policeAsharaDate, "2026-12-06");
+  });
+
+  // Test 19: Kuwait Police Ashara recovers from clearance-grid on reload when get_clearance_step omits or defaults it, and applyPoliceAsharaUpdateToRows syncs detail & table rows
+  test("19. fetchOperationalWorkspaceDataV2 hydrates Police Ashara Completed from Kuwait LMIS clearance-grid when get_clearance_step omits it", async () => {
+    const originalFetch = globalThis.fetch;
+
+    globalThis.fetch = (async (url: any) => {
+      const urlStr = String(url);
+      if (urlStr === "/v1/applicants/APP-KW-778") {
+        return createMockResponse({
+          name: "APP-KW-778",
+          full_name: "HALIMA YUSUF",
+          passport_number: "EP778999",
+          destination_country: "Kuwait",
+          status: "Processing",
+          active_placement: "PLM-KW-778",
+        });
+      }
+      if (urlStr.startsWith("/v1/placements?")) {
+        return createMockResponse({
+          items: [
+            {
+              name: "PLM-KW-778",
+              applicant: "APP-KW-778",
+              destination_country: "Kuwait",
+              status: "Processing",
+              contractor: "Kuwait Partner",
+            },
+          ],
+          total: 1,
+        });
+      }
+      if (urlStr === "/v1/clearance-steps/CLR-KW-778") {
+        // Simulate backend get_clearance_step omitting or defaulting police_ashara_status to Pending
+        return createMockResponse({
+          name: "CLR-KW-778",
+          placement: "PLM-KW-778",
+          step_type: "Kuwait LMIS",
+          status: "In Progress",
+          police_ashara_status: "Pending",
+        });
+      }
+      if (urlStr.startsWith("/v1/clearance-steps")) {
+        return createMockResponse({
+          items: [
+            {
+              name: "CLR-KW-778",
+              placement: "PLM-KW-778",
+              step_type: "Kuwait LMIS",
+              status: "In Progress",
+              sequence_order: 1,
+              is_mandatory: 1,
+            },
+          ],
+        });
+      }
+      if (urlStr.startsWith("/v1/clearance-grid")) {
+        return createMockResponse({
+          data: [
+            {
+              name: "CLR-KW-778",
+              modified: "2026-12-06 10:00:00",
+              applicant: "APP-KW-778",
+              step_type: "Kuwait LMIS",
+              status: "In Progress",
+              police_ashara_status: "Completed",
+              police_ashara_appointment_date: "2026-12-06",
+              police_ashara_remark: "Verified",
+            },
+          ],
+          total_count: 1,
+        });
+      }
+      throw new Error(`Unexpected fetch URL: ${urlStr}`);
+    }) as any;
+
+    try {
+      const detailRows = await fetchOperationalWorkspaceDataV2("follow_up", "All", "APP-KW-778");
+      assert.equal(detailRows.length, 1);
+      assert.equal(detailRows[0].policeAsharaStatus, "Completed");
+      assert.equal(detailRows[0].policeAsharaAppointmentDate, "2026-12-06");
+      assert.equal(detailRows[0].policeAsharaRemark, "Verified");
+      assert.equal((detailRows[0].lms as any)?.police_ashara_status, "Completed");
+
+      // Also verify immediate cache update helper for both table and detail views
+      const patched = applyPoliceAsharaUpdateToRows(
+        [
+          {
+            applicantId: "APP-KW-779",
+            destinationCountry: "Kuwait",
+            policeAsharaStatus: "Pending",
+            lms: { name: "CLR-KW-779", step_type: "Kuwait LMIS", status: "Pending", placement: "PLM-KW-779", sequence_order: 1, is_mandatory: 1 },
+          } as any,
+        ],
+        {
+          applicantId: "APP-KW-779",
+          stepName: "CLR-KW-779",
+          policeAsharaStatus: "Completed",
+          policeAsharaAppointmentDate: "2026-12-07",
+        }
+      );
+      assert.equal(patched?.[0]?.policeAsharaStatus, "Completed");
+      assert.equal((patched?.[0]?.lms as any)?.police_ashara_status, "Completed");
     } finally {
       globalThis.fetch = originalFetch;
     }

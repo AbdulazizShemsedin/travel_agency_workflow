@@ -34,6 +34,11 @@ import {
   getPreCancellationSnapshot,
   getApplicantMediaUrlV2,
 } from "@/lib/api/v2/applicants";
+import { resolveSelectedMedicalEligibility } from "@/lib/api/v2/medical";
+import {
+  advancePlacementToProcessingWithMedicalSyncV2,
+  resolvePlacementDocumentReadiness,
+} from "@/lib/api/v2/placements";
 import { ApplicantRegistrationForm } from "@/components/applicant/ApplicantRegistrationForm";
 import { UndoLastStepButton } from "@/components/ui/UndoLastStepButton";
 import { SecureVideoPlayer } from "@/components/video/SecureVideoPlayer";
@@ -42,7 +47,7 @@ import { SelectForAgencyModal } from "@/components/applicant/SelectForAgencyModa
 import { MedicalBadge } from "@/components/ui/MedicalBadge";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { isRoleReadOnly } from "@/lib/auth/v2Roles";
-import { extractRoleName } from "@/lib/auth/permissions";
+import { extractRoleName, isPureForeignAgency } from "@/lib/auth/permissions";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -342,6 +347,43 @@ export default function ApplicantDetailPage() {
   const [isMuayenaModalOpen, setIsMuayenaModalOpen] = React.useState(false);
   const [isSelectAgencyModalOpen, setIsSelectAgencyModalOpen] = React.useState(false);
 
+  const docReadiness = React.useMemo(
+    () => resolvePlacementDocumentReadiness(applicant, activePlacement),
+    [applicant, activePlacement]
+  );
+
+  const selectedMedicalEligibility = React.useMemo(
+    () => resolveSelectedMedicalEligibility(applicant, activePlacement),
+    [applicant, activePlacement]
+  );
+
+  const advanceToProcessingMutation = useMutation({
+    mutationFn: async () => {
+      if (!activePlacement?.name) throw new Error("No active placement found.");
+      return await advancePlacementToProcessingWithMedicalSyncV2({
+        placementName: activePlacement.name,
+        applicant,
+        placement: activePlacement,
+      });
+    },
+    onSuccess: async () => {
+      await refetchAll();
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["applicants-placement-join"] }),
+        queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] }),
+        queryClient.invalidateQueries({ queryKey: ["clearance_steps_for_applicant"] }),
+      ]);
+      toast.success("Placement advanced to Processing.", {
+        description: `${applicant?.full_name || applicantId} is now in Processing stage.`,
+      });
+    },
+    onError: (err: any) => {
+      toast.error("Advance to Processing Failed", {
+        description: err?.message || String(err),
+      });
+    },
+  });
+
   const isManagerOrAdmin = React.useMemo(() => {
     const r = authUser?.roles || [];
     return r.some((role) =>
@@ -526,6 +568,34 @@ export default function ApplicantDetailPage() {
                 Upload Contract (Muayena)
               </Button>
             )}
+
+            {/* Advance to Processing Button (Selected stage with required doc + FIT registration/Selected medical) */}
+            {currentStage === "Selected" &&
+              activePlacement &&
+              docReadiness.hasRequiredDocument &&
+              selectedMedicalEligibility.isEligible &&
+              !isReadOnly() &&
+              !isPureForeignAgency(authUser) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={advanceToProcessingMutation.isPending}
+                  onClick={() => advanceToProcessingMutation.mutate()}
+                  title={
+                    selectedMedicalEligibility.coveredByRegistrationMedical
+                      ? `${selectedMedicalEligibility.summaryTitle}: ${selectedMedicalEligibility.summaryDetail}`
+                      : "Advance placement from Selected to Processing"
+                  }
+                  className="bg-blue-700 hover:bg-blue-800 text-white font-semibold text-xs shadow-xs gap-1.5"
+                >
+                  {advanceToProcessingMutation.isPending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  )}
+                  {advanceToProcessingMutation.isPending ? "Advancing..." : "Advance to Processing"}
+                </Button>
+              )}
 
             {/* Play Interview Video Button (when candidate video exists) */}
             {candidateVideoUrl && (

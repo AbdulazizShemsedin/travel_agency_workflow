@@ -67,10 +67,12 @@ import {
   setStepRemarksV2,
   undoForfeitInjazV2,
   forfeitInjazAndRestartV2,
+  unwrapClearanceStepPayload,
   LMIS_WORKING_STATUSES,
   LMIS_REJECTION_REASONS,
   listMyClearanceStepsV2,
 } from "@/lib/api/v2/clearance";
+import { applyPoliceAsharaUpdateToRows } from "@/lib/api/v2/operational";
 import {
   updateApplicantForLmisV2,
   updateApplicantV2,
@@ -83,6 +85,7 @@ import {
   recordTicketDetailsV2,
   recordRescheduleV2,
   advancePlacementV2,
+  advancePlacementToProcessingWithMedicalSyncV2,
   advancePlacementToDepartedV2,
   getPlacementV2,
   uploadPlacementVisaV2,
@@ -1063,7 +1066,7 @@ export function ApplicantFollowUpWorkspace({
         police_ashara_appointment_date: targetDate || undefined,
         police_ashara_remark: targetRemark.trim() || undefined,
       });
-      const updatedStep = res?.message || res;
+      const updatedStep = unwrapClearanceStepPayload(res);
       const finalStatus = updatedStep?.police_ashara_status || targetStatus;
       const finalDate = updatedStep?.police_ashara_appointment_date || targetDate || undefined;
       const finalRemark = updatedStep?.police_ashara_remark || targetRemark.trim() || undefined;
@@ -1075,20 +1078,29 @@ export function ApplicantFollowUpWorkspace({
       if (field === "date") setPoliceAsharaApptDate(finalDate || "");
       if (field === "remark") setPoliceAsharaRemark(finalRemark || "");
 
-      setCurrentRow((prev) => prev ? {
-        ...prev,
-        policeAsharaStatus: finalStatus,
-        policeAsharaAppointmentDate: finalDate,
-        policeAsharaRemark: finalRemark,
-        lms: prev.lms ? {
-          ...prev.lms,
-          ...updatedStep,
-          police_ashara_status: finalStatus,
-          police_ashara_appointment_date: finalDate,
-          police_ashara_remark: finalRemark,
-        } : prev.lms,
-      } : null);
-      refreshAll();
+      setCurrentRow((prev) =>
+        applyPoliceAsharaUpdateToRows(prev ? [prev] : undefined, {
+          applicantId: prev?.applicantId,
+          stepName: lmsStepName,
+          policeAsharaStatus: finalStatus,
+          policeAsharaAppointmentDate: finalDate,
+          policeAsharaRemark: finalRemark,
+          updatedStep,
+        })?.[0] || null
+      );
+      queryClient.setQueriesData<WorkspaceApplicantRow[]>(
+        { queryKey: ["operational_workspace_v2"] },
+        (oldRows) =>
+          applyPoliceAsharaUpdateToRows(oldRows, {
+            applicantId: currentRow?.applicantId,
+            stepName: lmsStepName,
+            policeAsharaStatus: finalStatus,
+            policeAsharaAppointmentDate: finalDate,
+            policeAsharaRemark: finalRemark,
+            updatedStep,
+          })
+      );
+      await refreshAll();
     } catch (err) {
       toast.error(formatCleanErrorMessage(err));
     } finally {
@@ -1112,27 +1124,36 @@ export function ApplicantFollowUpWorkspace({
         police_ashara_appointment_date: policeAsharaApptDate || undefined,
         police_ashara_remark: policeAsharaRemark.trim() || undefined,
       });
-      const updatedStep = res?.message || res;
+      const updatedStep = unwrapClearanceStepPayload(res);
       const finalStatus = updatedStep?.police_ashara_status || policeAsharaStatus || "Pending";
       const finalDate = updatedStep?.police_ashara_appointment_date || policeAsharaApptDate || undefined;
       const finalRemark = updatedStep?.police_ashara_remark || policeAsharaRemark.trim() || undefined;
 
       toast.success("Kuwait Police Ashara details recorded successfully");
       setIsPoliceAsharaOpen(false);
-      setCurrentRow((prev) => prev ? {
-        ...prev,
-        policeAsharaStatus: finalStatus,
-        policeAsharaAppointmentDate: finalDate,
-        policeAsharaRemark: finalRemark,
-        lms: prev.lms ? {
-          ...prev.lms,
-          ...updatedStep,
-          police_ashara_status: finalStatus,
-          police_ashara_appointment_date: finalDate,
-          police_ashara_remark: finalRemark,
-        } : prev.lms,
-      } : null);
-      refreshAll();
+      setCurrentRow((prev) =>
+        applyPoliceAsharaUpdateToRows(prev ? [prev] : undefined, {
+          applicantId: prev?.applicantId,
+          stepName: lmsStepName,
+          policeAsharaStatus: finalStatus,
+          policeAsharaAppointmentDate: finalDate,
+          policeAsharaRemark: finalRemark,
+          updatedStep,
+        })?.[0] || null
+      );
+      queryClient.setQueriesData<WorkspaceApplicantRow[]>(
+        { queryKey: ["operational_workspace_v2"] },
+        (oldRows) =>
+          applyPoliceAsharaUpdateToRows(oldRows, {
+            applicantId: currentRow?.applicantId,
+            stepName: lmsStepName,
+            policeAsharaStatus: finalStatus,
+            policeAsharaAppointmentDate: finalDate,
+            policeAsharaRemark: finalRemark,
+            updatedStep,
+          })
+      );
+      await refreshAll();
     } catch (err) {
       toast.error(formatCleanErrorMessage(err));
     } finally {
@@ -1674,7 +1695,11 @@ export function ApplicantFollowUpWorkspace({
                         onClick={async () => {
                           try {
                             setIsAdvancingToProcessing(true);
-                            await advancePlacementV2(placementName, "Processing");
+                            await advancePlacementToProcessingWithMedicalSyncV2({
+                              placementName,
+                              applicant: currentRow.applicant,
+                              placement: currentRow.plc,
+                            });
                             toast.success("Placement advanced to Processing successfully!");
                             refreshAll();
                           } catch (err: any) {

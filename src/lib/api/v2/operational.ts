@@ -18,8 +18,60 @@ import { toClientCocStatus } from "@/lib/validations/applicant.schema";
 import { getApplicantV2, listApplicantsV2, V2ApplicantDetails } from "./applicants";
 import { getPlacementV2, listPlacementsForApplicantV2, listPlacementsV2, V2PlacementRecord } from "./placements";
 import { listMyClearanceStepsV2, getClearanceStepDocV2, V2ClearanceStepItem } from "./clearance";
+import { listClearanceGridV2, ClearanceGridRow } from "./clearance_grid";
 import { getCalendarDaysRemaining, resolveEffectiveMedical } from "./medical";
 import type { WorkspaceApplicantRow, OperationalStreamType } from "@/types/workspace";
+
+/**
+ * Pure helper to patch a candidate's Police Ashara fields across cached workspace rows
+ * immediately after a mutation succeeds, before/alongside background refetch.
+ */
+export function applyPoliceAsharaUpdateToRows(
+  rows: WorkspaceApplicantRow[] | undefined,
+  update: {
+    applicantId?: string;
+    stepName?: string;
+    policeAsharaStatus: string;
+    policeAsharaAppointmentDate?: string;
+    policeAsharaRemark?: string;
+    updatedStep?: Record<string, any> | null;
+  }
+): WorkspaceApplicantRow[] | undefined {
+  if (!Array.isArray(rows)) return rows;
+  const targetApplicant = (update.applicantId || "").trim().toLowerCase();
+  const targetStep = (update.stepName || "").trim().toLowerCase();
+  return rows.map((item) => {
+    const itemApplicant = (item.applicantId || "").trim().toLowerCase();
+    const itemStep = (item.lms?.name || "").trim().toLowerCase();
+    const matchesRow =
+      (Boolean(targetApplicant) && itemApplicant === targetApplicant) ||
+      (Boolean(targetStep) && itemStep === targetStep);
+    if (!matchesRow) return item;
+    const baseLms =
+      item.lms ||
+      (update.stepName ? ({ name: update.stepName, step_type: "Kuwait LMIS" } as any) : undefined);
+    return {
+      ...item,
+      policeAsharaStatus: update.policeAsharaStatus,
+      policeAsharaAppointmentDate:
+        update.policeAsharaAppointmentDate ?? item.policeAsharaAppointmentDate,
+      policeAsharaRemark: update.policeAsharaRemark ?? item.policeAsharaRemark,
+      lms: baseLms
+        ? {
+            ...baseLms,
+            ...(update.updatedStep || {}),
+            police_ashara_status: update.policeAsharaStatus,
+            ...(update.policeAsharaAppointmentDate !== undefined
+              ? { police_ashara_appointment_date: update.policeAsharaAppointmentDate }
+              : {}),
+            ...(update.policeAsharaRemark !== undefined
+              ? { police_ashara_remark: update.policeAsharaRemark }
+              : {}),
+          }
+        : baseLms,
+    };
+  });
+}
 
 function calculateAge(dobStr?: string): number | string {
   if (!dobStr) return "—";
@@ -82,7 +134,14 @@ export async function fetchOperationalWorkspaceDataV2(
       if (!single?.name) single = null;
     }
 
-    const [applicants, placements, clearanceSteps] = await Promise.all([
+    const shouldFetchKuwaitGrid =
+      streamType !== "wakala" &&
+      (Boolean(singleId) ||
+        !corridorFilter ||
+        corridorFilter === "All" ||
+        corridorFilter.toLowerCase().includes("kuwait"));
+
+    const [applicants, placements, clearanceSteps, kuwaitGridRes] = await Promise.all([
       (single
         ? Promise.resolve([single])
         : listApplicantsV2(undefined, 100, "modified desc")
@@ -101,12 +160,33 @@ export async function fetchOperationalWorkspaceDataV2(
         console.warn("fetchOperationalWorkspaceDataV2: listPlacementsV2 failed", err);
         return [] as V2PlacementRecord[];
       }),
-      listMyClearanceStepsV2().catch((err) => {
+      listMyClearanceStepsV2(undefined, 200).catch((err) => {
         if (isNetworkError(err)) throw err;
         console.warn("fetchOperationalWorkspaceDataV2: listMyClearanceStepsV2 failed", err);
         return [] as V2ClearanceStepItem[];
       }),
+      (shouldFetchKuwaitGrid
+        ? listClearanceGridV2("Kuwait LMIS", {
+            include_closed: 1,
+            limit_page_length: 200,
+          })
+        : Promise.resolve({ data: [] as ClearanceGridRow[], total_count: 0 })
+      ).catch(() => ({ data: [] as ClearanceGridRow[], total_count: 0 })),
     ]);
+
+    const kuwaitGridByStepName = new Map<string, ClearanceGridRow>();
+    const kuwaitGridByApplicant = new Map<string, ClearanceGridRow>();
+    for (const g of kuwaitGridRes?.data || []) {
+      if (g?.name) {
+        kuwaitGridByStepName.set(String(g.name).toLowerCase().trim(), g);
+      }
+      if (g?.applicant) {
+        const aKey = String(g.applicant).toLowerCase().trim();
+        if (!kuwaitGridByApplicant.has(aKey)) {
+          kuwaitGridByApplicant.set(aKey, g);
+        }
+      }
+    }
 
     // If both primary data sources failed, rethrow honest error instead of synthesizing empty 0 records
     if (applicants.length === 0 && placements.length === 0 && (applicantsError || placementsError)) {
@@ -204,16 +284,29 @@ export async function fetchOperationalWorkspaceDataV2(
         if (dest.toLowerCase() === "kuwait") continue;
       }
 
-      const siblingSteps = plc
+      const isSaudi = dest.toLowerCase().includes("saudi");
+      const isKuwait = dest.toLowerCase().includes("kuwait");
+
+      let siblingSteps = plc
         ? stepsByPlacement.get(plc.name.toLowerCase().trim()) || []
         : stepsByApplicant.get(applicantKey) || [];
 
-      let lmsStep = siblingSteps.find(
-        (s) => s.step_type === "LMIS Clearance" || s.step_type === "Kuwait LMIS"
-      );
-      let injazStep = siblingSteps.find(
-        (s) => s.step_type === "Taeshir" || s.step_type === "Telesign"
-      );
+      if (siblingSteps.length === 0 && plc?.name && (single || singleId || isKuwait)) {
+        siblingSteps = await listMyClearanceStepsV2(plc.name).catch(() => []);
+      }
+
+      let lmsStep =
+        siblingSteps.find((s) => s.step_type === "LMIS Clearance" || s.step_type === "Kuwait LMIS") ||
+        siblingSteps.find((s) => {
+          const t = (s.step_type || "").toLowerCase();
+          return t.includes("lmis") || t.includes("lms");
+        });
+      let injazStep =
+        siblingSteps.find((s) => s.step_type === "Taeshir" || s.step_type === "Telesign") ||
+        siblingSteps.find((s) => {
+          const t = (s.step_type || "").toLowerCase();
+          return t.includes("taeshir") || t.includes("telesign") || t.includes("injaz");
+        });
       let embassyStep = siblingSteps.find(
         (s) =>
           s.step_type === "Embassy" ||
@@ -222,20 +315,72 @@ export async function fetchOperationalWorkspaceDataV2(
           (s.step_type || "").toLowerCase().includes("embassy")
       );
 
-      // Check step completion statuses
-      const isSaudi = dest.toLowerCase().includes("saudi");
-      const isKuwait = dest.toLowerCase().includes("kuwait");
-
       // Hydrate clearance step details (Police Ashara, Wakala, Telesign/Injaz fields)
       // When single/detail mode or Kuwait applicant with steps, list_my_clearance_steps
-      // only returns the 6 basic list fields; getClearanceStepDocV2 fetches the full doc.
+      // only returns the 6 basic list fields; getClearanceStepDocV2 and the clearance grid
+      // provide the full step fields including police_ashara_status.
       if (single || singleId || isKuwait) {
         const [fullLms, fullInjaz, fullEmbassy] = await Promise.all([
           lmsStep?.name ? getClearanceStepDocV2(lmsStep.name) : Promise.resolve(null),
           injazStep?.name ? getClearanceStepDocV2(injazStep.name) : Promise.resolve(null),
           embassyStep?.name ? getClearanceStepDocV2(embassyStep.name) : Promise.resolve(null),
         ]);
-        if (fullLms) lmsStep = { ...lmsStep, ...fullLms };
+        let gridLms = isKuwait
+          ? (lmsStep?.name ? kuwaitGridByStepName.get(lmsStep.name.toLowerCase().trim()) : undefined) ||
+            kuwaitGridByApplicant.get(applicantKey)
+          : undefined;
+        if (
+          isKuwait &&
+          !gridLms &&
+          (single || singleId) &&
+          Number(kuwaitGridRes?.total_count || 0) > (kuwaitGridRes?.data?.length || 0)
+        ) {
+          const targetedGrid = await listClearanceGridV2("Kuwait LMIS", {
+            include_closed: 1,
+            search: lmsStep?.name || applicant.passport_number || applicant.full_name || applicant.name,
+            limit_page_length: 50,
+          }).catch(() => ({ data: [] as ClearanceGridRow[], total_count: 0 }));
+          gridLms =
+            targetedGrid.data.find(
+              (g) =>
+                (lmsStep?.name && String(g.name).toLowerCase().trim() === lmsStep.name.toLowerCase().trim()) ||
+                String(g.applicant || "").toLowerCase().trim() === applicantKey
+            ) || targetedGrid.data[0];
+        }
+
+        if (!lmsStep && gridLms) {
+          lmsStep = {
+            name: gridLms.name,
+            placement: plc?.name || "",
+            step_type: gridLms.step_type || "Kuwait LMIS",
+            status: gridLms.status || "Pending",
+            sequence_order: 1,
+            is_mandatory: 1,
+          } as V2ClearanceStepItem;
+        }
+        if (gridLms || fullLms) {
+          const mergedPoliceStatus =
+            fullLms?.police_ashara_status && fullLms.police_ashara_status !== "Pending"
+              ? fullLms.police_ashara_status
+              : gridLms?.police_ashara_status || fullLms?.police_ashara_status || (lmsStep as any)?.police_ashara_status;
+          const mergedPoliceDate =
+            fullLms?.police_ashara_appointment_date ||
+            gridLms?.police_ashara_appointment_date ||
+            (lmsStep as any)?.police_ashara_appointment_date;
+          const mergedPoliceRemark =
+            fullLms?.police_ashara_remark ||
+            gridLms?.police_ashara_remark ||
+            (lmsStep as any)?.police_ashara_remark;
+
+          lmsStep = {
+            ...(lmsStep || {}),
+            ...(gridLms || {}),
+            ...(fullLms || {}),
+            ...(mergedPoliceStatus ? { police_ashara_status: mergedPoliceStatus } : {}),
+            ...(mergedPoliceDate ? { police_ashara_appointment_date: mergedPoliceDate } : {}),
+            ...(mergedPoliceRemark ? { police_ashara_remark: mergedPoliceRemark } : {}),
+          } as V2ClearanceStepItem;
+        }
         if (fullInjaz) injazStep = { ...injazStep, ...fullInjaz };
         if (fullEmbassy) embassyStep = { ...embassyStep, ...fullEmbassy };
       }

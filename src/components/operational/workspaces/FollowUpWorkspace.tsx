@@ -60,6 +60,7 @@ import {
   setVisaIssueDateV2,
   recordWakalaPaymentV2,
   setStepRemarksV2,
+  unwrapClearanceStepPayload,
   LMIS_WORKING_STATUSES,
   LMIS_REJECTION_REASONS,
 } from "@/lib/api/v2/clearance";
@@ -78,6 +79,7 @@ import {
   setTicketingRemarksV2,
 } from "@/lib/api/v2/placements";
 import { exportGroupScheduleBioXlsV2 } from "@/lib/api/v2/reports";
+import { applyPoliceAsharaUpdateToRows } from "@/lib/api/v2/operational";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { hasAnyV2Role } from "@/lib/auth/v2Roles";
 
@@ -156,6 +158,7 @@ export function checkLmisStageRequirements(row: WorkspaceApplicantRow): StageVal
 
     const rawPoliceDate = (
       (row.lms as any)?.police_ashara_appointment_date ||
+      row.policeAsharaAppointmentDate ||
       row.policeAsharaDate ||
       (row as any).police_ashara_appointment_date ||
       ""
@@ -881,6 +884,50 @@ export function FollowUpWorkspace({
     onRefresh();
   };
 
+  const patchRowPoliceAsharaInCache = (
+    applicantId: string,
+    stepName: string,
+    policeAsharaStatus: string,
+    policeAsharaAppointmentDate?: string,
+    policeAsharaRemark?: string,
+    updatedStep?: Record<string, any> | null
+  ) => {
+    queryClient.setQueriesData<WorkspaceApplicantRow[]>(
+      { queryKey: ["operational_workspace_v2"] },
+      (oldRows) =>
+        applyPoliceAsharaUpdateToRows(oldRows, {
+          applicantId,
+          stepName,
+          policeAsharaStatus,
+          policeAsharaAppointmentDate,
+          policeAsharaRemark,
+          updatedStep,
+        })
+    );
+  };
+
+  const completeLmisStepSafely = async (
+    stepName: string,
+    laborId?: string,
+    issueDate?: string
+  ) => {
+    const lmisRes = await setLmisStatusV2(stepName, "ISSUED", undefined, laborId, issueDate);
+    const updatedStep = unwrapClearanceStepPayload(lmisRes);
+    const returnedStatus = String(updatedStep?.status || (lmisRes as any)?.status || "").toLowerCase();
+    const isAlreadyTerminal = ["issued", "complete", "completed", "approved"].includes(returnedStatus);
+    if (!isAlreadyTerminal) {
+      try {
+        await completeClearanceStepV2(stepName, laborId, undefined, issueDate);
+      } catch (err: any) {
+        const msg = String(err?.message || "").toLowerCase();
+        // set_lmis_status("ISSUED") may already mark the step terminal on the backend (417 on /complete).
+        if (!msg.includes("already") && !msg.includes("terminal") && err?.statusCode !== 417) {
+          throw err;
+        }
+      }
+    }
+  };
+
   // --- INLINE EXCEL HANDLERS ---
 
   // 1. LMIS Status Inline Save
@@ -1194,8 +1241,7 @@ export function FollowUpWorkspace({
         const laborId = stageModalState.validation.fieldValues.laborId || undefined;
         const issueDate = stageModalState.validation.fieldValues.issueDate || new Date().toISOString().split("T")[0];
 
-        await setLmisStatusV2(stepName, "ISSUED", undefined, laborId, issueDate);
-        await completeClearanceStepV2(stepName, laborId, undefined, issueDate);
+        await completeLmisStepSafely(stepName, laborId, issueDate);
 
         await handleMutationSuccess(`LMIS clearance completed as ISSUED for ${row.fullName}`);
         setStageModalState(null);
@@ -1338,11 +1384,25 @@ export function FollowUpWorkspace({
 
         // 1. Save stage details
         if (isKuwait) {
-          await recordPoliceAsharaV2(stepName, {
+          const asharaRes = await recordPoliceAsharaV2(stepName, {
             police_ashara_status: formPoliceAsharaStatus,
-            police_ashara_appointment_date: formPoliceAsharaDate,
+            police_ashara_appointment_date: formPoliceAsharaDate || undefined,
             police_ashara_remark: formPoliceAsharaRemark.trim() || undefined,
           });
+          const updatedAsharaStep = unwrapClearanceStepPayload(asharaRes);
+          const finalAsharaStatus = updatedAsharaStep?.police_ashara_status || formPoliceAsharaStatus;
+          const finalAsharaDate =
+            updatedAsharaStep?.police_ashara_appointment_date || formPoliceAsharaDate || undefined;
+          const finalAsharaRemark =
+            updatedAsharaStep?.police_ashara_remark || formPoliceAsharaRemark.trim() || undefined;
+          patchRowPoliceAsharaInCache(
+            row.applicantId,
+            stepName,
+            finalAsharaStatus,
+            finalAsharaDate,
+            finalAsharaRemark,
+            updatedAsharaStep
+          );
           if (cleanLabor) {
             await updateApplicantForLmisV2({
               applicant_name: row.applicantId,
@@ -1363,8 +1423,7 @@ export function FollowUpWorkspace({
 
         // 2. If completing stage
         if (andComplete) {
-          await setLmisStatusV2(stepName, "ISSUED", undefined, cleanLabor, formIssueDate);
-          await completeClearanceStepV2(stepName, cleanLabor, undefined, formIssueDate);
+          await completeLmisStepSafely(stepName, cleanLabor, formIssueDate);
           await handleMutationSuccess(`LMIS clearance details saved and marked as ISSUED for ${row.fullName}`);
           setStageModalState(null);
         } else {
@@ -1774,7 +1833,18 @@ export function FollowUpWorkspace({
       cell: (row) => {
         const isKuwait = (row.destinationCountry || "").toLowerCase().includes("kuwait");
         if (isKuwait) {
-          const asharaStatus = row.policeAsharaStatus || "Pending";
+          const asharaStatus =
+            (row.lms as any)?.police_ashara_status ||
+            row.policeAsharaStatus ||
+            (row as any).police_ashara_status ||
+            "Pending";
+          const asharaApptDate =
+            row.policeAsharaAppointmentDate ||
+            row.policeAsharaDate ||
+            (row.lms as any)?.police_ashara_appointment_date;
+          const asharaRemark =
+            row.policeAsharaRemark ||
+            (row.lms as any)?.police_ashara_remark;
           const asharaBadgeClass =
             asharaStatus === "Completed"
               ? "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-300 font-semibold"
@@ -1787,8 +1857,8 @@ export function FollowUpWorkspace({
             <div
               className="flex items-center cursor-pointer"
               title={
-                row.policeAsharaAppointmentDate
-                  ? `Police Ashara: ${asharaStatus} (Appt: ${row.policeAsharaAppointmentDate})${row.policeAsharaRemark ? ` • ${row.policeAsharaRemark}` : ""}`
+                asharaApptDate
+                  ? `Police Ashara: ${asharaStatus} (Appt: ${asharaApptDate})${asharaRemark ? ` • ${asharaRemark}` : ""}`
                   : `Police Ashara: ${asharaStatus}`
               }
               onClick={() => router.push(`/applicants/${encodeURIComponent(row.applicantId)}/follow-up`)}

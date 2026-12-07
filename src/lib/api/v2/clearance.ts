@@ -65,17 +65,65 @@ export interface V2ClearanceStepItem {
 export type V2ClearanceStep = V2ClearanceStepItem;
 
 /**
+ * Normalizes single Clearance Step payloads whether the backend returns the
+ * document directly or wraps it in `{ message }`, `{ step }`, `{ clearance_step }`,
+ * `{ doc }`, or `{ data }`.
+ */
+export function unwrapClearanceStepPayload(res: unknown): V2ClearanceStepItem | null {
+  if (!res || typeof res !== "object") return null;
+  const r = res as Record<string, any>;
+  const candidates = [r.message, r.step, r.clearance_step, r.doc, r.data, r];
+  for (const candidate of candidates) {
+    if (
+      candidate &&
+      typeof candidate === "object" &&
+      !Array.isArray(candidate) &&
+      ("name" in candidate || "step_type" in candidate || "police_ashara_status" in candidate || "status" in candidate)
+    ) {
+      return candidate as V2ClearanceStepItem;
+    }
+  }
+  return (r.message && typeof r.message === "object" ? r.message : r) as V2ClearanceStepItem;
+}
+
+/**
  * Fetches the current user's role-scoped clearance step queue.
  */
-export async function listMyClearanceStepsV2(placement?: string): Promise<V2ClearanceStepItem[]> {
+export async function listMyClearanceStepsV2(
+  placement?: string,
+  limitPageLength?: number
+): Promise<V2ClearanceStepItem[]> {
   try {
-    const result = await requestV2<V2ClearanceStepItem[] | { steps?: V2ClearanceStepItem[] }>(
-      "/api/method/agency_tracking.api.clearance.read?op=list_my_clearance_steps",
-      { method: "POST", body: placement ? { placement } : undefined }
-    );
+    const body: Record<string, any> = {};
+    if (placement) body.placement = placement;
+    if (limitPageLength !== undefined) body.limit_page_length = limitPageLength;
+
+    let result: V2ClearanceStepItem[] | { steps?: V2ClearanceStepItem[]; items?: V2ClearanceStepItem[] };
+    try {
+      result = await requestV2<
+        V2ClearanceStepItem[] | { steps?: V2ClearanceStepItem[]; items?: V2ClearanceStepItem[] }
+      >(
+        "/api/method/agency_tracking.api.clearance.read?op=list_my_clearance_steps",
+        { method: "POST", body: Object.keys(body).length > 0 ? body : undefined }
+      );
+    } catch (err: any) {
+      if (limitPageLength !== undefined && (err?.statusCode === 400 || err?.statusCode === 422)) {
+        result = await requestV2<
+          V2ClearanceStepItem[] | { steps?: V2ClearanceStepItem[]; items?: V2ClearanceStepItem[] }
+        >(
+          "/api/method/agency_tracking.api.clearance.read?op=list_my_clearance_steps",
+          { method: "POST", body: placement ? { placement } : undefined }
+        );
+      } else {
+        throw err;
+      }
+    }
 
     if (Array.isArray(result)) {
       return result;
+    }
+    if (result && Array.isArray((result as any).items)) {
+      return (result as any).items;
     }
     if (result && Array.isArray((result as any).steps)) {
       return (result as any).steps;
@@ -622,8 +670,7 @@ export async function getClearanceStepDocV2(
         },
       }
     );
-    if (!res) return null;
-    return (res as any).message || res;
+    return unwrapClearanceStepPayload(res);
   } catch (err) {
     console.warn("getClearanceStepDocV2 error:", err);
     return null;

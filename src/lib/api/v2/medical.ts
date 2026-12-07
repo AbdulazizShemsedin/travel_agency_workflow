@@ -116,6 +116,21 @@ export interface EffectiveMedicalResult {
  * 4. A FIT result that is past its expiry date remains FIT, but the UI must display "FIT (expired)".
  * 5. Distinguishes genuine Pending from missing/unloaded data.
  */
+function pickAuthoritativeMedicalCurrent(
+  applicant: any,
+  placement?: any
+): V2MedicalCurrent | null {
+  const appMed = applicant?.medical_current;
+  const plcMed = placement?.medical_current;
+  const isCompleted = (m: any) => {
+    const s = String(m?.status || "").toUpperCase().trim();
+    return s === "FIT" || s === "UNFIT";
+  };
+  if (plcMed && isCompleted(plcMed)) return plcMed;
+  if (appMed && isCompleted(appMed)) return appMed;
+  return plcMed || appMed || null;
+}
+
 export function resolveEffectiveMedical(
   applicant: any,
   placement?: any
@@ -132,7 +147,7 @@ export function resolveEffectiveMedical(
   }
 
   // 1. Authoritative 0.-22: medical_current provided directly by backend
-  const medCurrent = applicant?.medical_current || placement?.medical_current;
+  const medCurrent = pickAuthoritativeMedicalCurrent(applicant, placement);
   if (medCurrent && medCurrent.status) {
     const raw = String(medCurrent.status).toUpperCase().trim();
     const stage = medCurrent.stage || "Registration";
@@ -323,6 +338,13 @@ export interface SelectedMedicalEligibilityResult {
   summaryDetail: string;
 }
 
+function firstNonEmptyString(...values: unknown[]): string | null {
+  for (const val of values) {
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  return null;
+}
+
 /**
  * Evaluates Selected -> Processing medical eligibility per the documented rule:
  * "A registration FIT that hasn't expired (`medical_expiry_date` today or later) also counts
@@ -335,52 +357,68 @@ export function resolveSelectedMedicalEligibility(
   placement?: any,
   referenceDate: Date = new Date()
 ): SelectedMedicalEligibilityResult {
-  const medCurrent = applicant?.medical_current || placement?.medical_current;
+  const medCurrent = pickAuthoritativeMedicalCurrent(applicant, placement);
   const medCurrentStage = String(medCurrent?.stage || "").trim().toLowerCase();
   const medCurrentStatus = String(medCurrent?.status || "").toUpperCase().trim();
+  const medCurrentExpired = Boolean(medCurrent?.expired);
 
   const selectedRaw = String(
-    placement?.medical_selected_status ??
-      applicant?.medical_selected_status ??
-      (medCurrentStage === "selection" ? medCurrentStatus : "")
+    firstNonEmptyString(
+      placement?.medical_selected_status,
+      applicant?.medical_selected_status,
+      medCurrentStage === "selection" ? medCurrentStatus : null
+    ) || ""
   )
     .toUpperCase()
     .trim();
-  const selectedExamDate =
-    placement?.medical_selected_examination_date ||
-    placement?.medical_selected_date ||
-    applicant?.medical_selected_examination_date ||
-    (medCurrentStage === "selection" ? medCurrent?.exam_date : null) ||
-    null;
-  const selectedExpiryRaw =
-    placement?.medical_selected_expiry_date ||
-    applicant?.medical_selected_expiry_date ||
-    (medCurrentStage === "selection" ? medCurrent?.expiry_date : null) ||
-    null;
-  const selectedExpiry =
-    typeof selectedExpiryRaw === "string" && selectedExpiryRaw.trim()
-      ? selectedExpiryRaw.trim()
-      : null;
+  const selectedExamDate = firstNonEmptyString(
+    placement?.medical_selected_examination_date,
+    placement?.medical_selected_date,
+    applicant?.medical_selected_examination_date,
+    medCurrentStage === "selection" ? medCurrent?.exam_date : null
+  );
+  const selectedExpiry = firstNonEmptyString(
+    placement?.medical_selected_expiry_date,
+    applicant?.medical_selected_expiry_date,
+    medCurrentStage === "selection" ? medCurrent?.expiry_date : null
+  );
 
   const regRaw = String(
-    applicant?.medical_status ??
-      (medCurrentStage === "registration" ? medCurrentStatus : "")
+    firstNonEmptyString(
+      applicant?.medical_status,
+      medCurrentStage === "registration" ? medCurrentStatus : null
+    ) || ""
   )
     .toUpperCase()
     .trim();
-  const regExamDate =
-    applicant?.medical_issue_date ||
-    applicant?.exam_date ||
-    (medCurrentStage === "registration" ? medCurrent?.exam_date : null) ||
-    null;
-  const regExpiryRaw =
-    applicant?.medical_expiry_date ??
-    (medCurrentStage === "registration" ? medCurrent?.expiry_date : null) ??
-    null;
-  const regExpiry =
-    typeof regExpiryRaw === "string" && regExpiryRaw.trim() ? regExpiryRaw.trim() : null;
+  const regExamDate = firstNonEmptyString(
+    applicant?.medical_issue_date,
+    applicant?.exam_date,
+    medCurrentStage === "registration" ? medCurrent?.exam_date : null
+  );
+  const regExpiry = firstNonEmptyString(
+    applicant?.medical_expiry_date,
+    medCurrentStage === "registration" ? medCurrent?.expiry_date : null
+  );
 
-  // 1. UNFIT at either stage holds/blocks Processing
+  // 1. UNFIT at any stage holds/blocks Processing
+  if (medCurrentStage === "pre-departure" && medCurrentStatus === "UNFIT") {
+    return {
+      isEligible: false,
+      coveredByRegistrationMedical: false,
+      requiresSelectedMedical: true,
+      source: "selection",
+      status: "UNFIT",
+      isExpired: false,
+      examDate: medCurrent?.exam_date || placement?.medical_2_examination_date || null,
+      expiryDate: null,
+      daysRemaining: null,
+      reasonCode: "selection_unfit",
+      summaryTitle: "Pre-departure medical UNFIT",
+      summaryDetail: "Medical result is UNFIT. Candidate cannot proceed to Processing.",
+    };
+  }
+
   if (selectedRaw === "UNFIT") {
     return {
       isEligible: false,
@@ -418,7 +456,10 @@ export function resolveSelectedMedicalEligibility(
   // 2. Explicit Selected-stage FIT recorded on Placement
   if (selectedRaw === "FIT") {
     const selectedDays = getCalendarDaysRemaining(selectedExpiry, referenceDate);
-    const selectedExpired = Boolean(selectedExpiry && selectedDays !== null && selectedDays < 0);
+    const selectedExpired = Boolean(
+      (medCurrentStage === "selection" && medCurrentExpired) ||
+        (selectedExpiry && selectedDays !== null && selectedDays < 0)
+    );
     if (selectedExpired) {
       return {
         isEligible: false,
@@ -455,7 +496,8 @@ export function resolveSelectedMedicalEligibility(
   // 3. Valid Registration FIT with today-or-future medical_expiry_date
   if (regRaw === "FIT") {
     const regDays = getCalendarDaysRemaining(regExpiry, referenceDate);
-    if (regExpiry && regDays !== null && regDays >= 0) {
+    const markedExpiredByCurrent = medCurrentStage === "registration" && medCurrentStatus === "FIT" && medCurrentExpired;
+    if (!markedExpiredByCurrent && regExpiry && regDays !== null && regDays >= 0) {
       return {
         isEligible: true,
         coveredByRegistrationMedical: true,
@@ -472,7 +514,7 @@ export function resolveSelectedMedicalEligibility(
       };
     }
 
-    if (!regExpiry || regDays === null) {
+    if (!markedExpiredByCurrent && (!regExpiry || regDays === null)) {
       return {
         isEligible: false,
         coveredByRegistrationMedical: false,

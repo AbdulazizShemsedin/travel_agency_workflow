@@ -373,7 +373,12 @@ export function Step4CocMedical({ form }: Step4CocMedicalProps) {
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <Label htmlFor="medical_expiry_date" className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
-                  Medical Expiry Date <span className="text-slate-400 font-normal">(Optional)</span>
+                  Medical Expiry Date{" "}
+                  <span className="text-slate-400 font-normal">
+                    {medicalStatus === "FIT"
+                      ? "(Required to cover Selected → Processing)"
+                      : "(Optional)"}
+                  </span>
                 </Label>
                 {medicalExpiryDate && (
                   <span
@@ -392,6 +397,11 @@ export function Step4CocMedical({ form }: Step4CocMedicalProps) {
               />
               {errors.medical_expiry_date && (
                 <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{errors.medical_expiry_date.message}</p>
+              )}
+              {medicalStatus === "FIT" && !medicalExpiryDate && !errors.medical_expiry_date && (
+                <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                  Enter an expiry date (today or later) so this FIT result also counts after Selection without another exam.
+                </p>
               )}
             </div>
           </div>

@@ -48,7 +48,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { useAuth } from "@/components/providers/AuthProvider";
-import { isPureForeignAgency } from "@/lib/auth/permissions";
+import { extractRoleName, isPureForeignAgency } from "@/lib/auth/permissions";
 import { getApplicantV2, updateApplicantV2, V2ApplicantDetails } from "@/lib/api/v2/applicants";
 import { resolveSelectedMedicalEligibility } from "@/lib/api/v2/medical";
 import {
@@ -161,10 +161,20 @@ export default function PlacementDocumentCenterPage() {
   const isForeignAgencyUser = React.useMemo(() => isPureForeignAgency(authUser), [authUser]);
   const canAdvancePlacement = React.useMemo(() => {
     if (!authUser || isForeignAgencyUser || isReadOnly()) return false;
+    const emailLower = (authUser.email || "").toLowerCase().trim();
+    if (emailLower === "administrator") return true;
     return roles.some((r) =>
-      ["admin", "manager", "system manager", "administrator", "contract parser", "ticketer"].includes(
-        String(r).toLowerCase().trim()
-      )
+      [
+        "admin",
+        "manager",
+        "system manager",
+        "administrator",
+        "operations manager",
+        "operation manager",
+        "agency admin",
+        "contract parser",
+        "ticketer",
+      ].includes(extractRoleName(r))
     );
   }, [authUser, isForeignAgencyUser, isReadOnly, roles]);
 
@@ -666,28 +676,92 @@ export default function PlacementDocumentCenterPage() {
             fileId
           );
           const createdPlacement = (muayenaRes as any)?.placement || (muayenaRes as any)?.message || muayenaRes;
+          const createdPlacementName =
+            createdPlacement?.name ||
+            createdPlacement?.placement_name ||
+            (muayenaRes as any)?.placement_name ||
+            "";
 
-          toast.success("Muayena Placement Case Initialized", {
-            description: `Placement case created at Selected stage with contract attached.`,
-          });
+          // Pre-fill parsed fields if returned by backend, or extract cleanly via parseContractFileV2
+          let validPlacement = extractValidContractFields(createdPlacement);
+          let extraction = createdPlacement?.extraction || (createdPlacement as any)?.message?.extraction;
 
-          await queryClient.invalidateQueries({ queryKey: ["v2_placements_for_doc_center", applicantId] });
-          await queryClient.invalidateQueries({ queryKey: ["v2_applicant_doc_center", applicantId] });
-          await refetchPlacements();
-          await refetchApplicant();
+          if (countExtractedContractFields(validPlacement) === 0) {
+            try {
+              const parsed = await parseContractFileV2(fileId, destinationCountry);
+              const parsedFields = extractValidContractFields(parsed);
+              if (Object.keys(parsedFields).length > 0) {
+                validPlacement = { ...validPlacement, ...parsedFields };
+                if (createdPlacementName) {
+                  await updatePlacementParsedFieldsV2(createdPlacementName, parsedFields).catch((saveErr) => {
+                    console.warn("[Muayena Upload] Could not persist parsed fields:", saveErr);
+                  });
+                }
+              }
+              if (parsed.extraction) {
+                extraction = parsed.extraction;
+              }
+            } catch (parseErr) {
+              console.warn("[Muayena Upload] Contract OCR fallback warning:", parseErr);
+            }
+          }
 
-          // Pre-fill parsed fields if returned by backend
-          const validPlacement = extractValidContractFields(createdPlacement);
           if (Object.keys(validPlacement).length > 0) {
             setContractParseResult((prev: any) => ({
               ...(prev ? extractValidContractFields(prev) : {}),
               ...validPlacement,
             }));
           }
-          const extraction = createdPlacement?.extraction || (createdPlacement as any)?.message?.extraction;
           if (extraction) {
             setContractExtractionMeta(extraction);
           }
+          setIsContractDirty(false);
+
+          const extractedCount = countExtractedContractFields(validPlacement);
+          toast.success(
+            extractedCount > 0
+              ? "Muayena Case Created & Contract Extracted"
+              : "Muayena Placement Case Initialized",
+            {
+              description:
+                extractedCount > 0
+                  ? `Placement created at Selected stage (${extractedCount} terms extracted).`
+                  : "Placement case created at Selected stage with contract attached.",
+            }
+          );
+
+          if (createdPlacementName) {
+            const optimisticPlacement: V2PlacementRecord = {
+              ...(createdPlacement && typeof createdPlacement === "object" ? createdPlacement : {}),
+              ...validPlacement,
+              name: createdPlacementName,
+              applicant: (createdPlacement as any)?.applicant || applicantId,
+              destination_country: (createdPlacement as any)?.destination_country || destinationCountry,
+              contract_file: createdPlacement?.contract_file || fileId,
+              status: createdPlacement?.status || "Selected",
+            } as V2PlacementRecord;
+            queryClient.setQueryData(
+              ["v2_placements_for_doc_center", applicantId, createdPlacementName],
+              [optimisticPlacement]
+            );
+            queryClient.setQueryData(
+              ["v2_placements_for_doc_center", applicantId, applicant?.active_placement],
+              [optimisticPlacement]
+            );
+          }
+
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ["v2_placements_for_doc_center"] }),
+            queryClient.invalidateQueries({ queryKey: ["v2_applicant_doc_center", applicantId] }),
+            queryClient.invalidateQueries({ queryKey: ["applicant_v2", applicantId] }),
+            queryClient.invalidateQueries({ queryKey: ["applicant", applicantId] }),
+            queryClient.invalidateQueries({ queryKey: ["applicant-placements", applicantId] }),
+            queryClient.invalidateQueries({ queryKey: ["placements"] }),
+            queryClient.invalidateQueries({ queryKey: ["applicants"] }),
+            queryClient.invalidateQueries({ queryKey: ["applicants-placement-join"] }),
+          ]);
+          await refetchApplicant();
+          await refetchPlacements();
 
           setContractFile(null);
           return;
@@ -776,18 +850,37 @@ export default function PlacementDocumentCenterPage() {
         // Authoritative upload_contract attachment to Placement (Go backend extracts and saves in one operation)
         const uploadContractRes = await uploadContractV2(targetPlacement!.name, fileId);
 
-        const validPlacement = extractValidContractFields(uploadContractRes);
+        let validPlacement = extractValidContractFields(uploadContractRes);
+        let extraction = uploadContractRes?.extraction || (uploadContractRes as any)?.message?.extraction;
+
+        if (countExtractedContractFields(validPlacement) === 0 && !extraction) {
+          try {
+            const parsed = await parseContractFileV2(fileId, destinationCountry);
+            const parsedFields = extractValidContractFields(parsed);
+            if (Object.keys(parsedFields).length > 0) {
+              validPlacement = { ...validPlacement, ...parsedFields };
+              await updatePlacementParsedFieldsV2(targetPlacement!.name, parsedFields).catch((saveErr) => {
+                console.warn("[Contract Upload] Could not persist parsed fields:", saveErr);
+              });
+            }
+            if (parsed.extraction) {
+              extraction = parsed.extraction;
+            }
+          } catch (parseErr) {
+            console.warn("[Contract Upload] OCR fallback warning:", parseErr);
+          }
+        }
+
         if (Object.keys(validPlacement).length > 0) {
           setContractParseResult((prev: any) => ({
             ...(prev ? extractValidContractFields(prev) : {}),
             ...validPlacement,
           }));
         }
-
-        const extraction = uploadContractRes?.extraction || (uploadContractRes as any)?.message?.extraction;
         if (extraction) {
           setContractExtractionMeta(extraction);
         }
+        setIsContractDirty(false);
         const extractedCount = countExtractedContractFields(validPlacement);
 
         if (extraction) {
@@ -1571,7 +1664,7 @@ export default function PlacementDocumentCenterPage() {
       <div
         className={cn(
           "rounded-md border px-2.5 py-1.5 text-xs flex items-start gap-1.5",
-          selectedMedicalEligibility.isUnfit
+          selectedMedicalEligibility.status === "UNFIT"
             ? "bg-rose-50 dark:bg-rose-950/40 border-rose-200/80 dark:border-rose-800/60 text-rose-900 dark:text-rose-300"
             : "bg-amber-50 dark:bg-amber-950/40 border-amber-200/70 dark:border-amber-800/60 text-amber-900 dark:text-amber-300"
         )}
@@ -1579,7 +1672,7 @@ export default function PlacementDocumentCenterPage() {
         <AlertTriangle
           className={cn(
             "h-3.5 w-3.5 shrink-0 mt-0.5",
-            selectedMedicalEligibility.isUnfit
+            selectedMedicalEligibility.status === "UNFIT"
               ? "text-rose-600 dark:text-rose-400"
               : "text-amber-600 dark:text-amber-400"
           )}
