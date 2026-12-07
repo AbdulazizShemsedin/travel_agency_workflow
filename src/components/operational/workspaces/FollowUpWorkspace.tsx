@@ -80,6 +80,7 @@ import {
 } from "@/lib/api/v2/placements";
 import { exportGroupScheduleBioXlsV2 } from "@/lib/api/v2/reports";
 import { applyPoliceAsharaUpdateToRows } from "@/lib/api/v2/operational";
+import { downloadBackendSpreadsheet } from "@/lib/utils/reportExport";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { hasAnyV2Role } from "@/lib/auth/v2Roles";
 
@@ -763,22 +764,15 @@ export function FollowUpWorkspace({
       );
 
       const blob = await exportGroupScheduleBioXlsV2(applicantIds);
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      const fallbackFilename = `Group_Schedule_Bio_Applicants_${new Date().toISOString().split("T")[0]}.xls`;
-      a.download = (blob as any).filename || fallbackFilename;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
-      document.body.removeChild(a);
+      const fallbackFilename = `Group_Schedule_Bio_Applicants_${new Date().toISOString().split("T")[0]}`;
+      const { format } = await downloadBackendSpreadsheet(blob, fallbackFilename);
       toast.success(
         isSelective
-          ? `Export for Te'shir (.xls) downloaded successfully for ${applicantIds.length} selected candidate${applicantIds.length > 1 ? "s" : ""}!`
-          : `Export for Te'shir (.xls) downloaded successfully for ${applicantIds.length} candidate${applicantIds.length > 1 ? "s" : ""} at Te'shir stage or later!`
+          ? `Export for Te'shir (.${format}) downloaded successfully for ${applicantIds.length} selected candidate${applicantIds.length > 1 ? "s" : ""}!`
+          : `Export for Te'shir (.${format}) downloaded successfully for ${applicantIds.length} candidate${applicantIds.length > 1 ? "s" : ""} at Te'shir stage or later!`
       );
     } catch (err: any) {
-      toast.error(err?.message || "Failed to export Te'shir (.xls) file.");
+      toast.error(err?.message || "Failed to export Te'shir file.");
     } finally {
       setIsExportingTaeshir(false);
     }

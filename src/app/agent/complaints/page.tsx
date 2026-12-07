@@ -274,7 +274,7 @@ export default function AgentComplaintsPage() {
                     : "text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-[#18181e]"
                 }`}
               >
-                🚨 Open Backlog ({complaintsError ? "—" : isLoading ? "..." : openCount})
+                 Open Backlog ({complaintsError ? "—" : isLoading ? "..." : openCount})
               </button>
               <button
                 onClick={() => setActiveTab("resolved")}
