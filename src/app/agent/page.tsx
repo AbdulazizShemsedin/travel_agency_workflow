@@ -155,7 +155,6 @@ export default function AgentDiscoveryPage() {
   const [jobApplied, setJobApplied] = React.useState("All Jobs");
   const [religion, setReligion] = React.useState("All Religions");
   const [medicalStatus, setMedicalStatus] = React.useState("All Medical");
-  const [placeOfBirth, setPlaceOfBirth] = React.useState("All Places");
   const [skinColor, setSkinColor] = React.useState("All Skin Colors");
   const [experience, setExperience] = React.useState("All Experience");
   const [viewMode, setViewMode] = React.useState<"grid" | "table">("grid");
@@ -240,12 +239,6 @@ export default function AgentDiscoveryPage() {
           if (medicalStatus === "Pending" && isFit) return false;
         }
 
-        // Place of birth filter
-        if (placeOfBirth && placeOfBirth !== "All Places") {
-          const pob = (c.place_of_birth || c.leaving_town || "").toUpperCase();
-          if (!pob.includes(placeOfBirth.trim().toUpperCase())) return false;
-        }
-
         // Skin color filter
         if (skinColor && skinColor !== "All Skin Colors") {
           const comp = String(c.complexion || "").toUpperCase().trim();
@@ -279,7 +272,7 @@ export default function AgentDiscoveryPage() {
           c.nationality?.toLowerCase().includes(q)
         );
       });
-  }, [candidates, locallyRemovedIds, searchTerm, destinationCountry, jobApplied, religion, medicalStatus, placeOfBirth, skinColor, experience]);
+  }, [candidates, locallyRemovedIds, searchTerm, destinationCountry, jobApplied, religion, medicalStatus, skinColor, experience]);
 
   // Desktop pagination for candidate discovery (9 per page in grid, 8 per page in table)
   const [candidatePage, setCandidatePage] = React.useState(1);
@@ -292,7 +285,7 @@ export default function AgentDiscoveryPage() {
 
   React.useEffect(() => {
     setCandidatePage(1);
-  }, [searchTerm, destinationCountry, jobApplied, religion, medicalStatus, placeOfBirth, skinColor, experience, viewMode]);
+  }, [searchTerm, destinationCountry, jobApplied, religion, medicalStatus, skinColor, experience, viewMode]);
 
   // Selection Mutation
   const selectMutation = useMutation({
@@ -455,7 +448,6 @@ export default function AgentDiscoveryPage() {
     setJobApplied("All Jobs");
     setReligion("All Religions");
     setMedicalStatus("All Medical");
-    setPlaceOfBirth("All Places");
     setSkinColor("All Skin Colors");
     setExperience("All Experience");
   };
@@ -617,8 +609,6 @@ export default function AgentDiscoveryPage() {
           onReligionChange={setReligion}
           medicalStatus={medicalStatus}
           onMedicalStatusChange={setMedicalStatus}
-          placeOfBirth={placeOfBirth}
-          onPlaceOfBirthChange={setPlaceOfBirth}
           skinColor={skinColor}
           onSkinColorChange={setSkinColor}
           experience={experience}
