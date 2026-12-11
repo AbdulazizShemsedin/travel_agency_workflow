@@ -455,6 +455,11 @@ export function V2ClearanceQueueWorkspace() {
           );
         }
       } else if (stepStatus === "in progress" && !isEmbassyStep) {
+        if (selectedRow.step_type === "LMIS Clearance" || selectedRow.step_type === "Kuwait LMIS") {
+          throw new Error(
+            "LMIS Issued status can only be assigned through 'Import Issued Records from LMIS'."
+          );
+        }
         if (selectedRow.step_type === "Taeshir") {
           const isPaid = (selectedRow.injaz_payment_status || selectedRow.payment_status || "").toLowerCase() === "paid";
           if (!isPaid) {
@@ -1720,8 +1725,24 @@ export function V2ClearanceQueueWorkspace() {
                 </div>
               )}
 
-              {/* Action: In Progress & NOT Embassy -> Complete Step */}
+              {/* Action: In Progress & NOT Embassy -> Complete Step (LMIS Issued disabled — managed by Bulk Import) */}
               {!isTerminalStatus && selectedRow.status === "In Progress" && !isEmbassyStep && (() => {
+                const isLmisStep =
+                  selectedRow.step_type === "LMIS Clearance" ||
+                  selectedRow.step_type === "Kuwait LMIS";
+                if (isLmisStep) {
+                  return (
+                    <div className="p-3 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/50 dark:bg-emerald-950/20 text-xs text-slate-700 dark:text-zinc-300 space-y-1">
+                      <div className="font-semibold text-emerald-900 dark:text-emerald-300">
+                        LMIS Issued via Bulk Import Only
+                      </div>
+                      <p className="text-[11px] leading-relaxed">
+                        Individual completion to <strong>Issued</strong> is disabled. Use{" "}
+                        <strong>Import Issued Records from LMIS</strong> on the LMIS / Follow-up workspace to mark candidates Issued from the LMIS Contracts table.
+                      </p>
+                    </div>
+                  );
+                }
                 const isTaeshir = selectedRow.step_type === "Taeshir";
                 const isInjazPaid =
                   !isTaeshir ||

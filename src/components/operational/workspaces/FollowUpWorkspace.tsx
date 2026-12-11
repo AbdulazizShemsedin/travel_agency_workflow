@@ -21,7 +21,9 @@ import {
   CreditCard,
   Building2,
   Plane,
+  Upload,
 } from "lucide-react";
+import { LmisBulkImportModal } from "../LmisBulkImportModal";
 import { OperationalColumn, WorkspaceApplicantRow } from "@/types/workspace";
 import { OperationalTable } from "../OperationalTable";
 import { ExcelSelect, ExcelDateInput } from "../ExcelCellComponents";
@@ -62,6 +64,7 @@ import {
   setStepRemarksV2,
   unwrapClearanceStepPayload,
   LMIS_WORKING_STATUSES,
+  LMIS_SELECTABLE_WORKING_STATUSES,
   LMIS_REJECTION_REASONS,
 } from "@/lib/api/v2/clearance";
 import {
@@ -844,6 +847,7 @@ export function FollowUpWorkspace({
   }
 
   const [stageModalState, setStageModalState] = React.useState<StageModalState | null>(null);
+  const [bulkLmisImportOpen, setBulkLmisImportOpen] = React.useState(false);
   const [isSubmittingStageAction, setIsSubmittingStageAction] = React.useState(false);
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
 
@@ -909,28 +913,6 @@ export function FollowUpWorkspace({
     );
   };
 
-  const completeLmisStepSafely = async (
-    stepName: string,
-    laborId?: string,
-    issueDate?: string
-  ) => {
-    const lmisRes = await setLmisStatusV2(stepName, "ISSUED", undefined, laborId, issueDate);
-    const updatedStep = unwrapClearanceStepPayload(lmisRes);
-    const returnedStatus = String(updatedStep?.status || (lmisRes as any)?.status || "").toLowerCase();
-    const isAlreadyTerminal = ["issued", "complete", "completed", "approved"].includes(returnedStatus);
-    if (!isAlreadyTerminal) {
-      try {
-        await completeClearanceStepV2(stepName, laborId, undefined, issueDate);
-      } catch (err: any) {
-        const msg = String(err?.message || "").toLowerCase();
-        // set_lmis_status("ISSUED") may already mark the step terminal on the backend (417 on /complete).
-        if (!msg.includes("already") && !msg.includes("terminal") && err?.statusCode !== 417) {
-          throw err;
-        }
-      }
-    }
-  };
-
   // --- INLINE EXCEL HANDLERS ---
 
   const collectRowSteps = (row: WorkspaceApplicantRow) =>
@@ -992,41 +974,11 @@ export function FollowUpWorkspace({
       return;
     }
 
-    if (newStatus === "ISSUED") {
-      // 1. Intercept before normal status-update request is made
-      // 2. Keep the existing displayed status in the table unchanged
-      const validation = checkLmisStageRequirements(row);
-
-      setFormLaborId(validation.fieldValues.laborId || "");
-      setFormIssueDate(validation.fieldValues.issueDate || new Date().toISOString().split("T")[0]);
-      setFormCocStatus(toClientCocStatus(validation.fieldValues.cocStatus) || "Have COC");
-      setFormPoliceAsharaStatus(validation.fieldValues.policeAsharaStatus || "Completed");
-      setFormPoliceAsharaDate(validation.fieldValues.policeAsharaDate || new Date().toISOString().split("T")[0]);
-      setFormPoliceAsharaRemark(validation.fieldValues.policeAsharaRemark || "");
-      setFormLmisRemark(validation.fieldValues.lmisRemark || "");
-      setFieldErrors({});
-
-      if (validation.isComplete) {
-        // Case B: All required info is already saved and valid -> Confirmation Modal
-        setStageModalState({
-          open: true,
-          mode: "confirm",
-          stage: isKuwait ? "KUWAIT_LMIS" : "LMIS",
-          targetStatus: "ISSUED",
-          row,
-          validation,
-        });
-      } else {
-        // Case A (Missing) & Case C (Partial/Invalid) -> Stage Editor Modal with validation
-        setStageModalState({
-          open: true,
-          mode: "edit",
-          stage: isKuwait ? "KUWAIT_LMIS" : "LMIS",
-          targetStatus: "ISSUED",
-          row,
-          validation,
-        });
-      }
+    if (newStatus === "ISSUED" || newStatus === "Issued") {
+      toast.error("Manual Issued transition disabled", {
+        description:
+          "LMIS status Issued can only be assigned via 'Import Issued Records from LMIS' above the table.",
+      });
       return;
     }
 
@@ -1354,34 +1306,9 @@ export function FollowUpWorkspace({
     setIsSubmittingStageAction(true);
     try {
       if (stage === "LMIS" || stage === "KUWAIT_LMIS") {
-        const lmisGate = checkClearanceOperationGate({
-          action: "complete",
-          stepType: isKuwait ? "Kuwait LMIS" : "LMIS Clearance",
-          destinationCountry: row.destinationCountry,
-          placement: row.plc,
-          applicant: row.applicant,
-          step: row.lms,
-          allSteps: collectRowSteps(row),
-          authUser,
-        });
-        if (!lmisGate.allowed) throw new Error(lmisGate.reason || "LMIS prerequisites unmet.");
-        const stepName =
-          row.lms?.name ||
-          row.clearanceStepName ||
-          (row as any).siblingSteps?.find(
-            (s: any) =>
-              s.step_type?.toLowerCase().includes("lmis") ||
-              s.step_type?.toLowerCase().includes("lms")
-          )?.name;
-        if (!stepName) throw new Error("LMIS clearance step record not found.");
-
-        const laborId = stageModalState.validation.fieldValues.laborId || undefined;
-        const issueDate = stageModalState.validation.fieldValues.issueDate || new Date().toISOString().split("T")[0];
-
-        await completeLmisStepSafely(stepName, laborId, issueDate);
-
-        await handleMutationSuccess(`LMIS clearance completed as ISSUED for ${row.fullName}`);
-        setStageModalState(null);
+        throw new Error(
+          "Manual LMIS Issued transitions are disabled. Use 'Import Issued Records from LMIS'."
+        );
       } else if (stage === "TAESHIR" || stage === "TELESIGN") {
         const teshirGate = checkClearanceOperationGate({
           action: "complete",
@@ -1594,9 +1521,9 @@ export function FollowUpWorkspace({
 
         // 2. If completing stage
         if (andComplete) {
-          await completeLmisStepSafely(stepName, cleanLabor, formIssueDate);
-          await handleMutationSuccess(`LMIS clearance details saved and marked as ISSUED for ${row.fullName}`);
-          setStageModalState(null);
+          throw new Error(
+            "Manual LMIS Issued transitions are disabled. Use 'Import Issued Records from LMIS'."
+          );
         } else {
           await handleMutationSuccess(`LMIS stage details saved for ${row.fullName}`);
           setStageModalState(null);
@@ -1787,15 +1714,13 @@ export function FollowUpWorkspace({
     }
   };
 
-  // Options for LMIS working status select dropdown
+  // Options for LMIS working status select dropdown (excluding ISSUED — governed by bulk import)
   const lmisOptions = React.useMemo(() => {
-    return LMIS_WORKING_STATUSES.map((st) => ({
+    return LMIS_SELECTABLE_WORKING_STATUSES.map((st) => ({
       value: st,
       label: st,
       badgeClass:
-        st === "ISSUED"
-          ? "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-300"
-          : st === "REJECTED"
+        st === "REJECTED"
           ? "bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950 dark:text-rose-300"
           : "bg-slate-100 text-slate-800 border-slate-200 dark:bg-zinc-800 dark:text-zinc-200",
     }));
@@ -1958,6 +1883,17 @@ export function FollowUpWorkspace({
       cell: (row) => {
         const currentVal = row.lmisStatus || "Pending";
         const isIssued = currentVal === "ISSUED" || currentVal === "Issued";
+        if (isIssued) {
+          return (
+            <Badge
+              variant="outline"
+              className="text-[9.5px] py-0 px-1.5 font-semibold bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-300"
+              title="LMIS status Issued (read-only)"
+            >
+              ISSUED
+            </Badge>
+          );
+        }
         const rowKuwait = isKuwaitCountry(row.destinationCountry);
         const lmisGate = checkClearanceOperationGate({
           action: "update",
@@ -1975,7 +1911,7 @@ export function FollowUpWorkspace({
               value={currentVal}
               options={lmisOptions}
               onSave={(newVal) => handleSaveLmisStatus(row, newVal)}
-              disabled={!canEditLmis || isIssued || !lmisGate.allowed}
+              disabled={!canEditLmis || !lmisGate.allowed}
               ariaLabel="LMIS Working Status"
               className="text-[10px]"
             />
@@ -2190,9 +2126,21 @@ export function FollowUpWorkspace({
     },
   ];
 
-  // Extra Header Actions: Export for Te'shir button + Filter by Stage Status
+  // Extra Header Actions: Bulk LMIS Import + Export for Te'shir button + Filter by Stage Status
   const extraHeaderControls = (
     <div className="flex items-center gap-2">
+      {canEditLmis && (
+        <Button
+          type="button"
+          size="sm"
+          onClick={() => setBulkLmisImportOpen(true)}
+          className="h-8 px-2.5 text-xs font-semibold bg-emerald-800 hover:bg-emerald-900 text-white gap-1.5 whitespace-nowrap cursor-pointer shadow-2xs"
+          title="Import Issued records extracted from the Ethiopian LMIS Contracts table"
+        >
+          <Upload className="h-3.5 w-3.5" />
+          <span>Import Issued Records from LMIS</span>
+        </Button>
+      )}
       <Button
         type="button"
         variant="outline"
@@ -2240,6 +2188,12 @@ export function FollowUpWorkspace({
   return (
     <>
       {/* LEVEL 1: Compact Main Follow-up Table */}
+      <LmisBulkImportModal
+        open={bulkLmisImportOpen}
+        onOpenChange={setBulkLmisImportOpen}
+        workspaceRows={data}
+        onImportCompleted={onRefresh}
+      />
       <div data-tour="followup-workspace-table">
         <OperationalTable
           title="Follow-up Tracking"

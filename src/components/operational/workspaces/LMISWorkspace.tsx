@@ -16,7 +16,10 @@ import {
   Edit3,
   FileDown,
   Puzzle,
+  Upload,
+  History,
 } from "lucide-react";
+import { LmisBulkImportModal } from "../LmisBulkImportModal";
 import { OperationalColumn, WorkspaceApplicantRow } from "@/types/workspace";
 import { OperationalTable } from "../OperationalTable";
 import {
@@ -48,6 +51,7 @@ import {
   reopenClearanceStepV2,
   setLmisStatusV2,
   LMIS_WORKING_STATUSES,
+  LMIS_SELECTABLE_WORKING_STATUSES,
   LMIS_REJECTION_REASONS,
   setStepRemarksV2,
 } from "@/lib/api/v2/clearance";
@@ -161,6 +165,10 @@ export function LMISWorkspace({
   const [policeAsharaDate, setPoliceAsharaDate] = React.useState("");
   const [policeAsharaStatus, setPoliceAsharaStatus] = React.useState<string>("Pending");
   const [policeAsharaRemark, setPoliceAsharaRemark] = React.useState("");
+
+  // Bulk LMIS Contracts Import Modal state
+  const [bulkImportOpen, setBulkImportOpen] = React.useState(false);
+  const [bulkImportTab, setBulkImportTab] = React.useState<"import" | "history">("import");
 
   // Reopen Step Modal state
   const [isReopenModalOpen, setIsReopenModalOpen] = React.useState(false);
@@ -292,8 +300,13 @@ export function LMISWorkspace({
 
   // In-cell quick update helper: LMIS clearance step status
   const handleUpdateStatus = async (row: WorkspaceApplicantRow, newStatus: string) => {
-    const action = newStatus === "ISSUED" ? "complete" : "update";
-    const gate = getLmisGate(row, action);
+    if (newStatus === "ISSUED" || newStatus === "Issued") {
+      toast.error("Manual Issued transition disabled", {
+        description: "LMIS status Issued can only be assigned through 'Import Issued Records from LMIS'.",
+      });
+      return;
+    }
+    const gate = getLmisGate(row, "update");
     if (!gate.allowed) {
       toast.error("Action Blocked", { description: gate.reason });
       throw new Error(gate.reason || "Prerequisites not satisfied");
@@ -461,7 +474,7 @@ export function LMISWorkspace({
         isClearanceStepTerminal(editingRow.lms, editingRow.lms?.step_type, editingRow.destinationCountry) ||
         isRowDeparted;
 
-      const opGate = getLmisGate(editingRow, modalStatus === "ISSUED" ? "complete" : "update");
+      const opGate = getLmisGate(editingRow, "update");
       if (!opGate.allowed && !isStepTerminal) {
         throw new Error(opGate.reason || "Cannot update LMIS clearance step.");
       }
@@ -551,15 +564,8 @@ export function LMISWorkspace({
             modalTakenByPhone.trim() || undefined
           );
         } else if (modalStatus === "ISSUED") {
-          await setLmisStatusV2(
-            stepName,
-            "ISSUED",
-            undefined,
-            safeLabor,
-            modalIssuedOn || undefined,
-            undefined,
-            modalTakenByAgency.trim() || undefined,
-            modalTakenByPhone.trim() || undefined
+          throw new Error(
+            "LMIS status Issued can only be assigned through 'Import Issued Records from LMIS'."
           );
         } else if (modalStatus && modalStatus !== "Pending") {
           await setLmisStatusV2(
@@ -822,9 +828,16 @@ export function LMISWorkspace({
       editable: true,
       cell: (row) => {
         const isIssued = (row.lmisStatus || "").toUpperCase() === "ISSUED";
+        if (isIssued) {
+          return (
+            <Badge className="bg-emerald-600 text-white font-semibold text-[10px] border-0">
+              ISSUED
+            </Badge>
+          );
+        }
         const isPending = !row.lmisStatus || row.lmisStatus === "Pending";
         const options = [
-          ...(isPending || !LMIS_WORKING_STATUSES.includes(row.lmisStatus as any)
+          ...(isPending || !LMIS_SELECTABLE_WORKING_STATUSES.includes(row.lmisStatus as any)
             ? [
                 {
                   value: "Pending",
@@ -833,13 +846,11 @@ export function LMISWorkspace({
                 },
               ]
             : []),
-          ...LMIS_WORKING_STATUSES.map((st) => ({
+          ...LMIS_SELECTABLE_WORKING_STATUSES.map((st) => ({
             value: st,
             label: st,
             badgeClass:
-              st === "ISSUED"
-                ? "bg-emerald-600 text-white font-semibold text-[10px]"
-                : st === "REJECTED"
+              st === "REJECTED"
                 ? "bg-rose-600 text-white font-semibold text-[10px]"
                 : "bg-slate-700 text-white font-semibold text-[10px]",
           })),
@@ -849,7 +860,7 @@ export function LMISWorkspace({
         return (
           <ExcelSelect
             value={row.lmisStatus || "Pending"}
-            disabled={!canEdit || isIssued || !rowGate.allowed}
+            disabled={!canEdit || !rowGate.allowed}
             options={options}
             onSave={(val) => handleUpdateStatus(row, val)}
           />
@@ -911,11 +922,18 @@ export function LMISWorkspace({
       width: "125px",
       editable: true,
       cell: (row) => {
-        const completeGate = getLmisGate(row, "complete");
+        const isIssued = (row.lmisStatus || "").toUpperCase() === "ISSUED";
+        if (!isIssued) {
+          return (
+            <span className="font-mono text-xs text-slate-400">
+              {row.issueDate || "—"}
+            </span>
+          );
+        }
         return (
           <ExcelDateInput
             value={row.issueDate}
-            disabled={!canEdit || !completeGate.allowed}
+            disabled={!canEdit}
             onSave={(val) => handleUpdateIssueDate(row, val)}
           />
         );
@@ -1021,8 +1039,49 @@ export function LMISWorkspace({
     },
   ];
 
+  const lmisHeaderActions = canEdit ? (
+    <div className="flex items-center gap-2">
+      <Button
+        type="button"
+        size="sm"
+        onClick={() => {
+          setBulkImportTab("import");
+          setBulkImportOpen(true);
+        }}
+        className="h-8 px-3 text-xs font-semibold bg-emerald-800 hover:bg-emerald-900 text-white gap-1.5 shadow-2xs cursor-pointer"
+        title="Bulk import Issued records extracted from Ethiopian LMIS Contracts table"
+      >
+        <Upload className="h-3.5 w-3.5" />
+        <span>Import Issued Records from LMIS</span>
+      </Button>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          setBulkImportTab("history");
+          setBulkImportOpen(true);
+        }}
+        className="h-8 px-2.5 text-xs font-semibold gap-1.5 border-slate-200 dark:border-zinc-700"
+        title="View previous bulk LMIS Contracts import batches"
+      >
+        <History className="h-3.5 w-3.5 text-slate-500" />
+        <span>Import History</span>
+      </Button>
+    </div>
+  ) : undefined;
+
   return (
     <>
+      {canEdit && (
+        <div className="mb-3 rounded-xl border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/50 dark:bg-emerald-950/20 px-4 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
+          <div className="text-slate-700 dark:text-zinc-300">
+            <strong className="text-emerald-900 dark:text-emerald-300">LMIS Follow-up Bulk Issued Import:</strong>{" "}
+            Applicants appearing in the Ethiopian LMIS <strong>Contracts</strong> table are processed together via{" "}
+            <strong>Import Issued Records from LMIS</strong>. Current LMIS <strong>Issued</strong> status is displayed read-only.
+          </div>
+        </div>
+      )}
       <OperationalTable
         title="LMIS / Labor Market Information System"
         subtitle="Ministry of Labor quota clearance, COC credentials, and document compliance."
@@ -1034,6 +1093,15 @@ export function LMISWorkspace({
         onRefresh={onRefresh}
         corridorFilter={corridorFilter}
         onCorridorChange={onCorridorChange}
+        extraHeaderActions={lmisHeaderActions}
+      />
+
+      <LmisBulkImportModal
+        open={bulkImportOpen}
+        onOpenChange={setBulkImportOpen}
+        initialTab={bulkImportTab}
+        workspaceRows={data}
+        onImportCompleted={onRefresh}
       />
 
       {/* ------------------------------------------------------------- */}
@@ -1116,33 +1184,43 @@ export function LMISWorkspace({
 
               <div className="space-y-1">
                 <Label className="text-xs font-semibold">LMIS Working Status</Label>
-                <Select
-                  value={modalStatus}
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    setModalStatus(nextVal);
-                    if (nextVal !== "OTHER") {
-                      setModalOtherStatus("");
-                    }
-                  }}
-                  allowOther
-                  otherOptionValue="OTHER"
-                  customValue={modalOtherStatus}
-                  onCustomValueChange={setModalOtherStatus}
-                  otherPlaceholder="Custom status (max 140 chars)"
-                  disabled={editingRow?.lmisStatus === "ISSUED"}
-                  className="h-8 text-xs font-bold"
-                >
-                  <option value="Pending">Pending</option>
-                  {LMIS_WORKING_STATUSES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </Select>
-                {editingRow?.lmisStatus === "ISSUED" && (
+                {editingRow?.lmisStatus === "ISSUED" ? (
+                  <div className="h-8 px-2.5 rounded-md border border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30 flex items-center justify-between text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                    <span>✓ ISSUED</span>
+                    <span className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400">Read-only</span>
+                  </div>
+                ) : (
+                  <Select
+                    value={modalStatus}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setModalStatus(nextVal);
+                      if (nextVal !== "OTHER") {
+                        setModalOtherStatus("");
+                      }
+                    }}
+                    allowOther
+                    otherOptionValue="OTHER"
+                    customValue={modalOtherStatus}
+                    onCustomValueChange={setModalOtherStatus}
+                    otherPlaceholder="Custom status (max 140 chars)"
+                    className="h-8 text-xs font-bold"
+                  >
+                    <option value="Pending">Pending</option>
+                    {LMIS_SELECTABLE_WORKING_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+                {editingRow?.lmisStatus === "ISSUED" ? (
                   <p className="text-[10px] text-amber-600 mt-0.5">
                     An issued step cannot be relabelled.
+                  </p>
+                ) : (
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    Issued status is assigned exclusively via bulk LMIS Contracts import.
                   </p>
                 )}
               </div>
@@ -1355,7 +1433,7 @@ export function LMISWorkspace({
                   !canEdit ||
                   Boolean(
                     editingRow &&
-                    !getLmisGate(editingRow, modalStatus === "ISSUED" ? "complete" : "update").allowed &&
+                    !getLmisGate(editingRow, "update").allowed &&
                     !isClearanceStepTerminal(editingRow.lms, editingRow.lms?.step_type, editingRow.destinationCountry)
                   )
                 }

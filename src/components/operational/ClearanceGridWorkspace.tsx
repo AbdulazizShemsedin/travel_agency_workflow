@@ -199,6 +199,17 @@ export function ClearanceGridWorkspace({
       for (const [rowName, fields] of Object.entries(cellChanges)) {
         const row = rows.find((r) => r.name === rowName);
         if (!row) continue;
+        const isLmisRow =
+          row.step_type === "LMIS Clearance" || row.step_type === "Kuwait LMIS";
+        if (
+          isLmisRow &&
+          (String(fields.status || "").toLowerCase() === "issued" ||
+            String(fields.lmis_status || "").toUpperCase() === "ISSUED")
+        ) {
+          throw new Error(
+            "LMIS Issued status can only be assigned through 'Import Issued Records from LMIS'."
+          );
+        }
         payload.push({
           name: rowName,
           modified: row.modified,
@@ -628,9 +639,17 @@ export function ClearanceGridWorkspace({
 
                       // Any Column with Options (including status, lmis_status, coc_status)
                       if (col.options && col.options.length > 0) {
+                        const isLmisStepRow =
+                          row.step_type === "LMIS Clearance" || row.step_type === "Kuwait LMIS";
                         const isLockedLmis =
-                          fieldKey === "lmis_status" &&
+                          (fieldKey === "lmis_status" || (isLmisStepRow && fieldKey === "status")) &&
                           (row.status === "Issued" || row.lmis_status === "ISSUED");
+                        const selectableOptions =
+                          isLmisStepRow && (fieldKey === "lmis_status" || fieldKey === "status")
+                            ? col.options.filter(
+                                (opt) => opt.toUpperCase() !== "ISSUED"
+                              )
+                            : col.options;
 
                         return (
                           <td key={fieldKey || col.label} className="py-1 px-2 whitespace-nowrap">
@@ -647,10 +666,12 @@ export function ClearanceGridWorkspace({
                                   isStaged && "border-emerald-600 ring-1 ring-emerald-500/20"
                                 )}
                               >
-                                {currentValue && !col.options.includes(currentValue) && (
-                                  <option value={currentValue}>{currentValue} (Current)</option>
+                                {currentValue && !selectableOptions.includes(currentValue) && (
+                                  <option value={currentValue} disabled>
+                                    {currentValue} (Read-only)
+                                  </option>
                                 )}
-                                {col.options.map((opt) => (
+                                {selectableOptions.map((opt) => (
                                   <option key={opt} value={opt}>
                                     {opt}
                                   </option>

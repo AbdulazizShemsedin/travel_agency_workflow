@@ -81,6 +81,7 @@ import {
   forfeitInjazAndRestartV2,
   unwrapClearanceStepPayload,
   LMIS_WORKING_STATUSES,
+  LMIS_SELECTABLE_WORKING_STATUSES,
   LMIS_REJECTION_REASONS,
   listMyClearanceStepsV2,
 } from "@/lib/api/v2/clearance";
@@ -358,10 +359,6 @@ export function ApplicantFollowUpWorkspace({
   const [isTaeshirRescheduleOpen, setIsTaeshirRescheduleOpen] = React.useState(false);
   const [newTaeshirDate, setNewTaeshirDate] = React.useState("");
   const [taeshirRescheduleReason, setTaeshirRescheduleReason] = React.useState("");
-
-  // Finish Stage Modal states
-  const [isLmisFinishOpen, setIsLmisFinishOpen] = React.useState(false);
-  const [isFinishingLmis, setIsFinishingLmis] = React.useState(false);
 
   const [isTeshirFinishOpen, setIsTeshirFinishOpen] = React.useState(false);
   const [isFinishingTeshir, setIsFinishingTeshir] = React.useState(false);
@@ -1934,10 +1931,10 @@ export function ApplicantFollowUpWorkspace({
                         <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
                           LMIS Status
                         </Label>
-                        {canEditLmis ? (
+                        {canEditLmis && !isLmisComplete && currentRow.lmisStatus !== "ISSUED" ? (
                           <Select
                             value={currentRow.lmisStatus || "IN PROGRESS"}
-                            disabled={!lmisGateResult.allowed || isLmisComplete}
+                            disabled={!lmisGateResult.allowed}
                             onChange={async (e) => {
                               const val = e.target.value;
                               if (!lmisGateResult.allowed) {
@@ -1949,8 +1946,8 @@ export function ApplicantFollowUpWorkspace({
                                 setIsLmisRejectOpen(true);
                                 return;
                               }
-                              if (val === "ISSUED") {
-                                setIsLmisFinishOpen(true);
+                              if (val === "ISSUED" || val === "Issued") {
+                                toast.error("Manual Issued transition is disabled. Use 'Import Issued Records from LMIS' above the Follow-up table.");
                                 return;
                               }
                               try {
@@ -1964,28 +1961,23 @@ export function ApplicantFollowUpWorkspace({
                                 toast.error(formatCleanErrorMessage(err));
                               }
                             }}
-                            className={cn(
-                              "h-7 sm:h-7.5 px-2 text-xs font-bold",
-                              currentRow.lmisStatus === "ISSUED"
-                                ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500"
-                                : ""
-                            )}
+                            className="h-7 sm:h-7.5 px-2 text-xs font-bold"
                           >
-                            {LMIS_WORKING_STATUSES.map((st) => (
+                            {LMIS_SELECTABLE_WORKING_STATUSES.map((st) => (
                               <option key={st} value={st}>
-                                {st === "ISSUED" ? "✓ ISSUED" : st}
+                                {st}
                               </option>
                             ))}
                           </Select>
                         ) : (
                           <div className={cn(
                             "h-7 sm:h-7.5 px-2 rounded-md border flex items-center justify-between font-semibold",
-                            currentRow.lmisStatus === "ISSUED"
+                            currentRow.lmisStatus === "ISSUED" || isLmisComplete
                               ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500 font-bold"
                               : "bg-slate-50 dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
                           )}>
-                            <span>{currentRow.lmisStatus === "ISSUED" ? "✓ ISSUED" : (currentRow.lmisStatus || "Pending")}</span>
-                            {!canEditLmis && <Lock className="h-3 w-3 text-slate-400" />}
+                            <span>{currentRow.lmisStatus === "ISSUED" || isLmisComplete ? "✓ ISSUED" : (currentRow.lmisStatus || "Pending")}</span>
+                            <Lock className="h-3 w-3 text-slate-400" />
                           </div>
                         )}
                       </div>
@@ -2395,22 +2387,6 @@ export function ApplicantFollowUpWorkspace({
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {canEditLmis && (
                       <>
-                        {/* Finish stage button */}
-                        <Button
-                          size="sm"
-                          onClick={() => setIsLmisFinishOpen(true)}
-                          disabled={isLmisComplete || isFinishingLmis}
-                          className={cn(
-                            "h-6.5 sm:h-7 px-2.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm",
-                            isLmisComplete ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
-                          )}
-                          title={isLmisComplete ? "LMIS stage already finished" : "Officially finish the LMIS stage"}
-                        >
-                          <CheckCircle2 className="h-3 w-3 mr-1" />
-                          <span>Finish stage</span>
-                        </Button>
-
-
                         {/* Reject button */}
                         {lmsStepName && (
                           <Button
@@ -4708,144 +4684,6 @@ export function ApplicantFollowUpWorkspace({
               className="text-xs h-8 bg-rose-700 hover:bg-rose-800 text-white"
             >
               Confirm Rejection
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* 1b. Finish LMIS Stage Confirmation Dialog */}
-      <Dialog open={isLmisFinishOpen} onOpenChange={setIsLmisFinishOpen}>
-        <DialogContent className="max-w-md bg-white dark:bg-[#141419]">
-          <DialogHeader>
-            <DialogTitle className="text-base font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4" />
-              Finish LMIS Stage
-            </DialogTitle>
-            <DialogDescription className="text-xs text-slate-500">
-              Officially finish the LMIS stage for candidate{" "}
-              <strong className="text-slate-900 dark:text-zinc-100 font-semibold">{currentRow.fullName}</strong>.
-              This will set LMIS clearance to ISSUED and officially complete the clearance step on the pipeline.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3 py-2 text-xs">
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold">
-                Labor ID / Reference <span className="text-rose-500">*</span>
-              </Label>
-              <Input
-                type="text"
-                value={laborIdVal || currentRow.laborId || ""}
-                onChange={(e) => setLaborIdVal(e.target.value)}
-                placeholder="e.g. LAB-982341"
-                className="h-8 text-xs font-mono"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold">
-                Approval / Issue Date <span className="text-rose-500">*</span>
-              </Label>
-              <Input
-                type="date"
-                value={lmisIssueDate || new Date().toISOString().split("T")[0]}
-                onChange={(e) => setLmisIssueDate(e.target.value)}
-                className="h-8 text-xs font-mono"
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="ghost" size="sm" onClick={() => setIsLmisFinishOpen(false)} className="text-xs h-8">
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              disabled={isFinishingLmis}
-              onClick={async () => {
-                if (!lmsStepName) {
-                  toast.error("LMIS clearance step record not found.");
-                  return;
-                }
-                const cleanLabor = (laborIdVal || currentRow.laborId || "").trim();
-                if (!cleanLabor) {
-                  toast.error("Labor ID / Reference Number is required before LMIS can be finalized.");
-                  return;
-                }
-                if (cleanLabor.toUpperCase().startsWith("APP-")) {
-                  toast.error("Valid Labor ID required. Candidate ID (APP-*) cannot be used as Labor ID.");
-                  return;
-                }
-                const approvalDate = lmisIssueDate || new Date().toISOString().split("T")[0];
-                if (!approvalDate) {
-                  toast.error("Approval / Issue Date is required.");
-                  return;
-                }
-
-                const isKuwait = (currentRow.destinationCountry || "").toLowerCase().includes("kuwait");
-                if (isKuwait) {
-                  const asharaStatus = currentRow.lms?.police_ashara_status;
-                  if (!asharaStatus || asharaStatus === "Pending") {
-                    toast.error("Kuwait Police Ashara status must be Scheduled or Completed before LMIS can be finalized.");
-                    return;
-                  }
-                } else {
-                  const backendCoc = toBackendCocStatus(currentRow.cocStatus);
-                  if (!backendCoc || backendCoc === "No COC" || backendCoc === "On process") {
-                    toast.error("Saudi LMIS requires a valid COC Status (Have COC) before finalizing.");
-                    return;
-                  }
-                }
-
-                try {
-                  setIsFinishingLmis(true);
-                  if (isKuwait) {
-                    await updateApplicantForLmisV2({
-                      applicant_name: currentRow.applicantId,
-                      labor_id: cleanLabor,
-                    });
-                  } else {
-                    await updateApplicantForLmisV2({
-                      applicant_name: currentRow.applicantId,
-                      labor_id: cleanLabor,
-                      coc_status: toBackendCocStatus(currentRow.cocStatus),
-                    });
-                  }
-                  await setLmisStatusV2(
-                    lmsStepName,
-                    "ISSUED",
-                    undefined,
-                    cleanLabor,
-                    approvalDate
-                  );
-                  await completeClearanceStepV2(lmsStepName, cleanLabor, undefined, approvalDate);
-                  toast.success("LMIS stage finished and marked as ISSUED!");
-                  setIsLmisFinishOpen(false);
-                  setCurrentRow((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          laborId: cleanLabor,
-                          issueDate: approvalDate,
-                          lmisStatus: "ISSUED",
-                          lms: prev.lms ? { ...prev.lms, status: "Complete", reference_no: cleanLabor, date_completed: approvalDate } : undefined,
-                        }
-                      : null
-                  );
-                  refreshAll();
-                } catch (err) {
-                  toast.error(formatCleanErrorMessage(err));
-                } finally {
-                  setIsFinishingLmis(false);
-                }
-              }}
-              className="text-xs h-8 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold"
-            >
-              {isFinishingLmis ? (
-                <>
-                  <Loader2 className="h-3 w-3 animate-spin mr-1.5" />
-                  Finishing...
-                </>
-              ) : (
-                "Confirm & Finish Stage"
-              )}
             </Button>
           </DialogFooter>
         </DialogContent>

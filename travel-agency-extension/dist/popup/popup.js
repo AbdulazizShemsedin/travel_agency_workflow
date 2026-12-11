@@ -785,12 +785,645 @@ function executeAutofill(applicant) {
   };
 }
 
+// src/lib/lmisConfig.ts
+var DEFAULT_APPROVED_LMIS_HOSTS = [
+  "lmis.gov.et",
+  "elmis.gov.et",
+  "molsa.gov.et",
+  "mols.gov.et"
+];
+var STORAGE_KEY_APPROVED_HOSTS = "travel_agency_approved_lmis_hosts";
+var STORAGE_KEY_SAVED_MAPPINGS = "travel_agency_lmis_column_mappings";
+function extractHostname(urlString) {
+  if (!urlString) return "";
+  try {
+    const parsed = new URL(urlString);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return "";
+    }
+    return parsed.hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+function normalizeHostPattern(input) {
+  let raw = input.trim().toLowerCase();
+  if (!raw) return "";
+  if (raw.includes("://")) {
+    try {
+      raw = new URL(raw).hostname.toLowerCase();
+    } catch {
+      return "";
+    }
+  }
+  raw = raw.replace(/^\*\./, "").replace(/\/.*$/, "").replace(/:\d+$/, "");
+  if (!raw || !/^[a-z0-9.-]+$/.test(raw)) return "";
+  return raw;
+}
+function toOriginPermissionPattern(urlString) {
+  try {
+    const parsed = new URL(urlString);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+    return `${parsed.protocol}//${parsed.hostname}/*`;
+  } catch {
+    return null;
+  }
+}
+function isHostInAllowlist(hostname, allowlist) {
+  const host = hostname.trim().toLowerCase();
+  if (!host) return false;
+  return allowlist.some((patternRaw) => {
+    const pattern = normalizeHostPattern(patternRaw);
+    if (!pattern) return false;
+    return host === pattern || host.endsWith(`.${pattern}`);
+  });
+}
+function isApprovedLmisHost(urlOrHost, customHosts = []) {
+  const hostname = urlOrHost.includes("://") ? extractHostname(urlOrHost) : normalizeHostPattern(urlOrHost);
+  if (!hostname) return false;
+  return isHostInAllowlist(hostname, [...DEFAULT_APPROVED_LMIS_HOSTS, ...customHosts]);
+}
+function getChromeApi() {
+  return globalThis.chrome;
+}
+async function getApprovedCustomLmisHosts() {
+  return new Promise((resolve) => {
+    const c = getChromeApi();
+    if (!c?.storage?.local) {
+      return resolve([]);
+    }
+    c.storage.local.get([STORAGE_KEY_APPROVED_HOSTS], (res) => {
+      const list = res?.[STORAGE_KEY_APPROVED_HOSTS];
+      resolve(Array.isArray(list) ? list.filter((x) => typeof x === "string") : []);
+    });
+  });
+}
+async function addApprovedCustomLmisHost(hostInput) {
+  const normalized = normalizeHostPattern(hostInput);
+  if (!normalized) {
+    throw new Error("Invalid host name.");
+  }
+  const existing = await getApprovedCustomLmisHosts();
+  if (existing.includes(normalized) || DEFAULT_APPROVED_LMIS_HOSTS.includes(normalized)) {
+    return existing;
+  }
+  const next = [...existing, normalized];
+  const c = getChromeApi();
+  if (!c?.storage?.local) return next;
+  return new Promise((resolve, reject) => {
+    c.storage.local.set({ [STORAGE_KEY_APPROVED_HOSTS]: next }, () => {
+      if (c.runtime?.lastError) {
+        return reject(new Error(c.runtime.lastError.message));
+      }
+      resolve(next);
+    });
+  });
+}
+async function getSavedLmisMappingsForHost(hostname) {
+  const host = normalizeHostPattern(hostname);
+  if (!host) return {};
+  return new Promise((resolve) => {
+    const c = getChromeApi();
+    if (!c?.storage?.local) {
+      return resolve({});
+    }
+    c.storage.local.get([STORAGE_KEY_SAVED_MAPPINGS], (res) => {
+      const all = res?.[STORAGE_KEY_SAVED_MAPPINGS] || {};
+      const matched = {};
+      for (const entry of Object.values(all)) {
+        if (entry && entry.host === host && entry.headerSignature && entry.mapping) {
+          matched[entry.headerSignature] = entry.mapping;
+        }
+      }
+      resolve(matched);
+    });
+  });
+}
+async function saveLmisLayoutMapping(entry) {
+  const host = normalizeHostPattern(entry.host);
+  if (!host || !entry.headerSignature) return;
+  const key = `${host}|${entry.headerSignature}`;
+  const c = getChromeApi();
+  if (!c?.storage?.local) return;
+  return new Promise((resolve, reject) => {
+    c.storage.local.get([STORAGE_KEY_SAVED_MAPPINGS], (res) => {
+      const existing = res?.[STORAGE_KEY_SAVED_MAPPINGS] || {};
+      const next = {
+        ...existing,
+        [key]: {
+          ...entry,
+          host,
+          confirmedAt: (/* @__PURE__ */ new Date()).toISOString()
+        }
+      };
+      c.storage.local.set({ [STORAGE_KEY_SAVED_MAPPINGS]: next }, () => {
+        if (c.runtime?.lastError) {
+          return reject(new Error(c.runtime.lastError.message));
+        }
+        resolve();
+      });
+    });
+  });
+}
+
+// src/lib/lmisExtractor.ts
+var REQUIRED_CONTRACT_FIELDS = [
+  "laborName",
+  "laborId",
+  "passportNo"
+];
+function scanPageDomForContracts(savedMappingsBySig = {}, rootDoc) {
+  const doc = rootDoc || document;
+  const cleanText = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
+  const normalizeHeader = (h) => cleanText(h).toLowerCase().replace(/[_-]+/g, " ").replace(/[^\w\s]/g, "").replace(/\s+/g, " ");
+  const ALIASES = {
+    laborName: [
+      "labor name",
+      "labour name",
+      "worker name",
+      "employee name",
+      "candidate name",
+      "applicant name",
+      "full name",
+      "worker",
+      "employee",
+      "name"
+    ],
+    laborId: [
+      "labor id",
+      "labour id",
+      "worker id",
+      "labor reference",
+      "labour reference",
+      "labor no",
+      "labour no",
+      "labor number",
+      "labour number"
+    ],
+    jobPosition: [
+      "job position",
+      "occupation",
+      "position",
+      "job title",
+      "profession",
+      "job",
+      "role"
+    ],
+    passportNo: [
+      "passport no",
+      "passport number",
+      "passport",
+      "passport id",
+      "pp no",
+      "pp number"
+    ],
+    returnStatus: [
+      "return status",
+      "return information",
+      "return info",
+      "return"
+    ]
+  };
+  const matchHeaderToField = (headerText) => {
+    const norm = normalizeHeader(headerText);
+    if (!norm) return null;
+    for (const key of Object.keys(ALIASES)) {
+      if (ALIASES[key].some((alias) => normalizeHeader(alias) === norm)) {
+        return key;
+      }
+    }
+    if (/\blabou?r\b/.test(norm) && /\b(id|ref|reference|no|number)\b/.test(norm)) {
+      return "laborId";
+    }
+    if (/\bworker\b/.test(norm) && /\bid\b/.test(norm)) {
+      return "laborId";
+    }
+    if (/\bpassport\b/.test(norm) && !/\b(issue|expiry|exp|date|place)\b/.test(norm)) {
+      return "passportNo";
+    }
+    if (/\b(labou?r|worker|employee)\b/.test(norm) && /\bname\b/.test(norm)) {
+      return "laborName";
+    }
+    if (/\b(job\s*position|occupation|profession)\b/.test(norm)) {
+      return "jobPosition";
+    }
+    if (/\breturn\b/.test(norm) && /\b(status|info|information)\b/.test(norm)) {
+      return "returnStatus";
+    }
+    return null;
+  };
+  const getContextForElement = (el) => {
+    const snippets = [];
+    if (el.tagName.toLowerCase() === "table") {
+      const cap = el.querySelector("caption");
+      if (cap?.textContent) snippets.push(cleanText(cap.textContent));
+    }
+    const ariaLabel = el.getAttribute("aria-label");
+    if (ariaLabel) snippets.push(cleanText(ariaLabel));
+    let cur = el;
+    for (let depth = 0; depth < 4 && cur; depth++) {
+      let prev = cur.previousElementSibling;
+      let checkedSibs = 0;
+      while (prev && checkedSibs < 3) {
+        if (/^H[1-6]$/.test(prev.tagName) || prev.getAttribute("role") === "heading") {
+          const txt = cleanText(prev.textContent);
+          if (txt) snippets.push(txt);
+        } else {
+          const innerHeading = prev.querySelector("h1,h2,h3,h4,[role='heading']");
+          if (innerHeading?.textContent) snippets.push(cleanText(innerHeading.textContent));
+        }
+        prev = prev.previousElementSibling;
+        checkedSibs++;
+      }
+      const ownHeading = cur.querySelector(
+        ":scope > h1, :scope > h2, :scope > h3, :scope > .card-header, :scope > .panel-heading"
+      );
+      if (ownHeading?.textContent) {
+        snippets.push(cleanText(ownHeading.textContent));
+      }
+      cur = cur.parentElement;
+    }
+    const activeNav = doc.querySelector(
+      "[aria-current='page'], .active[role='tab'], .nav-link.active, .ant-tabs-tab-active"
+    );
+    if (activeNav?.textContent) snippets.push(cleanText(activeNav.textContent));
+    if (doc.title) snippets.push(cleanText(doc.title));
+    const uniqueSnippets = Array.from(new Set(snippets.filter(Boolean)));
+    const label = uniqueSnippets[0] || "Detected Table";
+    const combined = `${uniqueSnippets.join(" ")} ${doc.location?.pathname || ""}`.toLowerCase();
+    const hasContractsContext = /\bcontracts?\b|\bemployment\s+requests?\b/.test(combined);
+    return { label, hasContractsContext };
+  };
+  const detectPaginationAndScroll = (tableEl) => {
+    let container = tableEl.parentElement;
+    let virtualScrollDetected = false;
+    for (let d = 0; d < 3 && container; d++) {
+      const styleOverflow = container.style?.overflowY || "";
+      if (styleOverflow === "auto" || styleOverflow === "scroll" || container.scrollHeight > 0 && container.clientHeight > 0 && container.scrollHeight > container.clientHeight + 24) {
+        virtualScrollDetected = true;
+      }
+      container = container.parentElement;
+    }
+    const searchScope = tableEl.parentElement?.parentElement || tableEl.parentElement || doc.body;
+    const controls = Array.from(
+      searchScope.querySelectorAll("button, a, [role='button']")
+    );
+    for (const ctrl of controls) {
+      if (ctrl.closest("table")) continue;
+      const txt = cleanText(ctrl.textContent);
+      const aria = cleanText(ctrl.getAttribute("aria-label"));
+      const combined = `${txt} ${aria}`.trim().toLowerCase();
+      if (/^(next|load more|show more|more rows|›|»|>)$/.test(combined) || /\bnext page\b|\bload more\b/.test(combined)) {
+        const disabled = ctrl.disabled || ctrl.getAttribute("aria-disabled") === "true" || ctrl.classList.contains("disabled");
+        if (!disabled) {
+          return {
+            paginationDetected: true,
+            paginationControlLabel: txt || aria || "Next",
+            virtualScrollDetected
+          };
+        }
+      }
+    }
+    return { paginationDetected: false, virtualScrollDetected };
+  };
+  const rawGrids = [];
+  const seenElements = /* @__PURE__ */ new Set();
+  for (const table of Array.from(doc.querySelectorAll("table"))) {
+    if (seenElements.has(table)) continue;
+    seenElements.add(table);
+    let headers = [];
+    const rawRows = [];
+    const theadHeaders = Array.from(table.querySelectorAll("thead tr")).pop();
+    if (theadHeaders) {
+      headers = Array.from(theadHeaders.querySelectorAll("th, td")).map(
+        (c) => cleanText(c.textContent)
+      );
+    }
+    const bodyRows = theadHeaders ? Array.from(table.querySelectorAll("tbody tr")) : Array.from(table.querySelectorAll("tr"));
+    for (let rIdx = 0; rIdx < bodyRows.length; rIdx++) {
+      const tr = bodyRows[rIdx];
+      if (tr.closest("thead") || tr.closest("tfoot")) continue;
+      const cells = Array.from(tr.querySelectorAll("th, td"));
+      if (cells.length === 0) continue;
+      if (headers.length === 0 && rIdx === 0) {
+        const allTh = cells.every((c) => c.tagName.toLowerCase() === "th");
+        if (allTh || cells.length >= 3) {
+          headers = cells.map((c) => cleanText(c.textContent));
+          continue;
+        }
+      }
+      const rowVals = cells.map((c) => cleanText(c.textContent));
+      if (rowVals.some(Boolean)) {
+        rawRows.push(rowVals);
+      }
+    }
+    if (headers.length >= 3 && rawRows.length > 0) {
+      rawGrids.push({ el: table, structureType: "html_table", headers, rawRows });
+    }
+  }
+  for (const grid of Array.from(
+    doc.querySelectorAll("[role='table'], [role='grid'], [role='treegrid']")
+  )) {
+    if (seenElements.has(grid) || grid.closest("table")) continue;
+    seenElements.add(grid);
+    const headerCells = Array.from(grid.querySelectorAll("[role='columnheader']"));
+    const headers = headerCells.map((c) => cleanText(c.textContent));
+    const allAriaRows = Array.from(grid.querySelectorAll("[role='row']"));
+    const rawRows = [];
+    for (const r of allAriaRows) {
+      if (r.querySelector("[role='columnheader']")) continue;
+      const cells = Array.from(r.querySelectorAll("[role='cell'], [role='gridcell']"));
+      if (cells.length === 0) continue;
+      const vals = cells.map((c) => cleanText(c.textContent));
+      if (vals.some(Boolean)) rawRows.push(vals);
+    }
+    if (headers.length >= 3 && rawRows.length > 0) {
+      rawGrids.push({ el: grid, structureType: "aria_grid", headers, rawRows });
+    }
+  }
+  for (const container of Array.from(
+    doc.querySelectorAll("[data-table], .data-table, .contracts-table, [class*='table-container'], [class*='datagrid']")
+  )) {
+    if (seenElements.has(container) || container.querySelector("table, [role='table'], [role='grid']")) {
+      continue;
+    }
+    const headerRow = container.querySelector("[data-row='header'], .table-header, .grid-header, thead");
+    const dataRowEls = Array.from(
+      container.querySelectorAll("[data-row='item'], .table-row, .grid-row")
+    );
+    if (!headerRow || dataRowEls.length === 0) continue;
+    const headers = Array.from(headerRow.children).map((c) => cleanText(c.textContent));
+    const rawRows = dataRowEls.map((r) => Array.from(r.children).map((c) => cleanText(c.textContent))).filter((vals) => vals.some(Boolean));
+    if (headers.length >= 3 && rawRows.length > 0) {
+      seenElements.add(container);
+      rawGrids.push({ el: container, structureType: "div_grid", headers, rawRows });
+    }
+  }
+  const candidates = rawGrids.map((grid, idx) => {
+    const headerSignature = grid.headers.map(normalizeHeader).join("|");
+    const remembered = savedMappingsBySig[headerSignature];
+    let mapping = {};
+    let mappingSource = "auto";
+    if (remembered && Object.keys(remembered).length > 0) {
+      mapping = { ...remembered };
+      mappingSource = "remembered";
+    } else {
+      const usedCols = /* @__PURE__ */ new Set();
+      grid.headers.forEach((h, colIdx) => {
+        const matched = matchHeaderToField(h);
+        if (matched && mapping[matched] === void 0 && !usedCols.has(colIdx)) {
+          mapping[matched] = colIdx;
+          usedCols.add(colIdx);
+        }
+      });
+    }
+    const unresolvedRequiredFields = ["laborName", "laborId", "passportNo"].filter((f) => mapping[f] === void 0);
+    const { label, hasContractsContext } = getContextForElement(grid.el);
+    const { paginationDetected, paginationControlLabel, virtualScrollDetected } = detectPaginationAndScroll(grid.el);
+    const mappedCount = Object.keys(mapping).length;
+    const hasPassportPattern = mapping.passportNo !== void 0 && grid.rawRows.some((r) => /^[A-Z]{1,2}\d{5,9}$/i.test((r[mapping.passportNo] || "").replace(/[\s-]/g, "")));
+    const hasLaborIdPattern = mapping.laborId !== void 0 && grid.rawRows.some((r) => /\d{4,}/.test(r[mapping.laborId] || ""));
+    let score = mappedCount * 15;
+    if (hasContractsContext) score += 25;
+    if (mapping.laborId !== void 0) score += 15;
+    if (mapping.returnStatus !== void 0) score += 10;
+    if (mapping.jobPosition !== void 0) score += 10;
+    if (hasPassportPattern) score += 5;
+    if (hasLaborIdPattern) score += 5;
+    const reasons = [];
+    if (hasContractsContext) {
+      reasons.push("Contracts heading/context detected");
+    } else {
+      reasons.push("No explicit 'Contracts' heading context found");
+    }
+    if (unresolvedRequiredFields.length > 0) {
+      reasons.push(`Unresolved required field(s): ${unresolvedRequiredFields.join(", ")}`);
+    } else {
+      reasons.push("All required columns (Labor Name, Labor ID, Passport No) mapped");
+    }
+    if (mappingSource === "remembered") {
+      reasons.push("Using remembered host layout mapping");
+    }
+    let confidence;
+    if (mappingSource === "remembered" && unresolvedRequiredFields.length === 0) {
+      confidence = "high";
+    } else if (unresolvedRequiredFields.length === 0 && (hasContractsContext || mapping.jobPosition !== void 0 && mapping.returnStatus !== void 0)) {
+      confidence = "high";
+    } else if (unresolvedRequiredFields.length === 0) {
+      confidence = "needs_confirmation";
+    } else if (mappedCount >= 2 || hasContractsContext) {
+      confidence = "needs_mapping";
+    } else {
+      confidence = "low";
+    }
+    return {
+      candidateId: `table-${idx + 1}`,
+      structureType: grid.structureType,
+      contextLabel: label,
+      hasContractsContext,
+      headers: grid.headers,
+      headerSignature,
+      rowCount: grid.rawRows.length,
+      rawRows: grid.rawRows,
+      autoMapping: mapping,
+      mappingSource,
+      unresolvedRequiredFields,
+      confidence,
+      confidenceReasons: reasons,
+      score,
+      paginationDetected,
+      paginationControlLabel,
+      virtualScrollDetected
+    };
+  });
+  candidates.sort((a, b) => b.score - a.score);
+  const top = candidates[0];
+  const recommendedCandidateId = top && top.confidence !== "low" ? top.candidateId : null;
+  return {
+    pageUrl: doc.location?.href || "",
+    pageTitle: cleanText(doc.title),
+    candidates,
+    recommendedCandidateId
+  };
+}
+function buildRecordsFromCandidate(candidate, mapping) {
+  const unresolvedRequired = REQUIRED_CONTRACT_FIELDS.filter(
+    (field) => mapping[field] === void 0 || mapping[field] === null || mapping[field] < 0
+  );
+  if (unresolvedRequired.length > 0) {
+    return { records: [], unresolvedRequired };
+  }
+  const readCell = (row, colIdx) => {
+    if (colIdx === void 0 || colIdx === null || colIdx < 0 || colIdx >= row.length) {
+      return "";
+    }
+    return String(row[colIdx] ?? "").trim();
+  };
+  const records = [];
+  const seenKeys = /* @__PURE__ */ new Set();
+  candidate.rawRows.forEach((rawRow) => {
+    const laborName = readCell(rawRow, mapping.laborName);
+    const laborId = readCell(rawRow, mapping.laborId);
+    const jobPosition = readCell(rawRow, mapping.jobPosition);
+    const passportNo = readCell(rawRow, mapping.passportNo).toUpperCase().replace(/[\s-]+/g, "");
+    const returnStatus = readCell(rawRow, mapping.returnStatus);
+    if (!laborName && !laborId && !passportNo) return;
+    const dedupeKey = `${passportNo}|${laborId}|${laborName.toUpperCase()}`;
+    if (seenKeys.has(dedupeKey)) return;
+    seenKeys.add(dedupeKey);
+    records.push({
+      line: records.length + 1,
+      labor_name: laborName,
+      labor_id: laborId,
+      job_position: jobPosition,
+      passport_no: passportNo,
+      return_status: returnStatus
+    });
+  });
+  return { records, unresolvedRequired: [] };
+}
+function mergeExtractedContractRecords(existing, incoming) {
+  const seen = new Set(
+    existing.map(
+      (r) => `${r.passport_no.toUpperCase()}|${r.labor_id.trim()}|${r.labor_name.trim().toUpperCase()}`
+    )
+  );
+  const merged = [...existing];
+  let addedCount = 0;
+  for (const row of incoming) {
+    const key = `${row.passport_no.toUpperCase()}|${row.labor_id.trim()}|${row.labor_name.trim().toUpperCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push({
+      ...row,
+      line: merged.length + 1
+    });
+    addedCount++;
+  }
+  return { merged, addedCount };
+}
+function advanceContractsTablePageInTab(rootDoc) {
+  const doc = rootDoc || document;
+  const cleanText = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
+  const tables = Array.from(doc.querySelectorAll("table, [role='table'], [role='grid']"));
+  for (const table of tables) {
+    const scope = table.parentElement?.parentElement || table.parentElement || doc.body;
+    const controls = Array.from(scope.querySelectorAll("button, a, [role='button']"));
+    for (const ctrl of controls) {
+      if (ctrl.closest("table")) continue;
+      const combined = `${cleanText(ctrl.textContent)} ${cleanText(
+        ctrl.getAttribute("aria-label")
+      )}`.trim().toLowerCase();
+      const isDisabled = ctrl.disabled || ctrl.getAttribute("aria-disabled") === "true" || ctrl.classList.contains("disabled");
+      if (!isDisabled && (/^(next|load more|show more|›|»|>)$/.test(combined) || /\bnext page\b|\bload more\b/.test(combined))) {
+        ctrl.click();
+        return {
+          advanced: true,
+          mode: "pagination",
+          detail: `Clicked '${cleanText(ctrl.textContent) || "Next"}'. Re-scanning rows...`
+        };
+      }
+    }
+    let container = table.parentElement;
+    for (let d = 0; d < 3 && container; d++) {
+      if (container.scrollHeight > container.clientHeight + 24) {
+        const prevTop = container.scrollTop;
+        container.scrollTop = Math.min(
+          container.scrollHeight,
+          container.scrollTop + Math.max(container.clientHeight * 0.85, 300)
+        );
+        if (container.scrollTop > prevTop) {
+          return {
+            advanced: true,
+            mode: "scroll",
+            detail: "Scrolled scrollable table container to load more rows."
+          };
+        }
+      }
+      container = container.parentElement;
+    }
+  }
+  return {
+    advanced: false,
+    mode: "none",
+    detail: "No enabled Next Page, Load More, or scrollable container was found."
+  };
+}
+function buildLmisContractsExportBundle(params) {
+  return {
+    format: "ethiopian_lmis_contracts_v1",
+    source: "ethiopian_lmis_contracts",
+    exported_at: (/* @__PURE__ */ new Date()).toISOString(),
+    source_host: params.sourceHost,
+    source_url: params.sourceUrl,
+    mapping_mode: params.mappingMode,
+    confirmed_contracts_table: true,
+    records: params.records.map((r, i) => ({
+      ...r,
+      line: i + 1
+    }))
+  };
+}
+function escapeCsvCell(val) {
+  if (/[",\n\r]/.test(val)) {
+    return `"${val.replace(/"/g, '""')}"`;
+  }
+  return val;
+}
+function buildLmisContractsCsv(records) {
+  const header = "Labor Name,Labor ID,Job Position,Passport No,Return Status";
+  const lines = records.map(
+    (r) => [
+      escapeCsvCell(r.labor_name),
+      escapeCsvCell(r.labor_id),
+      escapeCsvCell(r.job_position),
+      escapeCsvCell(r.passport_no),
+      escapeCsvCell(r.return_status)
+    ].join(",")
+  );
+  return [header, ...lines].join("\r\n");
+}
+
 // src/popup/popup.ts
+var tabBtnContracts = document.getElementById("tab-btn-contracts");
+var tabBtnAutofill = document.getElementById("tab-btn-autofill");
+var panelContracts = document.getElementById("panel-contracts");
+var panelAutofill = document.getElementById("panel-autofill");
+var autofillBanner = document.getElementById("autofill-banner");
+var autofillBannerText = document.getElementById("autofill-banner-text");
+var lmisHostLabel = document.getElementById("lmis-host-label");
+var lmisHostBadge = document.getElementById("lmis-host-badge");
+var lmisHostUnapproved = document.getElementById("lmis-host-unapproved");
+var btnApproveHost = document.getElementById("btn-approve-host");
+var btnScanContracts = document.getElementById("btn-scan-contracts");
+var btnCollectMore = document.getElementById("btn-collect-more");
+var candidatePickerBox = document.getElementById("candidate-picker-box");
+var candidateSelect = document.getElementById("candidate-select");
+var candidateMeta = document.getElementById("candidate-meta");
+var mappingBox = document.getElementById("mapping-box");
+var mappingWarning = document.getElementById("mapping-warning");
+var mapSelects = {
+  laborName: document.getElementById("map-laborName"),
+  laborId: document.getElementById("map-laborId"),
+  passportNo: document.getElementById("map-passportNo"),
+  jobPosition: document.getElementById("map-jobPosition"),
+  returnStatus: document.getElementById("map-returnStatus")
+};
+var chkConfirmTable = document.getElementById("chk-confirm-contracts-table");
+var chkRememberMapping = document.getElementById("chk-remember-mapping");
+var btnApplyMapping = document.getElementById("btn-apply-mapping");
+var previewSection = document.getElementById("contracts-preview-section");
+var previewCountLabel = document.getElementById("preview-count-label");
+var previewTbody = document.getElementById("contracts-preview-tbody");
+var btnClearExtracted = document.getElementById("btn-clear-extracted");
+var btnCopyContracts = document.getElementById("btn-copy-contracts");
+var btnDownloadJson = document.getElementById("btn-download-json");
+var btnDownloadCsv = document.getElementById("btn-download-csv");
 var loadingState = document.getElementById("loading-state");
 var emptyState = document.getElementById("empty-state");
 var selectedState = document.getElementById("selected-state");
-var autofillBanner = document.getElementById("autofill-banner");
-var autofillBannerText = document.getElementById("autofill-banner-text");
 var applicantAvatar = document.getElementById("applicant-avatar");
 var applicantFullName = document.getElementById("applicant-fullname");
 var applicantId = document.getElementById("applicant-id");
@@ -807,6 +1440,36 @@ var copyNameBtn = document.getElementById("copy-name");
 var copyPassportBtn = document.getElementById("copy-passport");
 var copyDobBtn = document.getElementById("copy-dob");
 var currentApplicant = null;
+var activeTabId = null;
+var activeTabUrl = "";
+var activeHostname = "";
+var hostApproved = false;
+var latestScanResult = null;
+var selectedCandidate = null;
+var verifiedMapping = {};
+var verifiedMappingMode = "auto";
+var extractedRecords = [];
+var hasExplicitTableConfirmation = false;
+function showBanner(message, isError = false) {
+  if (!autofillBanner || !autofillBannerText) return;
+  autofillBannerText.textContent = message;
+  autofillBanner.style.display = "block";
+  autofillBanner.style.backgroundColor = isError ? "rgba(225, 29, 72, 0.1)" : "var(--brand-emerald-light)";
+  autofillBanner.style.color = isError ? "var(--danger-color)" : "var(--brand-emerald)";
+  autofillBanner.style.borderColor = isError ? "rgba(225, 29, 72, 0.3)" : "var(--brand-emerald-border)";
+  setTimeout(() => {
+    autofillBanner.style.display = "none";
+  }, 4500);
+}
+function switchTab(mode) {
+  const isContracts = mode === "contracts";
+  tabBtnContracts.classList.toggle("active", isContracts);
+  tabBtnAutofill.classList.toggle("active", !isContracts);
+  tabBtnContracts.setAttribute("aria-selected", String(isContracts));
+  tabBtnAutofill.setAttribute("aria-selected", String(!isContracts));
+  panelContracts.style.display = isContracts ? "flex" : "none";
+  panelAutofill.style.display = isContracts ? "none" : "block";
+}
 function getInitials(name) {
   if (!name) return "AA";
   const parts = name.trim().split(/\s+/);
@@ -815,8 +1478,7 @@ function getInitials(name) {
 }
 function formatTime(isoStr) {
   try {
-    const d = new Date(isoStr);
-    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return new Date(isoStr).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   } catch {
     return "Just now";
   }
@@ -841,18 +1503,217 @@ async function copyToClipboard(text, btn) {
     document.body.removeChild(input);
   }
 }
-function showBanner(message, isError = false) {
-  if (!autofillBanner || !autofillBannerText) return;
-  autofillBannerText.textContent = message;
-  autofillBanner.style.display = "block";
-  autofillBanner.style.backgroundColor = isError ? "rgba(225, 29, 72, 0.1)" : "var(--brand-emerald-light)";
-  autofillBanner.style.color = isError ? "var(--danger-color)" : "var(--brand-emerald)";
-  autofillBanner.style.borderColor = isError ? "rgba(225, 29, 72, 0.3)" : "var(--brand-emerald-border)";
-  setTimeout(() => {
-    autofillBanner.style.display = "none";
-  }, 4e3);
+function downloadFile(filename, mimeType, content) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
-function renderUI(applicant) {
+async function refreshActiveHostStatus() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  activeTabId = tab?.id ?? null;
+  activeTabUrl = tab?.url || "";
+  activeHostname = extractHostname(activeTabUrl);
+  if (!activeHostname) {
+    lmisHostLabel.textContent = activeTabUrl.startsWith("chrome://") ? "Browser Internal Page" : "Unsupported Page";
+    lmisHostBadge.textContent = "Unavailable";
+    lmisHostBadge.className = "pill pill-muted";
+    lmisHostUnapproved.style.display = "none";
+    hostApproved = false;
+    btnScanContracts.disabled = true;
+    return;
+  }
+  lmisHostLabel.textContent = activeHostname;
+  const customHosts = await getApprovedCustomLmisHosts();
+  hostApproved = isApprovedLmisHost(activeHostname, customHosts);
+  const originPattern = toOriginPermissionPattern(activeTabUrl);
+  let hasPermission = hostApproved;
+  if (hostApproved && originPattern && chrome.permissions?.contains) {
+    try {
+      hasPermission = await chrome.permissions.contains({ origins: [originPattern] });
+    } catch {
+      hasPermission = hostApproved;
+    }
+  }
+  if (hostApproved && hasPermission) {
+    lmisHostBadge.textContent = "Approved Host";
+    lmisHostBadge.className = "pill pill-ok";
+    lmisHostUnapproved.style.display = "none";
+    btnScanContracts.disabled = false;
+  } else {
+    lmisHostBadge.textContent = "Approval Required";
+    lmisHostBadge.className = "pill pill-warn";
+    lmisHostUnapproved.style.display = "flex";
+    btnScanContracts.disabled = true;
+  }
+}
+function populateMappingDropdowns(candidate) {
+  const fields = [
+    "laborName",
+    "laborId",
+    "passportNo",
+    "jobPosition",
+    "returnStatus"
+  ];
+  fields.forEach((field) => {
+    const selectEl = mapSelects[field];
+    selectEl.innerHTML = "";
+    const emptyOpt = document.createElement("option");
+    emptyOpt.value = "";
+    emptyOpt.textContent = "\u2014 Select Column \u2014";
+    selectEl.appendChild(emptyOpt);
+    candidate.headers.forEach((header, idx) => {
+      const opt = document.createElement("option");
+      opt.value = String(idx);
+      opt.textContent = `${header || "(Unnamed)"} [Col ${idx + 1}]`;
+      selectEl.appendChild(opt);
+    });
+    const mappedIdx = candidate.autoMapping[field];
+    selectEl.value = mappedIdx !== void 0 ? String(mappedIdx) : "";
+  });
+}
+function renderExtractedPreview() {
+  if (!hasExplicitTableConfirmation || extractedRecords.length === 0) {
+    previewSection.style.display = "none";
+    return;
+  }
+  previewSection.style.display = "flex";
+  previewCountLabel.textContent = `${extractedRecords.length} record${extractedRecords.length === 1 ? "" : "s"} ready for import`;
+  previewTbody.innerHTML = "";
+  extractedRecords.slice(0, 50).forEach((rec) => {
+    const tr = document.createElement("tr");
+    const cells = [
+      String(rec.line),
+      rec.passport_no || "\u2014",
+      rec.labor_name || "\u2014",
+      rec.labor_id || "\u2014",
+      rec.return_status || "\u2014"
+    ];
+    cells.forEach((val, idx) => {
+      const td = document.createElement("td");
+      td.textContent = val;
+      if (idx === 1 || idx === 3) td.className = "font-mono";
+      tr.appendChild(td);
+    });
+    previewTbody.appendChild(tr);
+  });
+  if (extractedRecords.length > 50) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 5;
+    td.textContent = `...and ${extractedRecords.length - 50} more extracted records included in export.`;
+    tr.appendChild(td);
+    previewTbody.appendChild(tr);
+  }
+}
+function selectCandidateTable(candidate, mergeMode = false) {
+  selectedCandidate = candidate;
+  candidateMeta.textContent = `Structure: ${candidate.structureType} \u2022 Rows: ${candidate.rowCount} \u2022 ${candidate.confidenceReasons.join(
+    " \u2022 "
+  )}`;
+  btnCollectMore.style.display = candidate.paginationDetected || candidate.virtualScrollDetected ? "inline-flex" : "none";
+  populateMappingDropdowns(candidate);
+  if (candidate.confidence === "high" && candidate.unresolvedRequiredFields.length === 0) {
+    mappingBox.style.display = "none";
+    verifiedMapping = { ...candidate.autoMapping };
+    verifiedMappingMode = candidate.mappingSource;
+    hasExplicitTableConfirmation = true;
+    const { records } = buildRecordsFromCandidate(candidate, verifiedMapping);
+    if (mergeMode) {
+      const merged = mergeExtractedContractRecords(extractedRecords, records);
+      extractedRecords = merged.merged;
+      showBanner(`Collected ${merged.addedCount} additional row(s) (${extractedRecords.length} total).`);
+    } else {
+      extractedRecords = records;
+      showBanner(`Detected Contracts table with ${records.length} record(s).`);
+    }
+    renderExtractedPreview();
+  } else {
+    hasExplicitTableConfirmation = false;
+    if (!mergeMode) extractedRecords = [];
+    renderExtractedPreview();
+    mappingBox.style.display = "flex";
+    chkConfirmTable.checked = candidate.hasContractsContext && candidate.unresolvedRequiredFields.length === 0;
+    if (candidate.unresolvedRequiredFields.length > 0) {
+      mappingWarning.textContent = `Unfamiliar layout or missing required fields (${candidate.unresolvedRequiredFields.join(
+        ", "
+      )}). Map the columns below and confirm this is the Contracts table before copying.`;
+    } else {
+      mappingWarning.textContent = "This table could not be confirmed automatically as the LMIS Contracts table. Review the column mapping and confirm explicitly before copying.";
+    }
+  }
+}
+async function handleScanContractsClick(mergeMode = false) {
+  if (!activeTabId || !hostApproved) {
+    showBanner("Approve this LMIS host before scanning.", true);
+    return;
+  }
+  btnScanContracts.disabled = true;
+  try {
+    const savedMappings = await getSavedLmisMappingsForHost(activeHostname);
+    const execResults = await chrome.scripting.executeScript({
+      target: { tabId: activeTabId },
+      func: scanPageDomForContracts,
+      args: [savedMappings]
+    });
+    const scanResult = execResults?.[0]?.result;
+    if (!scanResult || scanResult.candidates.length === 0) {
+      candidatePickerBox.style.display = "none";
+      mappingBox.style.display = "none";
+      if (!mergeMode) {
+        extractedRecords = [];
+        hasExplicitTableConfirmation = false;
+        renderExtractedPreview();
+      }
+      showBanner("No tables with applicant columns were found on this page.", true);
+      return;
+    }
+    latestScanResult = scanResult;
+    candidatePickerBox.style.display = "flex";
+    candidateSelect.innerHTML = "";
+    scanResult.candidates.forEach((cand) => {
+      const opt = document.createElement("option");
+      opt.value = cand.candidateId;
+      opt.textContent = `${cand.contextLabel} (${cand.rowCount} rows \u2022 ${cand.confidence})`;
+      candidateSelect.appendChild(opt);
+    });
+    const targetId = mergeMode && selectedCandidate ? selectedCandidate.candidateId : scanResult.recommendedCandidateId || scanResult.candidates[0].candidateId;
+    candidateSelect.value = targetId;
+    const chosen = scanResult.candidates.find((c) => c.candidateId === targetId) || scanResult.candidates[0];
+    selectCandidateTable(chosen, mergeMode);
+  } catch (err) {
+    showBanner(err?.message || "Unable to read the active page table.", true);
+  } finally {
+    btnScanContracts.disabled = !hostApproved;
+  }
+}
+async function handleCollectMoreClick() {
+  if (!activeTabId || !hostApproved) return;
+  btnCollectMore.disabled = true;
+  try {
+    const stepRes = await chrome.scripting.executeScript({
+      target: { tabId: activeTabId },
+      func: advanceContractsTablePageInTab
+    });
+    const outcome = stepRes?.[0]?.result;
+    if (!outcome?.advanced) {
+      showBanner(outcome?.detail || "No additional page or scroll rows found.", true);
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 750));
+    await handleScanContractsClick(true);
+  } catch (err) {
+    showBanner(err?.message || "Failed to advance table pagination.", true);
+  } finally {
+    btnCollectMore.disabled = false;
+  }
+}
+function renderAutofillUI(applicant) {
   currentApplicant = applicant;
   loadingState.style.display = "none";
   if (!applicant) {
@@ -879,7 +1740,6 @@ async function handleAutofillClick() {
     return;
   }
   btnAutofill.disabled = true;
-  btnAutofill.style.opacity = "0.7";
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab || !tab.id) {
@@ -896,61 +1756,150 @@ async function handleAutofillClick() {
       args: [currentApplicant]
     });
     const result = results?.[0]?.result;
-    if (result && result.success) {
+    if (result?.success) {
       showBanner(`\u2713 Filled ${result.filledCount} field${result.filledCount > 1 ? "s" : ""} on page!`);
     } else {
       showBanner(result?.message || "No matching form fields found on this page.", true);
     }
   } catch (err) {
-    console.error("Autofill execution error:", err);
     showBanner(err?.message || "Failed to access active page for autofill.", true);
   } finally {
     btnAutofill.disabled = false;
-    btnAutofill.style.opacity = "1";
   }
 }
 async function init() {
+  await refreshActiveHostStatus();
   try {
     const current = await getSelectedApplicant();
-    renderUI(current);
-  } catch (err) {
-    console.error("Failed to load selected applicant:", err);
-    renderUI(null);
+    renderAutofillUI(current);
+  } catch {
+    renderAutofillUI(null);
   }
 }
-if (btnAutofill) {
-  btnAutofill.addEventListener("click", handleAutofillClick);
-}
-if (btnClear) {
-  btnClear.addEventListener("click", async () => {
-    btnClear.disabled = true;
-    try {
-      await clearSelectedApplicant();
-      renderUI(null);
-    } catch (err) {
-      console.error("Failed to clear applicant:", err);
-    } finally {
-      btnClear.disabled = false;
+tabBtnContracts?.addEventListener("click", () => switchTab("contracts"));
+tabBtnAutofill?.addEventListener("click", () => switchTab("autofill"));
+btnApproveHost?.addEventListener("click", async () => {
+  if (!activeHostname || !activeTabUrl) return;
+  const originPattern = toOriginPermissionPattern(activeTabUrl);
+  try {
+    if (originPattern && chrome.permissions?.request) {
+      const granted = await chrome.permissions.request({ origins: [originPattern] });
+      if (!granted) {
+        showBanner("Browser host permission was declined.", true);
+        return;
+      }
     }
+    await addApprovedCustomLmisHost(activeHostname);
+    await refreshActiveHostStatus();
+    showBanner(`Approved LMIS host: ${activeHostname}`);
+  } catch (err) {
+    showBanner(err?.message || "Could not approve host.", true);
+  }
+});
+btnScanContracts?.addEventListener("click", () => handleScanContractsClick(false));
+btnCollectMore?.addEventListener("click", handleCollectMoreClick);
+candidateSelect?.addEventListener("change", () => {
+  if (!latestScanResult) return;
+  const found = latestScanResult.candidates.find((c) => c.candidateId === candidateSelect.value);
+  if (found) selectCandidateTable(found, false);
+});
+btnApplyMapping?.addEventListener("click", async () => {
+  if (!selectedCandidate) return;
+  if (!chkConfirmTable.checked) {
+    showBanner("Please confirm this is the Ethiopian LMIS Contracts table.", true);
+    return;
+  }
+  const manualMap = {};
+  Object.keys(mapSelects).forEach((field) => {
+    const val = mapSelects[field].value;
+    if (val !== "") manualMap[field] = Number(val);
   });
-}
-if (copyNameBtn) {
-  copyNameBtn.addEventListener("click", () => {
-    if (currentApplicant?.fullName) copyToClipboard(currentApplicant.fullName, copyNameBtn);
+  const built = buildRecordsFromCandidate(selectedCandidate, manualMap);
+  if (built.unresolvedRequired.length > 0) {
+    showBanner(
+      `Map required column(s) first: ${built.unresolvedRequired.join(", ")}`,
+      true
+    );
+    return;
+  }
+  verifiedMapping = manualMap;
+  verifiedMappingMode = "manual_confirmed";
+  hasExplicitTableConfirmation = true;
+  extractedRecords = built.records;
+  if (chkRememberMapping.checked && activeHostname && selectedCandidate.headerSignature) {
+    await saveLmisLayoutMapping({
+      host: activeHostname,
+      headerSignature: selectedCandidate.headerSignature,
+      headers: selectedCandidate.headers,
+      mapping: manualMap
+    });
+  }
+  mappingBox.style.display = "none";
+  renderExtractedPreview();
+  showBanner(`Prepared ${extractedRecords.length} Contracts record(s).`);
+});
+btnClearExtracted?.addEventListener("click", () => {
+  extractedRecords = [];
+  hasExplicitTableConfirmation = false;
+  renderExtractedPreview();
+});
+btnCopyContracts?.addEventListener("click", async () => {
+  if (!hasExplicitTableConfirmation || extractedRecords.length === 0) return;
+  const bundle = buildLmisContractsExportBundle({
+    sourceHost: activeHostname,
+    sourceUrl: activeTabUrl,
+    mappingMode: verifiedMappingMode,
+    records: extractedRecords
   });
-}
-if (copyPassportBtn) {
-  copyPassportBtn.addEventListener("click", () => {
-    if (currentApplicant?.passportNumber) copyToClipboard(currentApplicant.passportNumber, copyPassportBtn);
+  await copyToClipboard(JSON.stringify(bundle, null, 2));
+  showBanner(`Copied ${extractedRecords.length} LMIS Contracts record(s) to clipboard!`);
+});
+btnDownloadJson?.addEventListener("click", () => {
+  if (!hasExplicitTableConfirmation || extractedRecords.length === 0) return;
+  const bundle = buildLmisContractsExportBundle({
+    sourceHost: activeHostname,
+    sourceUrl: activeTabUrl,
+    mappingMode: verifiedMappingMode,
+    records: extractedRecords
   });
-}
-if (copyDobBtn) {
-  copyDobBtn.addEventListener("click", () => {
-    if (currentApplicant?.dateOfBirth) copyToClipboard(currentApplicant.dateOfBirth, copyDobBtn);
-  });
-}
+  downloadFile(
+    `lmis_contracts_${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.json`,
+    "application/json",
+    JSON.stringify(bundle, null, 2)
+  );
+  showBanner("Downloaded JSON export.");
+});
+btnDownloadCsv?.addEventListener("click", () => {
+  if (!hasExplicitTableConfirmation || extractedRecords.length === 0) return;
+  const csv = buildLmisContractsCsv(extractedRecords);
+  downloadFile(
+    `lmis_contracts_${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.csv`,
+    "text/csv;charset=utf-8",
+    csv
+  );
+  showBanner("Downloaded CSV export.");
+});
+btnAutofill?.addEventListener("click", handleAutofillClick);
+btnClear?.addEventListener("click", async () => {
+  btnClear.disabled = true;
+  try {
+    await clearSelectedApplicant();
+    renderAutofillUI(null);
+  } finally {
+    btnClear.disabled = false;
+  }
+});
+copyNameBtn?.addEventListener("click", () => {
+  if (currentApplicant?.fullName) copyToClipboard(currentApplicant.fullName, copyNameBtn);
+});
+copyPassportBtn?.addEventListener("click", () => {
+  if (currentApplicant?.passportNumber) copyToClipboard(currentApplicant.passportNumber, copyPassportBtn);
+});
+copyDobBtn?.addEventListener("click", () => {
+  if (currentApplicant?.dateOfBirth) copyToClipboard(currentApplicant.dateOfBirth, copyDobBtn);
+});
 onSelectedApplicantChange((updatedApplicant) => {
-  renderUI(updatedApplicant);
+  renderAutofillUI(updatedApplicant);
 });
 document.addEventListener("DOMContentLoaded", init);
 //# sourceMappingURL=popup.js.map

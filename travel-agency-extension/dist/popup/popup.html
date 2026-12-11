@@ -24,130 +24,265 @@
       <div class="status-indicator" id="status-indicator" title="Extension Ready"></div>
     </header>
 
+    <!-- Mode Switcher Tabs -->
+    <nav class="popup-tabs" role="tablist">
+      <button type="button" id="tab-btn-contracts" class="tab-btn active" role="tab" aria-selected="true">
+        LMIS Contracts
+      </button>
+      <button type="button" id="tab-btn-autofill" class="tab-btn" role="tab" aria-selected="false">
+        Candidate Autofill
+      </button>
+    </nav>
+
     <!-- Main Content Area -->
     <main class="popup-body">
-      <!-- Loading State -->
-      <div id="loading-state" class="state-panel loading-panel">
-        <div class="spinner"></div>
-        <p>Checking candidate storage...</p>
+      <!-- Feedback Banner -->
+      <div id="autofill-banner" class="autofill-banner" style="display: none;">
+        <span id="autofill-banner-text">Ready</span>
       </div>
 
-      <!-- Empty State (No Applicant Selected) -->
-      <div id="empty-state" class="state-panel empty-panel" style="display: none;">
-        <div class="empty-icon">
-          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
-            <circle cx="9" cy="7" r="4"/>
-            <line x1="17" x2="22" y1="11" y2="11"/>
-          </svg>
-        </div>
-        <h2>No applicant selected</h2>
-        <p class="empty-desc">
-          Open an applicant profile in the Travel Agency web app and click <strong>"Send to Extension"</strong> to enable form autofill and cross-site actions.
-        </p>
-      </div>
-
-      <!-- Active Selected Applicant State -->
-      <div id="selected-state" class="state-panel selected-panel" style="display: none;">
-        <div class="active-badge">
-          <span class="pulse-dot"></span>
-          <span>Active Candidate in Memory</span>
-        </div>
-
-        <!-- Autofill Status Feedback Banner -->
-        <div id="autofill-banner" class="autofill-banner" style="display: none;">
-          <span id="autofill-banner-text">Autofilled successfully!</span>
-        </div>
-
-        <div class="applicant-card">
-          <div class="card-header">
-            <div class="avatar" id="applicant-avatar">AA</div>
-            <div class="name-block">
-              <div class="name-copy-wrap">
-                <h2 id="applicant-fullname">—</h2>
-                <button type="button" class="btn-copy-mini" id="copy-name" title="Copy Full Name">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
-                </button>
-              </div>
-              <span class="applicant-id" id="applicant-id">APP-XXXXX</span>
+      <!-- ================================================================ -->
+      <!-- PANEL A: ETHIOPIAN LMIS CONTRACTS BULK EXTRACTOR                 -->
+      <!-- ================================================================ -->
+      <section id="panel-contracts" class="contracts-panel">
+        <!-- Host Status Card -->
+        <div class="host-card">
+          <div class="host-row">
+            <div>
+              <span class="detail-label">Active Website Host</span>
+              <div id="lmis-host-label" class="host-name font-mono">—</div>
             </div>
+            <span id="lmis-host-badge" class="pill pill-muted">Checking...</span>
           </div>
 
-          <div class="details-grid">
-            <div class="detail-item">
-              <div class="detail-label-row">
-                <span class="detail-label">Passport #</span>
-                <button type="button" class="btn-copy-mini" id="copy-passport" title="Copy Passport Number">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
-                </button>
-              </div>
-              <span class="detail-value font-mono" id="applicant-passport">—</span>
-            </div>
-            <div class="detail-item">
-              <div class="detail-label-row">
-                <span class="detail-label">Destination</span>
-              </div>
-              <span class="detail-value" id="applicant-destination">—</span>
-            </div>
-            <div class="detail-item">
-              <div class="detail-label-row">
-                <span class="detail-label">Position</span>
-              </div>
-              <span class="detail-value" id="applicant-job">—</span>
-            </div>
-            <div class="detail-item">
-              <div class="detail-label-row">
-                <span class="detail-label">Place of Birth</span>
-              </div>
-              <span class="detail-value" id="applicant-pob">—</span>
-            </div>
-            <div class="detail-item">
-              <div class="detail-label-row">
-                <span class="detail-label">Religion</span>
-              </div>
-              <span class="detail-value" id="applicant-religion">—</span>
-            </div>
-            <div class="detail-item">
-              <div class="detail-label-row">
-                <span class="detail-label">Date of Birth</span>
-                <button type="button" class="btn-copy-mini" id="copy-dob" title="Copy Date of Birth">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
-                </button>
-              </div>
-              <span class="detail-value font-mono" id="applicant-dob">—</span>
-            </div>
-          </div>
-
-          <div class="timestamp-row">
-            <span>Loaded: <span id="applicant-timestamp">—</span></span>
+          <div id="lmis-host-unapproved" class="host-warning" style="display: none;">
+            <p class="host-warning-text">
+              This website is not in the approved Ethiopian LMIS host list. Unknown sites are never scanned automatically.
+            </p>
+            <button type="button" id="btn-approve-host" class="btn btn-secondary btn-sm">
+              Approve This Host for LMIS
+            </button>
           </div>
         </div>
 
-        <!-- Action Button Toolbar -->
-        <div class="action-toolbar">
-          <button type="button" id="btn-autofill" class="btn btn-primary" title="Autofill matching form fields on the active browser tab">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
-            </svg>
-            <span>Autofill Current Form</span>
+        <!-- Primary Scan Control (User-Initiated Only) -->
+        <div class="scan-controls">
+          <button type="button" id="btn-scan-contracts" class="btn btn-primary btn-sm">
+            Scan Page for Contracts Table
           </button>
-
-          <button type="button" id="btn-clear" class="btn btn-secondary" title="Clear applicant from memory">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 6h18"/>
-              <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/>
-              <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
-            </svg>
-            <span>Clear</span>
+          <button type="button" id="btn-collect-more" class="btn btn-secondary btn-sm" style="display: none;">
+            Collect Next Page / More Rows
           </button>
         </div>
-      </div>
+
+        <!-- Candidate Table Picker (shown when >= 1 candidates detected) -->
+        <div id="candidate-picker-box" class="mapping-box" style="display: none;">
+          <label for="candidate-select" class="detail-label">Detected Table</label>
+          <select id="candidate-select" class="field-select"></select>
+          <div id="candidate-meta" class="meta-note"></div>
+        </div>
+
+        <!-- Confirmation / Mapping Fallback Box -->
+        <div id="mapping-box" class="mapping-box" style="display: none;">
+          <div id="mapping-warning" class="mapping-warning"></div>
+
+          <div class="mapping-grid">
+            <div class="map-row">
+              <label for="map-laborName">Labor Name <span class="req">*</span></label>
+              <select id="map-laborName" class="field-select"></select>
+            </div>
+            <div class="map-row">
+              <label for="map-laborId">Labor ID <span class="req">*</span></label>
+              <select id="map-laborId" class="field-select"></select>
+            </div>
+            <div class="map-row">
+              <label for="map-passportNo">Passport No <span class="req">*</span></label>
+              <select id="map-passportNo" class="field-select"></select>
+            </div>
+            <div class="map-row">
+              <label for="map-jobPosition">Job Position</label>
+              <select id="map-jobPosition" class="field-select"></select>
+            </div>
+            <div class="map-row">
+              <label for="map-returnStatus">Return Status</label>
+              <select id="map-returnStatus" class="field-select"></select>
+            </div>
+          </div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="chk-confirm-contracts-table" />
+            <span>I confirm this is the Ethiopian LMIS <strong>Contracts</strong> table (rows represent Issued applicants; Return Status is metadata only).</span>
+          </label>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="chk-remember-mapping" checked />
+            <span>Remember column mapping for this host &amp; layout</span>
+          </label>
+
+          <button type="button" id="btn-apply-mapping" class="btn btn-primary btn-sm">
+            Apply Mapping &amp; Preview
+          </button>
+        </div>
+
+        <!-- Extracted Preview Table -->
+        <div id="contracts-preview-section" class="preview-section" style="display: none;">
+          <div class="preview-header">
+            <span class="detail-label" id="preview-count-label">0 records ready</span>
+            <button type="button" id="btn-clear-extracted" class="btn-link">Reset</button>
+          </div>
+
+          <div class="preview-table-wrap">
+            <table class="preview-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Passport No</th>
+                  <th>Labor Name</th>
+                  <th>Labor ID</th>
+                  <th>Return Status</th>
+                </tr>
+              </thead>
+              <tbody id="contracts-preview-tbody"></tbody>
+            </table>
+          </div>
+
+          <!-- User-Initiated Transfer Actions -->
+          <div class="transfer-toolbar">
+            <button type="button" id="btn-copy-contracts" class="btn btn-primary btn-sm">
+              Copy for Import
+            </button>
+            <button type="button" id="btn-download-json" class="btn btn-secondary btn-sm">
+              .JSON
+            </button>
+            <button type="button" id="btn-download-csv" class="btn btn-secondary btn-sm">
+              .CSV
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- PANEL B: ACTIVE CANDIDATE AUTOFILL (PRESERVED)                   -->
+      <!-- ================================================================ -->
+      <section id="panel-autofill" style="display: none;">
+        <!-- Loading State -->
+        <div id="loading-state" class="state-panel loading-panel">
+          <div class="spinner"></div>
+          <p>Checking candidate storage...</p>
+        </div>
+
+        <!-- Empty State (No Applicant Selected) -->
+        <div id="empty-state" class="state-panel empty-panel" style="display: none;">
+          <div class="empty-icon">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+              <circle cx="9" cy="7" r="4"/>
+              <line x1="17" x2="22" y1="11" y2="11"/>
+            </svg>
+          </div>
+          <h2>No applicant selected</h2>
+          <p class="empty-desc">
+            Open an applicant profile in the Travel Agency web app and click <strong>"Extension"</strong> to enable form autofill and cross-site actions.
+          </p>
+        </div>
+
+        <!-- Active Selected Applicant State -->
+        <div id="selected-state" class="state-panel selected-panel" style="display: none;">
+          <div class="active-badge">
+            <span class="pulse-dot"></span>
+            <span>Active Candidate in Memory</span>
+          </div>
+
+          <div class="applicant-card">
+            <div class="card-header">
+              <div class="avatar" id="applicant-avatar">AA</div>
+              <div class="name-block">
+                <div class="name-copy-wrap">
+                  <h2 id="applicant-fullname">—</h2>
+                  <button type="button" class="btn-copy-mini" id="copy-name" title="Copy Full Name">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                  </button>
+                </div>
+                <span class="applicant-id" id="applicant-id">APP-XXXXX</span>
+              </div>
+            </div>
+
+            <div class="details-grid">
+              <div class="detail-item">
+                <div class="detail-label-row">
+                  <span class="detail-label">Passport #</span>
+                  <button type="button" class="btn-copy-mini" id="copy-passport" title="Copy Passport Number">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                  </button>
+                </div>
+                <span class="detail-value font-mono" id="applicant-passport">—</span>
+              </div>
+              <div class="detail-item">
+                <div class="detail-label-row">
+                  <span class="detail-label">Destination</span>
+                </div>
+                <span class="detail-value" id="applicant-destination">—</span>
+              </div>
+              <div class="detail-item">
+                <div class="detail-label-row">
+                  <span class="detail-label">Position</span>
+                </div>
+                <span class="detail-value" id="applicant-job">—</span>
+              </div>
+              <div class="detail-item">
+                <div class="detail-label-row">
+                  <span class="detail-label">Place of Birth</span>
+                </div>
+                <span class="detail-value" id="applicant-pob">—</span>
+              </div>
+              <div class="detail-item">
+                <div class="detail-label-row">
+                  <span class="detail-label">Religion</span>
+                </div>
+                <span class="detail-value" id="applicant-religion">—</span>
+              </div>
+              <div class="detail-item">
+                <div class="detail-label-row">
+                  <span class="detail-label">Date of Birth</span>
+                  <button type="button" class="btn-copy-mini" id="copy-dob" title="Copy Date of Birth">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                  </button>
+                </div>
+                <span class="detail-value font-mono" id="applicant-dob">—</span>
+              </div>
+            </div>
+
+            <div class="timestamp-row">
+              <span>Loaded: <span id="applicant-timestamp">—</span></span>
+            </div>
+          </div>
+
+          <!-- Action Button Toolbar -->
+          <div class="action-toolbar">
+            <button type="button" id="btn-autofill" class="btn btn-primary" title="Autofill matching form fields on the active browser tab">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+              </svg>
+              <span>Autofill Current Form</span>
+            </button>
+
+            <button type="button" id="btn-clear" class="btn btn-secondary" title="Clear applicant from memory">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 6h18"/>
+                <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/>
+                <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
+              </svg>
+              <span>Clear</span>
+            </button>
+          </div>
+        </div>
+      </section>
     </main>
 
     <!-- Footer -->
     <footer class="popup-footer">
-      <span class="version-text">v1.1.0 • Form Autofill Ready</span>
-      <span class="security-text">🔒 Local Storage</span>
+      <span class="version-text">v1.2.0 • LMIS &amp; Autofill Ready</span>
+      <span class="security-text">🔒 User-Initiated Only</span>
     </footer>
   </div>
 
