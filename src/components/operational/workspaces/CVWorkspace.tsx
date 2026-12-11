@@ -18,10 +18,12 @@ import { ExcelTextInput } from "../ExcelCellComponents";
 import { Badge } from "@/components/ui/badge";
 import { MedicalBadge } from "@/components/ui/MedicalBadge";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/select";
 import { updateApplicantForCvV2 } from "@/lib/api/v2/applicants";
 import { generateCvV2, renderCvPdfV2, setCvRemarksV2 } from "@/lib/api/v2/cv";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { useAuth } from "@/components/providers/AuthProvider";
+import { checkCvGenerationGate } from "@/lib/workflow/prerequisites";
 import { shortRef } from "@/lib/utils/display-id";
 import { cn } from "@/lib/utils";
 
@@ -43,7 +45,7 @@ export function CVWorkspace({
   availableCorridors,
 }: CVWorkspaceProps) {
   const queryClient = useQueryClient();
-  const { can } = useAuth();
+  const { can, authUser } = useAuth();
   const canGenerateCv = can("generateCv");
 
   // Track in-progress CV generation and PDF download states per applicant
@@ -85,6 +87,14 @@ export function CVWorkspace({
   };
 
   const handleSaveRemark = async (row: WorkspaceApplicantRow, newRemark: string) => {
+    const cvGate = checkCvGenerationGate({ applicant: row.applicant as any, authUser });
+    const appStatus = String((row.applicant as any)?.status || (row.applicant as any)?.applicant_state || "").trim();
+    if (!canGenerateCv || appStatus === "Cancelled" || (row.medicalStatus || "").toUpperCase().trim() === "UNFIT") {
+      toast.error("Cannot Update CV Remark", {
+        description: cvGate.reason || "Requires CV edit permission on an active eligible candidate.",
+      });
+      return;
+    }
     try {
       await setCvRemarksV2(row.applicantId, newRemark);
       toast.success("CV remark saved");
@@ -164,26 +174,10 @@ export function CVWorkspace({
   const handleGenerateCv = async (row: WorkspaceApplicantRow, e: React.MouseEvent) => {
     e.stopPropagation();
 
-    if (!canGenerateCv) {
-      toast.error("Permission Denied", {
-        description: "CV generation requires Registrar or Admin permissions.",
-      });
-      return;
-    }
-
-    const med = (row.medicalStatus || (row.applicant as any)?.medical_status || "").toUpperCase().trim();
-    if (med === "UNFIT") {
-      toast.error("Medically UNFIT", {
-        description: `${row.fullName || row.applicantId} is medically UNFIT -- a CV cannot be generated.`,
-      });
-      return;
-    }
-
-    const app = row.applicant as any;
-    const status = String(app?.status || app?.applicant_state || "").trim();
-    if (status === "Draft") {
-      toast.error("Registration Required", {
-        description: `${row.fullName || row.applicantId} is still in Draft status. Complete registration before generating a CV.`,
+    const cvGate = checkCvGenerationGate({ applicant: row.applicant as any, authUser });
+    if (!cvGate.allowed) {
+      toast.error("Cannot Generate CV", {
+        description: cvGate.reason || "Prerequisites for CV generation are not satisfied.",
       });
       return;
     }
@@ -466,14 +460,27 @@ export function CVWorkspace({
         accessorKey: "remark",
         width: "200px",
         sortable: true,
-        cell: (row) => (
-          <ExcelTextInput
-            value={(row.applicant as any)?.cv_remarks || (row as any)?.cv_remarks || row.remark}
-            onSave={(val) => handleSaveRemark(row, val)}
-            placeholder="Click to add remark..."
-            className="w-full text-xs"
-          />
-        ),
+        cell: (row) => {
+          const isUnfit = (row.medicalStatus || "").toUpperCase().trim() === "UNFIT";
+          const appStatus = String((row.applicant as any)?.status || (row.applicant as any)?.applicant_state || "").trim();
+          const remarkReadOnly = !canGenerateCv || isUnfit || appStatus === "Cancelled";
+          const remarkValue = (row.applicant as any)?.cv_remarks || (row as any)?.cv_remarks || row.remark;
+          if (remarkReadOnly) {
+            return (
+              <span className="text-xs text-slate-500 dark:text-zinc-400">
+                {remarkValue || "—"}
+              </span>
+            );
+          }
+          return (
+            <ExcelTextInput
+              value={remarkValue}
+              onSave={(val) => handleSaveRemark(row, val)}
+              placeholder="Click to add remark..."
+              className="w-full text-xs"
+            />
+          );
+        },
       },
       {
         id: "actions",
@@ -489,7 +496,7 @@ export function CVWorkspace({
           const hasCv = isCvGenerated(row);
           const isUnfit = (row.medicalStatus || "").toUpperCase().trim() === "UNFIT";
           const app = row.applicant as any;
-          const isDraft = String(app?.status || app?.applicant_state || "").trim() === "Draft";
+          const cvGate = checkCvGenerationGate({ applicant: app, authUser });
 
           // If CV is not yet generated, display the "Generate CV" button (like on applicant detail)
           if (!hasCv) {
@@ -498,21 +505,15 @@ export function CVWorkspace({
                 <Button
                   type="button"
                   size="sm"
-                  disabled={isGenerating || isUnfit}
+                  disabled={isGenerating || !cvGate.allowed}
                   onClick={(e) => handleGenerateCv(row, e)}
                   className={cn(
                     "h-7 px-2.5 text-[11px] font-bold gap-1 transition shadow-2xs cursor-pointer",
-                    isUnfit
+                    !cvGate.allowed
                       ? "bg-slate-100 dark:bg-zinc-800 text-slate-400 dark:text-zinc-600 border border-slate-200 dark:border-zinc-700 cursor-not-allowed"
                       : "bg-emerald-900 hover:bg-emerald-950 dark:bg-emerald-700 dark:hover:bg-emerald-600 text-white"
                   )}
-                  title={
-                    isUnfit
-                      ? "Candidate is medically UNFIT -- a CV cannot be generated"
-                      : isDraft
-                      ? "Candidate is in Draft -- complete registration before generating CV"
-                      : "Generate bilateral recruitment CV"
-                  }
+                  title={!cvGate.allowed ? cvGate.reason : "Generate bilateral recruitment CV"}
                 >
                   {isGenerating ? (
                     <>
@@ -576,50 +577,56 @@ export function CVWorkspace({
   const extraHeaderFilters = (
     <div className="flex items-center gap-2 flex-wrap">
       {/* Medical filter */}
-      <select
-        aria-label="Filter by Medical Status"
-        value={medicalFilter}
-        onChange={(e) => setMedicalFilter(e.target.value)}
-        className="h-8 px-2.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#14141a] text-slate-700 dark:text-zinc-300"
-      >
-        <option value="All">All Medical</option>
-        <option value="FIT">FIT Only</option>
-        <option value="UNFIT">UNFIT Only</option>
-        <option value="Pending">Pending Only</option>
-      </select>
+      <div className="min-w-[125px]">
+        <Select
+          aria-label="Filter by Medical Status"
+          value={medicalFilter}
+          onChange={(e) => setMedicalFilter(e.target.value)}
+          className="h-8 text-xs font-medium"
+        >
+          <option value="All">All Medical</option>
+          <option value="FIT">FIT Only</option>
+          <option value="UNFIT">UNFIT Only</option>
+          <option value="Pending">Pending Only</option>
+        </Select>
+      </div>
 
       {/* Religion filter */}
       {availableReligions.length > 0 && (
-        <select
-          aria-label="Filter by Religion"
-          value={religionFilter}
-          onChange={(e) => setReligionFilter(e.target.value)}
-          className="h-8 px-2.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#14141a] text-slate-700 dark:text-zinc-300"
-        >
-          <option value="All">All Religions ({availableReligions.length})</option>
-          {availableReligions.map((rel) => (
-            <option key={rel} value={rel}>
-              {rel}
-            </option>
-          ))}
-        </select>
+        <div className="min-w-[140px]">
+          <Select
+            aria-label="Filter by Religion"
+            value={religionFilter}
+            onChange={(e) => setReligionFilter(e.target.value)}
+            className="h-8 text-xs font-medium"
+          >
+            <option value="All">All Religions ({availableReligions.length})</option>
+            {availableReligions.map((rel) => (
+              <option key={rel} value={rel}>
+                {rel}
+              </option>
+            ))}
+          </Select>
+        </div>
       )}
 
       {/* Marital status filter */}
       {availableMaritalStatuses.length > 0 && (
-        <select
-          aria-label="Filter by Marital Status"
-          value={maritalFilter}
-          onChange={(e) => setMaritalFilter(e.target.value)}
-          className="h-8 px-2.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#14141a] text-slate-700 dark:text-zinc-300"
-        >
-          <option value="All">All Marital Statuses</option>
-          {availableMaritalStatuses.map((st) => (
-            <option key={st} value={st}>
-              {st}
-            </option>
-          ))}
-        </select>
+        <div className="min-w-[155px]">
+          <Select
+            aria-label="Filter by Marital Status"
+            value={maritalFilter}
+            onChange={(e) => setMaritalFilter(e.target.value)}
+            className="h-8 text-xs font-medium"
+          >
+            <option value="All">All Marital Statuses</option>
+            {availableMaritalStatuses.map((st) => (
+              <option key={st} value={st}>
+                {st}
+              </option>
+            ))}
+          </Select>
+        </div>
       )}
 
       {/* Export to CSV / Excel */}
@@ -644,7 +651,7 @@ export function CVWorkspace({
       {/* CV Operational Table (without slide drawer popup)              */}
       {/* ------------------------------------------------------------- */}
       <OperationalTable
-        title="Candidate CV Database"
+        title="Candidate CVs"
         subtitle="Master candidate profiles, biological details, medical verification, and remarks"
         columns={columns}
         data={filteredData}

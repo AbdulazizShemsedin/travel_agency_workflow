@@ -5,7 +5,6 @@ import { usePathname } from "next/navigation";
 import { AppSidebar } from "@/components/layout/AppSidebar";
 import { AppNavbar } from "@/components/layout/AppNavbar";
 import { useAuth } from "@/components/providers/AuthProvider";
-import { isPureForeignAgency } from "@/lib/auth/permissions";
 
 interface AppLayoutClientProps {
   children: React.ReactNode;
@@ -70,9 +69,7 @@ export function AppLayoutClient({ children }: AppLayoutClientProps) {
     });
   };
 
-  const isAgentRoute = pathname?.startsWith("/agent");
   const isLoginRoute = pathname === "/login" || pathname?.startsWith("/login");
-  const isForeignAgency = isPureForeignAgency(authUser);
   const cleanPath = pathname?.replace(/\/$/, "") || "";
   const isApplicantFormRoute = Boolean(
     cleanPath === "/applicants/new" ||
@@ -88,11 +85,9 @@ export function AppLayoutClient({ children }: AppLayoutClientProps) {
     setIsMobileMenuOpen((prev) => !prev);
   };
 
-  // Never wrap login pages, unauthenticated states, or agent routes in the management portal shell
+  // Never wrap login pages or unauthenticated states in the management portal shell
   if (
-    isAgentRoute ||
     isLoginRoute ||
-    (pathname === "/chat" && isForeignAgency) ||
     (!authUser && !user && !isLoading)
   ) {
     return <>{children}</>;

@@ -15,7 +15,6 @@ import {
   Globe2,
   X,
   AlertCircle,
-  ExternalLink,
   MessageSquare,
   Sparkles,
   Compass,
@@ -26,10 +25,7 @@ import {
   ShieldCheck,
   Settings,
   History,
-  Inbox,
 } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
-import { listSelectionRequestsV2 } from "@/lib/api/v2/placements";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -41,7 +37,7 @@ import { DemoRoleSwitcher } from "@/components/demo/DemoRoleSwitcher";
 import { ConfirmationModal } from "@/components/ui/ConfirmationModal";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTour } from "@/components/tour/TourProvider";
-import { PermissionAction, isPureForeignAgency, normalizeRoleDisplay, isAdminUser } from "@/lib/auth/permissions";
+import { PermissionAction, normalizeRoleDisplay, isAdminUser } from "@/lib/auth/permissions";
 
 interface NavItemConfig {
   label: string;
@@ -54,7 +50,6 @@ interface NavItemConfig {
 const navItems: NavItemConfig[] = [
   { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard, action: "viewDashboard", tourId: "sidebar-nav-dashboard" },
   { label: "Applicants", href: "/applicants", icon: Users, action: "viewApplicants", tourId: "sidebar-nav-applicants" },
-  { label: "Selection Requests", href: "/selection-requests", icon: Inbox, action: "manageSelectionRequests", tourId: "sidebar-nav-selection-requests" },
   { label: "Past Records", href: "/past-records", icon: History, action: "viewPastRecords", tourId: "sidebar-nav-past-records" },
   { label: "Messages", href: "/chat", icon: MessageSquare, action: "manageCommunication", tourId: "sidebar-nav-chat" },
   { label: "Employees", href: "/employees", icon: Briefcase, action: "manageUsers", tourId: "sidebar-nav-employees" },
@@ -86,9 +81,6 @@ export function AppSidebar({
   const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = React.useState(false);
   const [isLoggingOut, setIsLoggingOut] = React.useState(false);
 
-  // Check if current user is an external Foreign Agency partner
-  const isForeignAgency = isPureForeignAgency(authUser);
-
   // Check if current user holds an authoritative admin role
   const isAdmin = Boolean(
     isAdminUser(authUser) ||
@@ -102,10 +94,6 @@ export function AppSidebar({
 
   // If user is authenticated, filter nav items based on verified backend roles
   const visibleNavItems = React.useMemo(() => {
-    if (isForeignAgency) {
-      // Pure foreign agency is isolated from internal operational links
-      return [];
-    }
     if (!user) return navItems; // Unauthenticated preview
     return navItems.filter((item) => {
       // The contractor sidebar page section (/contractors) is strictly reserved for users with an Admin role
@@ -114,33 +102,9 @@ export function AppSidebar({
       }
       return can(item.action);
     });
-  }, [user, authUser, can, isForeignAgency, isAdmin]);
+  }, [user, can, isAdmin]);
 
-  const canRegister =
-    !isForeignAgency && (Boolean(user) ? can("registerApplicant") : false);
-  const canAccessAgentPortal =
-    (isAdmin && can("accessAgentPortal")) || isForeignAgency;
-
-  const canManageRequests =
-    !isForeignAgency && (Boolean(user) ? can("manageSelectionRequests") : false);
-  const { data: rawSelectionRequests = [] } = useQuery({
-    queryKey: ["v2_selection_requests_count"],
-    queryFn: listSelectionRequestsV2,
-    enabled: canManageRequests,
-    staleTime: 0,
-    refetchOnWindowFocus: true,
-  });
-  const pendingRequestsCount = Array.isArray(rawSelectionRequests)
-    ? rawSelectionRequests.length
-    : Array.isArray((rawSelectionRequests as any)?.data)
-    ? (rawSelectionRequests as any).data.length
-    : Array.isArray((rawSelectionRequests as any)?.message)
-    ? (rawSelectionRequests as any).message.length
-    : Array.isArray((rawSelectionRequests as any)?.rows)
-    ? (rawSelectionRequests as any).rows.length
-    : Array.isArray((rawSelectionRequests as any)?.requests)
-    ? (rawSelectionRequests as any).requests.length
-    : 0;
+  const canRegister = Boolean(user) ? can("registerApplicant") : false;
 
   const showLabels = isMobileOpen || !isCollapsed;
 
@@ -246,14 +210,6 @@ export function AppSidebar({
                     )}
                   />
                   {showLabels && <span className="truncate flex-1">{item.label}</span>}
-                  {showLabels && item.href === "/selection-requests" && pendingRequestsCount > 0 && (
-                    <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px] font-bold shrink-0">
-                      {pendingRequestsCount}
-                    </span>
-                  )}
-                  {!showLabels && item.href === "/selection-requests" && pendingRequestsCount > 0 && (
-                    <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-white dark:ring-[#0d0d10]" />
-                  )}
                 </Link>
               </React.Fragment>
             );
@@ -262,25 +218,6 @@ export function AppSidebar({
 
         {/* Bottom Section */}
         <div className="border-t border-slate-100 dark:border-[#222227] p-3 space-y-2">
-          {canAccessAgentPortal && (
-            <Link
-              href="/agent"
-              onClick={onCloseMobile}
-              title={!showLabels ? "Agency Portal" : undefined}
-              className={cn(
-                "flex items-center gap-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200/80 dark:border-emerald-800/80 px-2.5 py-2 text-xs font-semibold text-emerald-950 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition",
-                !showLabels ? "justify-center px-1" : ""
-              )}
-            >
-              <Globe2 className="h-4 w-4 text-emerald-800 dark:text-emerald-400 shrink-0" />
-              {showLabels && (
-                <div className="flex flex-1 items-center justify-between">
-                  <span>Partner Agency Portal</span>
-                  <ExternalLink className="h-3 w-3 text-emerald-600" />
-                </div>
-              )}
-            </Link>
-          )}
 
           {/* User Card Popover Trigger */}
           {user ? (

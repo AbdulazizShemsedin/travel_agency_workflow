@@ -13,20 +13,14 @@ import {
   Mail,
   User,
   Edit2,
-  KeyRound,
-  Copy,
-  Check,
-  Eye,
-  EyeOff,
-  ShieldCheck,
   Search,
-  Filter,
   Coins,
   ShieldAlert,
   AlertCircle,
   ChevronLeft,
   ChevronRight,
   MoreVertical,
+  Filter,
 } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -37,7 +31,6 @@ import {
   listContractorsV2,
   createContractorV2,
   updateContractorV2,
-  resetEmployeePasswordV2,
   V2ContractorItem,
   REGISTERED_WORKFLOW_COUNTRIES,
 } from "@/lib/api/v2";
@@ -45,6 +38,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { ContractorRateMatrixModal } from "@/components/contractors/ContractorRateMatrixModal";
 import { isAdminUser } from "@/lib/auth/permissions";
@@ -53,7 +47,7 @@ export default function ContractorsPage() {
   const queryClient = useQueryClient();
   const { authUser, user, roles, isReadOnly } = useAuth();
   const isContractorReadOnly = Boolean(
-    isReadOnly && (isReadOnly("contractors") || isReadOnly("foreign agency"))
+    isReadOnly && isReadOnly("contractors")
   );
   const isAdmin = Boolean(
     isAdminUser(authUser) ||
@@ -64,11 +58,9 @@ export default function ContractorsPage() {
       return s === "administrator" || s === "system manager" || s === "admin";
     })
   );
-  const canManageCredentials = Boolean(isAdmin);
 
   const [isAddModalOpen, setIsAddModalOpen] = React.useState(false);
   const [editingContractor, setEditingContractor] = React.useState<V2ContractorItem | null>(null);
-  const [credentialsContractor, setCredentialsContractor] = React.useState<V2ContractorItem | null>(null);
   const [rateMatrixContractor, setRateMatrixContractor] = React.useState<V2ContractorItem | null>(null);
   const [openActionMenuId, setOpenActionMenuId] = React.useState<string | null>(null);
 
@@ -94,15 +86,6 @@ export default function ContractorsPage() {
     communication_manager: "",
     notes: "",
   });
-
-  // Credentials / Password State
-  const [agentNewPassword, setAgentNewPassword] = React.useState("");
-  const [confirmAgentPassword, setConfirmAgentPassword] = React.useState("");
-  const [showAgentPassword, setShowAgentPassword] = React.useState(false);
-  const [copiedCredentials, setCopiedCredentials] = React.useState(false);
-  const [copiedPasswordOnly, setCopiedPasswordOnly] = React.useState(false);
-  const [justResetPassword, setJustResetPassword] = React.useState<string | null>(null);
-  const [sessionPasswords, setSessionPasswords] = React.useState<Record<string, string>>({});
 
   const [successMessage, setSuccessMessage] = React.useState<string | null>(null);
 
@@ -148,7 +131,7 @@ export default function ContractorsPage() {
         const query = searchQuery.toLowerCase().trim();
         const name = (c.contractor_name || c.company_name || c.name || "").toLowerCase();
         const contact = (c.contact_person || "").toLowerCase();
-        const email = (c.email || c.user_email || c.user || "").toLowerCase();
+        const email = (c.email || "").toLowerCase();
         const phone = (c.phone || c.whatsapp || c.whatsapp_phone || "").toLowerCase();
         const country = (c.country || "").toLowerCase();
         if (
@@ -189,7 +172,6 @@ export default function ContractorsPage() {
         contact_person: data.contact_person,
         phone: data.phone,
         whatsapp: data.whatsapp,
-        user_email: data.email,
         email: data.email,
         notes: data.notes,
       }),
@@ -257,33 +239,6 @@ export default function ContractorsPage() {
     },
   });
 
-  // Mutation 3: Set / Reset Agent Portal Password
-  const resetAgentPasswordMutation = useMutation({
-    mutationFn: (payload: { userEmail: string; newPassword: string }) =>
-      resetEmployeePasswordV2(payload.userEmail, payload.newPassword),
-    onSuccess: (_, variables) => {
-      setJustResetPassword(variables.newPassword);
-      setSessionPasswords((prev) => {
-        const next = { ...prev };
-        if (variables.userEmail) next[variables.userEmail.toLowerCase().trim()] = variables.newPassword;
-        if (credentialsContractor?.name) next[credentialsContractor.name] = variables.newPassword;
-        return next;
-      });
-      setAgentNewPassword("");
-      setConfirmAgentPassword("");
-      setCopiedCredentials(false);
-      setCopiedPasswordOnly(false);
-      toast.success("Password set successfully!", {
-        description: "Copy the password from the green panel now and share it securely with the agency.",
-      });
-    },
-    onError: (err: any) => {
-      toast.error("Failed to update agent password", {
-        description: formatCleanErrorMessage(err),
-      });
-    },
-  });
-
   const handleOpenEdit = (c: V2ContractorItem) => {
     setEditingContractor(c);
     setEditFormData({
@@ -292,65 +247,10 @@ export default function ContractorsPage() {
       contact_person: c.contact_person || "",
       phone: c.phone || c.telephone || (c as any).phone_number || (c as any).office_phone || "",
       whatsapp: c.whatsapp || c.whatsapp_phone || (c as any).mobile_no || "",
-      email: c.email || c.user_email || (c as any).user || "",
+      email: c.email || "",
       communication_manager: c.communication_manager || "",
       notes: c.notes || "",
     });
-  };
-
-  const handleOpenCredentials = (c: V2ContractorItem) => {
-    setCredentialsContractor(c);
-    setAgentNewPassword("");
-    setConfirmAgentPassword("");
-    setShowAgentPassword(false);
-    setCopiedCredentials(false);
-    setCopiedPasswordOnly(false);
-    const targetUser = (c.user || c.user_email || c.email || "").toLowerCase().trim();
-    const cachedPwd = sessionPasswords[targetUser] || sessionPasswords[c.name] || null;
-    setJustResetPassword(cachedPwd);
-  };
-
-  const handleCloseCredentials = () => {
-    setCredentialsContractor(null);
-    setAgentNewPassword("");
-    setConfirmAgentPassword("");
-    setShowAgentPassword(false);
-    setCopiedCredentials(false);
-    setCopiedPasswordOnly(false);
-  };
-
-  const handleGenerateRandomPassword = () => {
-    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%&*";
-    let pwd = "";
-    for (let i = 0; i < 12; i++) {
-      pwd += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
-    setAgentNewPassword(pwd);
-    setConfirmAgentPassword(pwd);
-    setShowAgentPassword(true);
-  };
-
-  const handleCopyCredentials = () => {
-    if (!credentialsContractor) return;
-    if (agentNewPassword || confirmAgentPassword) {
-      toast.error("Update password first", {
-        description: "Click Update Password to save the new password on the server before copying credentials.",
-      });
-      return;
-    }
-    if (!justResetPassword) {
-      toast.info("Set a new password first", {
-        description: "Passwords are stored one-way and cannot be retrieved. Set a new password above first to copy credentials.",
-      });
-      return;
-    }
-    const loginUser = (credentialsContractor.user || credentialsContractor.user_email || credentialsContractor.email || "").trim();
-    const portalUrl = typeof window !== "undefined" ? `${window.location.origin}/login` : "Portal Login";
-    const text = `Foreign Agent Portal Credentials:\nAgency: ${credentialsContractor.contractor_name || credentialsContractor.name}\nURL: ${portalUrl}\nUsername: ${loginUser}\nPassword: ${justResetPassword}`;
-    navigator.clipboard.writeText(text);
-    setCopiedCredentials(true);
-    toast.success("Credentials copied to clipboard!");
-    setTimeout(() => setCopiedCredentials(false), 3000);
   };
 
   const handleSubmitAdd = (e: React.FormEvent) => {
@@ -358,12 +258,6 @@ export default function ContractorsPage() {
     if (!formData.company_name.trim()) {
       toast.error("Agency Name Required", {
         description: "Foreign contractor agency name is strictly required.",
-      });
-      return;
-    }
-    if (!formData.email.trim()) {
-      toast.error("Portal Email Required", {
-        description: "User login email is strictly required to create the linked agency portal account.",
       });
       return;
     }
@@ -379,7 +273,7 @@ export default function ContractorsPage() {
       country: formData.country.trim(),
       contact_person: formData.contact_person.trim(),
       phone: formData.phone.trim(),
-      whatsapp: (formData.whatsapp || formData.phone).trim(),
+      whatsapp: formData.whatsapp.trim(),
       email: formData.email.trim().toLowerCase(),
       active_status: 1,
       notes: formData.notes.trim(),
@@ -431,7 +325,7 @@ export default function ContractorsPage() {
             Foreign Agencies
           </h2>
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-            Manage partner agencies and credentials.
+            Manage partner agencies, contacts, and commission rates.
           </p>
         </div>
         <Button
@@ -468,24 +362,26 @@ export default function ContractorsPage() {
             <Filter className="h-3.5 w-3.5 text-slate-400" />
             <span className="text-xs font-semibold text-slate-500 dark:text-zinc-400">Country:</span>
           </div>
-          <select
-            value={selectedCountry}
-            onChange={(e) => setSelectedCountry(e.target.value)}
-            className="h-9 px-3 rounded-lg border border-slate-200 dark:border-[#26262d] bg-white dark:bg-[#141418] text-xs font-semibold text-slate-800 dark:text-zinc-200 focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
-            aria-label="Filter Agencies by Country"
-          >
-            {availableCountries.map((country) => {
-              const count =
-                country === "All"
-                  ? contractors.length
-                  : contractors.filter((c) => (c.country || "Saudi Arabia").toLowerCase().trim() === country.toLowerCase().trim()).length;
-              return (
-                <option key={country} value={country}>
-                  {country === "All" ? `All Countries (${count})` : `${country} (${count})`}
-                </option>
-              );
-            })}
-          </select>
+          <div className="min-w-[180px]">
+            <Select
+              value={selectedCountry}
+              onChange={(e) => setSelectedCountry(e.target.value)}
+              className="h-9 text-xs font-semibold"
+              aria-label="Filter Agencies by Country"
+            >
+              {availableCountries.map((country) => {
+                const count =
+                  country === "All"
+                    ? contractors.length
+                    : contractors.filter((c) => (c.country || "Saudi Arabia").toLowerCase().trim() === country.toLowerCase().trim()).length;
+                return (
+                  <option key={country} value={country}>
+                    {country === "All" ? `All Countries (${count})` : `${country} (${count})`}
+                  </option>
+                );
+              })}
+            </Select>
+          </div>
           {selectedCountry !== "All" && (
             <Button
               type="button"
@@ -515,7 +411,7 @@ export default function ContractorsPage() {
                   <th className="px-2.5 py-2.5 lg:w-[12%] 2xl:w-[11%] whitespace-normal break-words">Agency ID</th>
                   <th className="px-2.5 py-2.5 lg:w-[22%] 2xl:w-[20%] whitespace-normal break-words">Agency Name</th>
                   <th className="px-2.5 py-2.5 lg:w-[11%] 2xl:w-[10%] whitespace-normal break-words">Country</th>
-                  <th className="px-2.5 py-2.5 lg:w-[20%] 2xl:w-[18%] whitespace-normal break-words">User Account</th>
+                  <th className="px-2.5 py-2.5 lg:w-[20%] 2xl:w-[18%] whitespace-normal break-words">Contact Email</th>
                   <th className="px-2.5 py-2.5 lg:w-[18%] 2xl:w-[16%] whitespace-normal break-words">Phone & Contact</th>
                   <th className="px-2.5 py-2.5 lg:w-[9%] 2xl:w-[8%] text-center whitespace-normal break-words">Status</th>
                   <th className="px-2.5 py-2.5 lg:w-[8%] 2xl:w-[17%] text-right whitespace-normal break-words">Actions</th>
@@ -524,7 +420,7 @@ export default function ContractorsPage() {
               <tbody className="divide-y divide-slate-100 dark:divide-[#222227]">
                 {filteredContractors.length > 0 ? (
                   paginatedContractors.map((c) => {
-                  const portalUser = c.user || c.user_email || c.email;
+                  const contactEmail = c.email;
                   return (
                     <tr key={c.name} className="hover:bg-slate-50/80 dark:hover:bg-[#16161c]/80 transition">
                       <td className="px-3 py-2 lg:px-4 lg:py-2 font-mono font-bold text-slate-800 dark:text-zinc-200">{c.name}</td>
@@ -540,10 +436,10 @@ export default function ContractorsPage() {
                       </td>
                       <td className="px-3 py-2 lg:px-4 lg:py-2 text-slate-600 dark:text-zinc-300">{c.country || "Saudi Arabia"}</td>
                       <td className="px-3 py-2 lg:px-4 lg:py-2 font-mono">
-                        {portalUser ? (
-                          <span className="text-slate-800 dark:text-zinc-300">{portalUser}</span>
+                        {contactEmail ? (
+                          <span className="text-slate-800 dark:text-zinc-300">{contactEmail}</span>
                         ) : (
-                          <span className="text-amber-600 dark:text-amber-400 italic">No User Linked</span>
+                          <span className="text-slate-400 dark:text-zinc-500 italic">Not provided</span>
                         )}
                       </td>
                       <td className="px-3 py-2 lg:px-4 lg:py-2 text-slate-600 dark:text-zinc-300">
@@ -579,17 +475,6 @@ export default function ContractorsPage() {
                           >
                             <Edit2 className="h-3 w-3 mr-1" />
                             Edit
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => handleOpenCredentials(c)}
-                            className="h-7 px-2.5 text-xs border-amber-500/30 text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                            title="View / Reset Agent Credentials"
-                          >
-                            <KeyRound className="h-3 w-3 mr-1" />
-                            Credentials
                           </Button>
                         </div>
 
@@ -636,17 +521,6 @@ export default function ContractorsPage() {
                                 >
                                   <Edit2 className="h-3.5 w-3.5 text-blue-600 shrink-0" />
                                   <span>Edit</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOpenActionMenuId(null);
-                                    handleOpenCredentials(c);
-                                  }}
-                                  className="flex items-center gap-2 w-full px-2.5 py-1.5 rounded-lg text-left text-slate-700 dark:text-zinc-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 hover:text-amber-800 dark:hover:text-amber-300 transition-colors cursor-pointer"
-                                >
-                                  <KeyRound className="h-3.5 w-3.5 text-amber-600 shrink-0" />
-                                  <span>Credentials</span>
                                 </button>
                               </div>
                             </PopoverContent>
@@ -716,7 +590,7 @@ export default function ContractorsPage() {
             <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-[#222227]">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">Add Contractor Agency</h3>
-                <p className="text-xs text-slate-400">Creates foreign agency record & linked portal user account.</p>
+                <p className="text-xs text-slate-400">Register a partner agency with optional contact person, WhatsApp, and email.</p>
               </div>
               <button
                 onClick={() => setIsAddModalOpen(false)}
@@ -745,19 +619,19 @@ export default function ContractorsPage() {
                   <Label htmlFor="con_country" className="text-xs font-semibold">
                     Country <span className="text-rose-500">*</span>
                   </Label>
-                  <select
+                  <Select
                     id="con_country"
                     required
                     value={formData.country}
                     onChange={(e) => setFormData({ ...formData, country: e.target.value })}
-                    className="flex h-10 w-full rounded-lg border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-2 text-xs font-medium text-slate-900 dark:text-zinc-200 shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-700/30 focus:border-emerald-700 cursor-pointer"
+                    className="h-10 text-xs font-medium"
                   >
                     {registeredCountries.map((c) => (
                       <option key={c} value={c}>
                         {c}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
 
                 <div className="space-y-1">
@@ -801,12 +675,11 @@ export default function ContractorsPage() {
 
               <div className="space-y-1">
                 <Label htmlFor="con_email" className="text-xs font-semibold">
-                  Portal Login Email / Account <span className="text-rose-500">*</span>
+                  Contact Email
                 </Label>
                 <Input
                   id="con_email"
                   type="email"
-                  required
                   placeholder="contact@agency.sa"
                   value={formData.email}
                   onChange={(e) => setFormData({ ...formData, email: e.target.value })}
@@ -879,12 +752,12 @@ export default function ContractorsPage() {
                   <Label htmlFor="edit_country" className="text-xs font-semibold">
                     Country <span className="text-rose-500">*</span>
                   </Label>
-                  <select
+                  <Select
                     id="edit_country"
                     required
                     value={editFormData.country}
                     onChange={(e) => setEditFormData({ ...editFormData, country: e.target.value })}
-                    className="flex h-10 w-full rounded-lg border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-2 text-xs font-medium text-slate-900 dark:text-zinc-200 shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-700/30 focus:border-emerald-700 cursor-pointer"
+                    className="h-10 text-xs font-medium"
                   >
                     {Array.from(
                       new Set([
@@ -896,7 +769,7 @@ export default function ContractorsPage() {
                         {c}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
 
                 <div className="space-y-1">
@@ -934,25 +807,6 @@ export default function ContractorsPage() {
                   />
                 </div>
               </div>
-
-              {(editingContractor.user || editingContractor.user_email) && (
-                <div className="space-y-1">
-                  <Label htmlFor="edit_login_user" className="text-xs font-semibold">
-                    Portal Login Username / Account
-                  </Label>
-                  <Input
-                    id="edit_login_user"
-                    type="text"
-                    readOnly
-                    disabled
-                    value={editingContractor.user || editingContractor.user_email || ""}
-                    className="bg-slate-50 dark:bg-[#16161d] text-slate-500 font-mono text-xs"
-                  />
-                  <p className="text-[10px] text-slate-400">
-                    The foreign agency&apos;s login account is fixed once created.
-                  </p>
-                </div>
-              )}
 
               <div className="space-y-1">
                 <Label htmlFor="edit_email" className="text-xs font-semibold">
@@ -1018,286 +872,6 @@ export default function ContractorsPage() {
                 </Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
-
-      {/* ------------------------------------------------------------- */}
-      {/* Modal 3: Credentials & Password Management Modal               */}
-      {/* ------------------------------------------------------------- */}
-      {credentialsContractor && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-[#26262d] bg-white dark:bg-[#16161b] p-6 shadow-xl space-y-4">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-[#222227]">
-              <div className="flex items-center gap-2">
-                <div className="h-8 w-8 rounded-lg bg-amber-50 dark:bg-amber-950/50 flex items-center justify-center text-amber-600 dark:text-amber-400">
-                  <KeyRound className="h-4 w-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Agent Portal Credentials
-                  </h3>
-                  <p className="text-[11px] text-slate-500">
-                    {credentialsContractor.contractor_name || credentialsContractor.name}
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={handleCloseCredentials}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 p-1"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3.5 text-xs">
-              <div className="rounded-lg border border-slate-200 dark:border-[#24242e] bg-slate-50/70 dark:bg-[#131317] p-3 space-y-2 font-mono">
-                <div>
-                  <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Login Portal URL</span>
-                  <span className="text-slate-800 dark:text-zinc-200 text-xs break-all">
-                    {typeof window !== "undefined" ? `${window.location.origin}/login` : "/login"}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Username / Account</span>
-                  <span className="text-emerald-700 dark:text-emerald-400 font-bold text-xs">
-                    {credentialsContractor.user || credentialsContractor.user_email || credentialsContractor.email || "No Linked User"}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Password Status</span>
-                  {credentialsContractor.user || credentialsContractor.user_email || credentialsContractor.email ? (
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-1.5 mt-0.5">
-                        <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                        <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 font-sans">
-                          Password: Set (Securely Hashed)
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-500 dark:text-zinc-400 font-sans">
-                        For security, passwords cannot be retrieved once stored. Reset below to issue a new password.
-                      </p>
-                    </div>
-                  ) : (
-                    <span className="text-xs text-rose-500 font-sans">
-                      No linked user account — edit agency to configure email.
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {justResetPassword && (
-                <div className="rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50/90 dark:bg-emerald-950/40 p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
-                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-                      Active Portal Password (One-Time Display)
-                    </span>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        navigator.clipboard.writeText(justResetPassword);
-                        setCopiedPasswordOnly(true);
-                        toast.success("Password copied to clipboard!");
-                        setTimeout(() => setCopiedPasswordOnly(false), 3000);
-                      }}
-                      className="h-6 text-[11px] px-2 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 shrink-0"
-                    >
-                      {copiedPasswordOnly ? (
-                        <>
-                          <Check className="h-3 w-3 mr-1" /> Copied!
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3 w-3 mr-1" /> Copy Password
-                        </>
-                      )}
-                    </Button>
-                  </div>
-                  <div className="bg-white dark:bg-[#121215] p-2 rounded border border-emerald-200 dark:border-emerald-900/60 font-mono text-sm font-bold text-emerald-900 dark:text-emerald-200 select-all break-all">
-                    {justResetPassword}
-                  </div>
-                  <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-sans">
-                    Password set successfully. Copy this password now and share it securely with the agency. It will not be displayed again after you leave or refresh this page.
-                  </p>
-                </div>
-              )}
-
-              {!canManageCredentials && (
-                <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/30 p-2.5 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
-                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                  <div>
-                    <span className="font-semibold block">Read-Only Credentials View</span>
-                    Only Administrators and System Managers can update portal login passwords.
-                  </div>
-                </div>
-              )}
-
-              <form
-                autoComplete="off"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!canManageCredentials) {
-                    toast.error("Permission Denied", {
-                      description: "Only Administrators and System Managers can update agent portal passwords.",
-                    });
-                    return;
-                  }
-                  const rawTarget = credentialsContractor.user || credentialsContractor.user_email || credentialsContractor.email;
-                  const targetUser = (rawTarget || "").trim().toLowerCase();
-                  if (!targetUser || resetAgentPasswordMutation.isPending) return;
-                  if (!agentNewPassword.trim() || agentNewPassword.length < 8) {
-                    toast.error("Password Too Short", {
-                      description: "Password must be at least 8 characters long and cannot be blank.",
-                    });
-                    return;
-                  }
-                  if (agentNewPassword !== confirmAgentPassword) {
-                    toast.error("Passwords do not match", {
-                      description: "Please ensure the password and confirm password fields match exactly.",
-                    });
-                    return;
-                  }
-                  resetAgentPasswordMutation.mutate({
-                    userEmail: targetUser,
-                    newPassword: agentNewPassword,
-                  });
-                }}
-                className="space-y-3"
-              >
-                <div className="flex items-center justify-between">
-                  <Label htmlFor="agent_new_pwd" className="text-xs font-semibold">
-                    Set Portal Login Password
-                  </Label>
-                  {canManageCredentials && (
-                    <button
-                      type="button"
-                      onClick={handleGenerateRandomPassword}
-                      className="text-[11px] text-amber-600 hover:text-amber-700 font-medium cursor-pointer"
-                    >
-                      Generate Random
-                    </button>
-                  )}
-                </div>
-
-                <div className="relative">
-                  <Input
-                    id="agent_new_pwd"
-                    name="agent_portal_new_pwd"
-                    type={showAgentPassword ? "text" : "password"}
-                    autoComplete="new-password"
-                    data-lpignore="true"
-                    placeholder="Enter or generate password (min 8 chars)"
-                    value={agentNewPassword}
-                    onChange={(e) => setAgentNewPassword(e.target.value)}
-                    disabled={!canManageCredentials || resetAgentPasswordMutation.isPending}
-                    className="pr-8 font-mono text-xs"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowAgentPassword(!showAgentPassword)}
-                    className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    {showAgentPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-
-                <div className="space-y-1">
-                  <Label htmlFor="agent_confirm_pwd" className="text-xs font-semibold">
-                    Confirm Password
-                  </Label>
-                  <div className="relative">
-                    <Input
-                      id="agent_confirm_pwd"
-                      name="agent_portal_confirm_pwd"
-                      type={showAgentPassword ? "text" : "password"}
-                      autoComplete="new-password"
-                      data-lpignore="true"
-                      placeholder="Re-enter password to confirm"
-                      value={confirmAgentPassword}
-                      onChange={(e) => setConfirmAgentPassword(e.target.value)}
-                      disabled={!canManageCredentials || resetAgentPasswordMutation.isPending}
-                      className={cn(
-                        "pr-8 font-mono text-xs",
-                        agentNewPassword && confirmAgentPassword && agentNewPassword !== confirmAgentPassword && "border-rose-500 focus-visible:ring-rose-500"
-                      )}
-                    />
-                  </div>
-                  {agentNewPassword && confirmAgentPassword && agentNewPassword !== confirmAgentPassword && (
-                    <p className="text-[11px] text-rose-500 flex items-center gap-1 mt-1">
-                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                      Passwords do not match
-                    </p>
-                  )}
-                  {agentNewPassword && agentNewPassword.length > 0 && agentNewPassword.length < 8 && (
-                    <p className="text-[11px] text-amber-600 flex items-center gap-1 mt-1">
-                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                      Password must be at least 8 characters (current: {agentNewPassword.length})
-                    </p>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2 pt-1">
-                  <Button
-                    type="submit"
-                    size="sm"
-                    disabled={
-                      !canManageCredentials ||
-                      !agentNewPassword.trim() ||
-                      agentNewPassword.length < 8 ||
-                      confirmAgentPassword.length < 8 ||
-                      agentNewPassword !== confirmAgentPassword ||
-                      !(credentialsContractor.user || credentialsContractor.user_email || credentialsContractor.email) ||
-                      resetAgentPasswordMutation.isPending
-                    }
-                    title={!canManageCredentials ? "Only Administrators and System Managers can update portal credentials" : undefined}
-                    className="bg-amber-600 hover:bg-amber-700 text-white font-semibold text-xs"
-                  >
-                    {resetAgentPasswordMutation.isPending ? (
-                      <>
-                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                        Updating Password...
-                      </>
-                    ) : (
-                      "Update Password"
-                    )}
-                  </Button>
-
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={handleCopyCredentials}
-                    className="text-xs border-slate-300 dark:border-[#2a2a32]"
-                  >
-                    {copiedCredentials ? (
-                      <>
-                        <Check className="mr-1.5 h-3.5 w-3.5 text-emerald-600" />
-                        Copied!
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="mr-1.5 h-3.5 w-3.5" />
-                        Copy Credentials
-                      </>
-                    )}
-                  </Button>
-                </div>
-              </form>
-
-              <div className="flex items-center justify-end pt-3 border-t border-slate-100 dark:border-[#222227]">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={handleCloseCredentials}
-                >
-                  Close
-                </Button>
-              </div>
-            </div>
           </div>
         </div>
       )}

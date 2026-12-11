@@ -15,8 +15,6 @@ import {
   Ban,
   AlertTriangle,
   AlertCircle,
-  Film,
-  Video,
   Eye,
   FileText,
   Briefcase,
@@ -24,7 +22,6 @@ import {
   History,
   RefreshCw,
   Info,
-  Inbox,
 } from "lucide-react";
 import { getApplicantV2, listPlacementsForApplicantV2, listMyClearanceStepsV2, V2ApplicantDetails } from "@/lib/api/v2";
 import {
@@ -32,7 +29,6 @@ import {
   cancelApplicantV2,
   restoreApplicantProcessV2,
   getPreCancellationSnapshot,
-  getApplicantMediaUrlV2,
 } from "@/lib/api/v2/applicants";
 import { resolveSelectedMedicalEligibility } from "@/lib/api/v2/medical";
 import {
@@ -40,14 +36,15 @@ import {
   resolvePlacementDocumentReadiness,
 } from "@/lib/api/v2/placements";
 import { ApplicantRegistrationForm } from "@/components/applicant/ApplicantRegistrationForm";
+import { MusanedCaseFieldsCard } from "@/components/applicant/MusanedCaseFieldsCard";
 import { UndoLastStepButton } from "@/components/ui/UndoLastStepButton";
-import { SecureVideoPlayer } from "@/components/video/SecureVideoPlayer";
 import { MuayenaPlacementModal } from "@/components/applicant/MuayenaPlacementModal";
 import { SelectForAgencyModal } from "@/components/applicant/SelectForAgencyModal";
 import { MedicalBadge } from "@/components/ui/MedicalBadge";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { isRoleReadOnly } from "@/lib/auth/v2Roles";
-import { extractRoleName, isPureForeignAgency } from "@/lib/auth/permissions";
+import { extractRoleName } from "@/lib/auth/permissions";
+import { checkCancelCaseGate, checkStandardSelectionGate } from "@/lib/workflow/prerequisites";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -188,38 +185,9 @@ export default function ApplicantDetailPage() {
       sponsor_email: (applicant as any).sponsor_email || (activePlacement as any)?.employer_email || (activePlacement as any)?.sponsor_email || "",
       agent: (applicant as any).agent || activePlacement?.saudi_agency_name || (activePlacement as any)?.kuwait_agency_name || "",
       contract_number: (applicant as any).contract_number || activePlacement?.contract_number || "",
-      video_url:
-        applicant?.video_url ||
-        (applicant as any)?.intro_video ||
-        (applicant as any)?.video ||
-        (activePlacement as any)?.video_url ||
-        "",
-      intro_video:
-        applicant?.video_url ||
-        (applicant as any)?.intro_video ||
-        (applicant as any)?.video ||
-        (activePlacement as any)?.video_url ||
-        "",
-      video:
-        applicant?.video_url ||
-        (applicant as any)?.intro_video ||
-        (applicant as any)?.video ||
-        (activePlacement as any)?.video_url ||
-        "",
       active_placement: activePlacement,
     };
   }, [applicant, activePlacement, taeshirInjazId]);
-
-  const candidateVideoUrl = React.useMemo(() => {
-    return (
-      applicant?.experience_video ||
-      applicant?.video_url ||
-      (applicant as any)?.intro_video ||
-      (applicant as any)?.video ||
-      (activePlacement as any)?.video_url ||
-      ""
-    );
-  }, [applicant, activePlacement]);
 
   const isIdentityLocked = React.useMemo(() => {
     return activePlacement ? IDENTITY_LOCK_STATUSES.has(activePlacement.status) : false;
@@ -250,26 +218,6 @@ export default function ApplicantDetailPage() {
   }, [isMuayena, currentStage]);
 
   const currentStageIndex = activeStages.indexOf(normalizedStageForProgress);
-
-  // Video Modal State
-  const [isVideoModalOpen, setIsVideoModalOpen] = React.useState(false);
-
-  const {
-    data: mediaUrlData,
-    isLoading: isMediaLoading,
-    refetch: refetchMediaUrl,
-  } = useQuery({
-    queryKey: ["applicant-media-url", applicant?.name, "experience_video"],
-    queryFn: async () => {
-      if (!applicant?.name) return null;
-      return await getApplicantMediaUrlV2(applicant.name, "experience_video");
-    },
-    enabled: Boolean(applicant?.name && candidateVideoUrl),
-    staleTime: 1000 * 60 * 90, // 90 min (backend signed URL expires in 2 hours)
-    retry: false,
-  });
-
-  const activeVideoPlayUrl = mediaUrlData !== undefined ? (mediaUrlData?.url || "") : candidateVideoUrl;
 
   // Pre-cancellation snapshot derivation
   const preCancellationSnapshot = React.useMemo(() => {
@@ -330,7 +278,16 @@ export default function ApplicantDetailPage() {
   const cancelMutation = useMutation({
     mutationFn: async () => {
       if (!applicant) throw new Error("No applicant record to cancel.");
-      return await cancelApplicantV2(applicant.name, cancelReason.trim() || "Administrative cancellation");
+      const gate = checkCancelCaseGate({
+        applicantStatus: currentStage,
+        placementStatus: activePlacement?.status,
+        reason: cancelReason,
+        authUser,
+      });
+      if (!gate.allowed) {
+        throw new Error(gate.reason || "Cannot cancel applicant process.");
+      }
+      return await cancelApplicantV2(applicant.name, cancelReason.trim());
     },
     onSuccess: (data) => {
       setIsCancelModalOpen(false);
@@ -343,7 +300,7 @@ export default function ApplicantDetailPage() {
     },
   });
 
-  const { authUser, roles, hasRole, isReadOnly } = useAuth();
+  const { authUser, roles, hasRole, isReadOnly, can } = useAuth();
   const [isMuayenaModalOpen, setIsMuayenaModalOpen] = React.useState(false);
   const [isSelectAgencyModalOpen, setIsSelectAgencyModalOpen] = React.useState(false);
 
@@ -397,11 +354,18 @@ export default function ApplicantDetailPage() {
 
   const canSelectForAgency = React.useMemo(() => {
     if (!isManagerOrAdmin) return false;
-    if (isMuayena) return false;
-    if (activePlacement) return false;
-    if (currentStage === "Cancelled") return false;
-    return currentStage === "CV Generated" || currentStage === "Registered";
-  }, [isManagerOrAdmin, isMuayena, activePlacement, currentStage]);
+    return checkStandardSelectionGate({
+      applicant: applicant
+        ? {
+            ...applicant,
+            status: currentStage,
+            applicant_state: currentStage,
+            active_placement: activePlacement?.name || applicant.active_placement,
+          }
+        : null,
+      authUser,
+    }).allowed;
+  }, [isManagerOrAdmin, applicant, currentStage, activePlacement?.name, authUser]);
 
   const canCreateMuayena = React.useMemo(() => {
     if (!authUser && roles.length === 0) return false;
@@ -472,8 +436,15 @@ export default function ApplicantDetailPage() {
               {fullName}
             </h1>
 
-            {/* Destination, Phone, Passport Details */}
+            {/* ID, Destination, Phone, Passport Details */}
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-slate-600 dark:text-zinc-300 mt-2">
+              <div>
+                <span className="text-slate-400 dark:text-zinc-500 font-medium">Applicant ID:</span>{" "}
+                <strong className="font-mono text-slate-900 dark:text-white font-semibold">
+                  {applicant.name}
+                </strong>
+              </div>
+              <span className="text-slate-300 dark:text-zinc-700">•</span>
               <div>
                 <span className="text-slate-400 dark:text-zinc-500 font-medium">Destination:</span>{" "}
                 <strong className="text-slate-900 dark:text-white font-semibold">
@@ -574,8 +545,7 @@ export default function ApplicantDetailPage() {
               activePlacement &&
               docReadiness.hasRequiredDocument &&
               selectedMedicalEligibility.isEligible &&
-              !isReadOnly() &&
-              !isPureForeignAgency(authUser) && (
+              !isReadOnly() && (
                 <Button
                   type="button"
                   size="sm"
@@ -596,20 +566,6 @@ export default function ApplicantDetailPage() {
                   {advanceToProcessingMutation.isPending ? "Advancing..." : "Advance to Processing"}
                 </Button>
               )}
-
-            {/* Play Interview Video Button (when candidate video exists) */}
-            {candidateVideoUrl && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setIsVideoModalOpen(true)}
-                className="border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-semibold gap-1.5 shadow-2xs"
-              >
-                <Film className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>Play Interview Video</span>
-              </Button>
-            )}
 
             {/* Cancelled Applicant Actions: Restore Previous Process vs Restart as New Attempt */}
             {currentStage === "Cancelled" && canChangeCase && (
@@ -641,7 +597,7 @@ export default function ApplicantDetailPage() {
             )}
 
             {/* Send Again button for International return */}
-            {isInternationalReturn && currentStage !== "Cancelled" && canChangeCase && (
+            {isInternationalReturn && currentStage === "Departed" && can("registerApplicant") && (
               <Button
                 type="button"
                 size="sm"
@@ -674,8 +630,12 @@ export default function ApplicantDetailPage() {
               />
             )}
 
-            {/* Cancel Applicant button (when not already cancelled) */}
-            {currentStage !== "Cancelled" && canChangeCase && (
+            {/* Cancel Applicant button (when eligible for cancellation: not Draft, Cancelled, or Departed) */}
+            {checkCancelCaseGate({
+              applicantStatus: currentStage,
+              placementStatus: activePlacement?.status,
+              authUser,
+            }).allowed && (
               <Button
                 type="button"
                 variant="outline"
@@ -693,30 +653,6 @@ export default function ApplicantDetailPage() {
           </div>
         </div>
       </div>
-
-      {/* Pending Agency Selection Request Alert Banner */}
-      {activePlacement?.status === "Requested" && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-lg border border-amber-300 dark:border-amber-700/60 bg-amber-50/90 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 shadow-2xs">
-          <div className="flex items-center gap-2.5">
-            <Inbox className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0" />
-            <div>
-              <p className="text-xs font-bold">
-                Foreign Agency Selection Request Pending Approval
-              </p>
-              <p className="text-[11px] text-amber-700 dark:text-amber-300/80">
-                Requested by <strong className="font-semibold text-amber-900 dark:text-amber-100">{activePlacement.contractor || "Foreign Agency Partner"}</strong>. This candidate is currently held awaiting internal staff review.
-              </p>
-            </div>
-          </div>
-          <Link
-            href="/selection-requests"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-amber-600 hover:bg-amber-700 text-white shadow-2xs transition self-start sm:self-auto shrink-0"
-          >
-            Review in Selection Requests
-            <ArrowRight className="h-3.5 w-3.5" />
-          </Link>
-        </div>
-      )}
 
       {/* Stage Status Bar */}
       <Card className="border-slate-200/80 dark:border-[#222227] bg-white dark:bg-[#121215] p-3 sm:p-4 shadow-xs overflow-x-auto">
@@ -766,66 +702,8 @@ export default function ApplicantDetailPage() {
         </div>
       </Card>
 
-      {/* Candidate Video Interview Player Card (when candidate video exists) */}
-      {candidateVideoUrl && (
-        <Card className="border-slate-200/80 dark:border-[#222227] bg-white dark:bg-[#121215] overflow-hidden shadow-xs">
-          <div className="px-4 py-2.5 border-b border-slate-100 dark:border-[#202028] bg-slate-50/70 dark:bg-[#16161c] flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-2">
-              <div className="p-1.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 shadow-2xs">
-                <Film className="h-4 w-4" />
-              </div>
-              <div>
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-2">
-                  <span>Candidate Interview Video</span>
-                  <Badge variant="outline" className="text-[10px] font-bold border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 py-0 h-4 px-1.5">
-                    Ready to Play
-                  </Badge>
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                  Recorded skill &amp; language interview demonstration
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <a
-                href={getFileDownloadUrl(activeVideoPlayUrl || candidateVideoUrl)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-1 px-2.5 py-1 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-colors"
-              >
-                <Eye className="h-3.5 w-3.5" />
-                <span>Open in New Tab</span>
-              </a>
-            </div>
-          </div>
-          <div className="p-4 sm:p-5 flex flex-col items-center justify-center bg-slate-950">
-            <div className="w-full max-w-2xl rounded-xl overflow-hidden border border-slate-800 shadow-xl bg-black min-h-[220px] flex items-center justify-center">
-              {isMediaLoading ? (
-                <div className="flex items-center justify-center py-12 text-slate-400">
-                  <Loader2 className="h-6 w-6 animate-spin text-emerald-500" />
-                  <span className="ml-2 text-xs font-medium text-slate-300">Loading secure video stream...</span>
-                </div>
-              ) : activeVideoPlayUrl ? (
-                <SecureVideoPlayer
-                  key={activeVideoPlayUrl}
-                  src={activeVideoPlayUrl}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  className="w-full max-h-[380px] object-contain bg-black"
-                  onRefreshUrl={async () => {
-                    await refetchMediaUrl();
-                  }}
-                />
-              ) : (
-                <div className="py-12 text-center text-xs text-slate-400">
-                  Video file is processing or unavailable.
-                </div>
-              )}
-            </div>
-          </div>
-        </Card>
-      )}
+      {/* Musaned Case Details (Read-Only, shown when populated on Placement) */}
+      <MusanedCaseFieldsCard placement={activePlacement} />
 
       {/* Multi-step Registration Workflow Form pre-filled with existing data */}
       <ApplicantRegistrationForm
@@ -1101,46 +979,6 @@ export default function ApplicantDetailPage() {
                 <><Ban className="h-3.5 w-3.5 mr-1.5" />Confirm Cancel</>
               )}
             </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      {/* Video Player Modal */}
-      <Dialog open={isVideoModalOpen} onOpenChange={setIsVideoModalOpen}>
-        <DialogContent className="max-w-3xl p-0 overflow-hidden bg-black border-slate-800 text-white">
-          <DialogHeader className="p-3 bg-slate-900 border-b border-slate-800 flex flex-row items-center justify-between space-y-0">
-            <div className="flex items-center gap-2">
-              <Film className="h-4 w-4 text-emerald-400" />
-              <DialogTitle className="font-bold text-sm uppercase text-white">
-                {fullName} • Interview Video
-              </DialogTitle>
-            </div>
-          </DialogHeader>
-          <div className="p-2 sm:p-4 flex items-center justify-center bg-black min-h-[300px]">
-            {isMediaLoading ? (
-              <div className="flex items-center justify-center py-12">
-                <Loader2 className="h-8 w-8 animate-spin text-emerald-400" />
-                <span className="ml-2 text-xs text-slate-300">Loading secure video stream...</span>
-              </div>
-            ) : activeVideoPlayUrl ? (
-              <SecureVideoPlayer
-                key={activeVideoPlayUrl}
-                src={activeVideoPlayUrl}
-                controls
-                autoPlay
-                playsInline
-                preload="metadata"
-                className="w-full max-h-[500px] object-contain bg-black rounded-lg"
-                onRefreshUrl={async () => {
-                  toast.info("Refreshing secure video authorization...");
-                  await refetchMediaUrl();
-                }}
-              />
-            ) : (
-              <div className="p-8 text-center text-xs text-slate-400">
-                No video file is available for this applicant.
-              </div>
-            )}
           </div>
         </DialogContent>
       </Dialog>

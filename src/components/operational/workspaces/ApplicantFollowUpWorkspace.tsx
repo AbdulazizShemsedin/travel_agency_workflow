@@ -36,6 +36,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
@@ -49,6 +50,17 @@ import { cn } from "@/lib/utils";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { hasAnyV2Role } from "@/lib/auth/v2Roles";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
+import {
+  canUserOperateClearanceStep,
+  checkClearanceOperationGate,
+  checkConfirmDepartureGate,
+  checkRescheduleGate,
+  isClearanceStepComplete,
+  isClearanceStepTerminal,
+  isKuwaitCountry,
+  isMedical2ExemptForGender,
+} from "@/lib/workflow/prerequisites";
+import { resolveSelectedMedicalEligibility } from "@/lib/api/v2/medical";
 import {
   completeClearanceStepV2,
   startClearanceStepV2,
@@ -99,6 +111,7 @@ import { getFileDownloadUrl } from "@/lib/api/v2/documents";
 import { sendApplicantToExtension } from "@/lib/extensionBridge";
 import { downloadInjazDocumentPDF, InjazCandidateData } from "@/lib/pdf/injazDocumentGenerator";
 import { UndoLastStepButton } from "@/components/ui/UndoLastStepButton";
+import { MusanedCaseFieldsCard } from "@/components/applicant/MusanedCaseFieldsCard";
 
 interface ApplicantFollowUpWorkspaceProps {
   isOpen?: boolean;
@@ -244,13 +257,38 @@ export function ApplicantFollowUpWorkspace({
   const isFollowUpOperator =
     isAdmin ||
     hasAnyV2Role(authUserV2, ["Manager", "Clearance Officer", "Placement Officer", "Agency Coordinator"]) ||
-    hasRoleKeyword(["manager", "clearance", "placement", "follow-up", "followup", "coordinator", "officer"]);
+    hasRoleKeyword(["manager", "clearance", "placement", "follow-up", "followup", "coordinator"]);
 
-  const canEditLmis = isFollowUpOperator || hasAnyV2Role(authUserV2, ["Saudi LMIS", "Kuwait LMIS"]) || hasRoleKeyword(["lms", "lmis"]);
-  const canEditTaeshir = isFollowUpOperator || hasAnyV2Role(authUserV2, ["Saudi Taeshir", "Kuwait Telesign"]) || hasRoleKeyword(["taeshir", "teshir", "injaz", "telesign"]);
-  const canEditEmbassy = isFollowUpOperator || hasAnyV2Role(authUserV2, ["Saudi Embassy", "Kuwait Embassy"]) || hasRoleKeyword(["embassy"]);
-  const canEditDeparture = isFollowUpOperator || hasAnyV2Role(authUserV2, ["Ticketer"]) || hasRoleKeyword(["ticket", "ticketer"]);
-  const canEditMedical = isFollowUpOperator || hasRoleKeyword(["medical"]) || canEditDeparture;
+  const countryForPermissions =
+    currentRow?.destinationCountry ||
+    (currentRow?.plc as any)?.destination_country ||
+    currentRow?.applicant?.destination_country ||
+    "";
+  const isKuwaitForPerm = isKuwaitCountry(countryForPermissions);
+
+  const canEditLmis =
+    isFollowUpOperator ||
+    canUserOperateClearanceStep(
+      authUser,
+      isKuwaitForPerm ? "Kuwait LMIS" : "LMIS Clearance",
+      countryForPermissions
+    ).allowed;
+  const canEditTaeshir =
+    isFollowUpOperator ||
+    canUserOperateClearanceStep(
+      authUser,
+      isKuwaitForPerm ? "Telesign" : "Taeshir",
+      countryForPermissions
+    ).allowed;
+  const canEditEmbassy =
+    isFollowUpOperator ||
+    canUserOperateClearanceStep(
+      authUser,
+      isKuwaitForPerm ? "Kuwait Embassy" : "Embassy",
+      countryForPermissions
+    ).allowed;
+  const canEditDeparture = isAdmin || hasAnyV2Role(authUserV2, ["Ticketer"]) || hasRoleKeyword(["ticket", "ticketer"]);
+  const canEditMedical = isAdmin || hasAnyV2Role(authUserV2, ["Manager", "Contract Parser", "Ticketer", "Medical Officer"]) || hasRoleKeyword(["medical"]);
 
   // Candidate stage resolution for follow-up gating
   const currentStageName = React.useMemo(() => {
@@ -273,6 +311,15 @@ export function ApplicantFollowUpWorkspace({
       currentRow?.applicant?.status ||
       ""
     ).trim();
+
+    if (rawStage === "Cancelled" || String(currentRow?.plc?.status || "").trim() === "Cancelled") {
+      return false;
+    }
+
+    const medEligibility = resolveSelectedMedicalEligibility(currentRow?.applicant, currentRow?.plc);
+    if ((currentRow?.applicant || currentRow?.plc) && !medEligibility.isEligible) {
+      return false;
+    }
 
     // Check placement status
     const plcStatus = String(currentRow?.plc?.status || currentRow?.placementStatus || "").trim();
@@ -653,18 +700,15 @@ export function ApplicantFollowUpWorkspace({
   // The system only deems a stage/card task truly finished AFTER the user officially
   // confirms it via the Finish Stage action/modal, NEVER merely from a dropdown status change.
   const isLmisConfirmedFinished =
-    currentRow.lms?.status === "Complete" ||
-    currentRow.lms?.status === "Completed" ||
+    isClearanceStepComplete(currentRow.lms, "LMIS Clearance", currentRow.destinationCountry) ||
     Boolean(currentRow.lms?.date_completed);
 
   const isTeshirConfirmedFinished =
-    currentRow.injaz?.status === "Complete" ||
-    currentRow.injaz?.status === "Completed" ||
+    isClearanceStepComplete(currentRow.injaz, "Taeshir", currentRow.destinationCountry) ||
     Boolean(currentRow.injaz?.date_completed);
 
   const isEmbassyConfirmedFinished =
-    currentRow.embassy?.status === "Complete" ||
-    currentRow.embassy?.status === "Completed" ||
+    isClearanceStepComplete(currentRow.embassy, "Embassy", currentRow.destinationCountry) ||
     Boolean(currentRow.embassy?.date_completed) ||
     ["stamped", "ticketed", "departed"].includes(
       String(currentRow.placementStatus || currentRow.stageStatus || "").toLowerCase()
@@ -713,22 +757,64 @@ export function ApplicantFollowUpWorkspace({
   ).trim();
   const isSaudiCorridor = !country || country.toLowerCase().includes("saudi");
 
-  // Te'shir is satisfied if not on Saudi corridor, OR if officially completed, ready to embassy, received, etc.
-  const isTeShirSatisfied =
-    !isSaudiCorridor ||
-    isTeshirConfirmedFinished ||
-    normalizedTeshirStatus === "READY TO EMBASSY" ||
-    normalizedTeshirStatus === "RECEIVED";
+  // Te'shir/Telesign is satisfied only when officially Complete (step-specific completion).
+  const isTeShirSatisfied = isTeshirConfirmedFinished;
 
   // Check if embassy stage has already started, been submitted, stamped, or progressed
   const isEmbassyStartedOrDone =
     Boolean(currentRow.embassyStatus && currentRow.embassyStatus !== "Pending" && currentRow.embassyStatus !== "—") ||
     Boolean(currentRow.embassy?.status && currentRow.embassy.status !== "Pending");
 
+  const cardAllSteps = [currentRow.lms, currentRow.injaz, currentRow.embassy].filter(Boolean) as any[];
+  const lmisGateResult = checkClearanceOperationGate({
+    action: "update",
+    stepType: isSaudiCorridor ? "LMIS Clearance" : "Kuwait LMIS",
+    destinationCountry: country,
+    placement: currentRow.plc,
+    applicant: currentRow.applicant,
+    step: currentRow.lms,
+    allSteps: cardAllSteps,
+    authUser,
+  });
+  const taeshirStartGateResult = checkClearanceOperationGate({
+    action: "start",
+    stepType: isSaudiCorridor ? "Taeshir" : "Telesign",
+    destinationCountry: country,
+    placement: currentRow.plc,
+    applicant: currentRow.applicant,
+    step: currentRow.injaz,
+    allSteps: cardAllSteps,
+    authUser,
+  });
+  const taeshirCompleteGateResult = checkClearanceOperationGate({
+    action: "complete",
+    stepType: isSaudiCorridor ? "Taeshir" : "Telesign",
+    destinationCountry: country,
+    placement: currentRow.plc,
+    applicant: currentRow.applicant,
+    step: currentRow.injaz,
+    allSteps: cardAllSteps,
+    injazPaymentStatus: normalizedInjazPayment,
+    authUser,
+  });
+  const embassyGateResult = checkClearanceOperationGate({
+    action: "submit",
+    stepType: isSaudiCorridor ? "Embassy" : "Kuwait Embassy",
+    destinationCountry: country,
+    placement: currentRow.plc,
+    applicant: currentRow.applicant,
+    step: currentRow.embassy,
+    allSteps: cardAllSteps,
+    wakalaStatus: currentRow.wakalaStatus || (currentRow.embassy as any)?.wakala_status,
+    authUser,
+  });
+
   // Stage accessibility rules:
-  // Embassy requires LMIS to be confirmed finished and Te'shir to be satisfied (for Saudi)
+  // Saudi: LMIS || Taeshir run IN PARALLEL; Embassy waits for BOTH mandatory steps (LMIS Issued & Taeshir Complete).
+  // Kuwait: Kuwait LMIS -> Telesign -> Kuwait Embassy.
   const isEmbassyAccessible = isPlacementAdvanced || isEmbassyStartedOrDone || (isLmisConfirmedFinished && isTeShirSatisfied);
   const isEmbassyLocked = !isEmbassyAccessible;
+  const isClearanceMedBlocked = !resolveSelectedMedicalEligibility(currentRow.applicant, currentRow.plc).isEligible;
 
   // Flight Ticket & Departure requires Embassy to be Stamped
   const isTicketAccessible = isEmbassyConfirmedFinished || ["ticketed", "departed"].includes(
@@ -1455,7 +1541,38 @@ export function ApplicantFollowUpWorkspace({
       (currentRow.flightDate && currentRow.flightDate !== "—" ? currentRow.flightDate.trim() : "") ||
       String((currentRow.plc as any)?.flight_date || "").split(" ")[0].trim();
 
-    const tktNum = rawTicket || "TKT-PENDING";
+    const currentGender =
+      currentRow.gender ||
+      currentRow.applicant?.gender ||
+      (currentRow.plc as any)?.applicant_gender ||
+      (currentRow.plc as any)?.gender ||
+      "";
+    const isMed2Exempt = isMedical2ExemptForGender(currentGender);
+
+    if (outcome === "Departed") {
+      const depGate = checkConfirmDepartureGate({
+        placement: { ...(currentRow.plc || {}), status: currentRow.placementStatus || currentRow.plc?.status },
+        gender: currentGender,
+        ticketNumber: rawTicket,
+        flightDate: rawFlightDate,
+        medical2Status: currentRow.medical2Status,
+        authUser,
+      });
+      if (!depGate.allowed) {
+        throw new Error(depGate.reason || "Cannot confirm departure: prerequisites unmet.");
+      }
+      if (!rawTicket) {
+        throw new Error("Cannot advance to Ticketed: a valid ticket number is required.");
+      }
+      if (String(currentRow.medical2Status || "").toUpperCase().trim() === "UNFIT") {
+        throw new Error("Cannot confirm departure: pre-departure Medical 2 result is UNFIT.");
+      }
+      if (!isMed2Exempt && String(currentRow.medical2Status || "").toUpperCase().trim() !== "FIT") {
+        throw new Error("Cannot confirm departure: pre-departure Medical 2 must be FIT.");
+      }
+    }
+
+    const tktNum = rawTicket;
     const fltDate = rawFlightDate || new Date().toISOString().split("T")[0];
     const currentPlcStatus = String(currentRow.placementStatus || currentRow.plc?.status || "").trim();
 
@@ -1469,10 +1586,11 @@ export function ApplicantFollowUpWorkspace({
         ticketNumber: rawTicket,
         flightDate: rawFlightDate,
         medical2Status: currentRow.medical2Status,
-        ensureMedical2Fit: currentRow.medical2Status !== "FIT",
-        allowFallbackTicketNumber: true,
+        gender: currentGender,
       });
-      resolvedMedical2 = String((apiRes as any)?.medical_2_status || "FIT");
+      resolvedMedical2 = isMed2Exempt
+        ? String((apiRes as any)?.medical_2_status || currentRow.medical2Status || "Not Required")
+        : String((apiRes as any)?.medical_2_status || "FIT");
     } else {
       let livePlc: any = null;
       try {
@@ -1777,7 +1895,7 @@ export function ApplicantFollowUpWorkspace({
                             COC Status
                           </Label>
                           {canEditLmis && currentRow.applicantId ? (
-                            <select
+                            <Select
                               value={toClientCocStatus(currentRow.cocStatus) || "No COC"}
                               onChange={async (e) => {
                                 const val = e.target.value;
@@ -1793,7 +1911,7 @@ export function ApplicantFollowUpWorkspace({
                                   toast.error(formatCleanErrorMessage(err));
                                 }
                               }}
-                              className="w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md bg-white dark:bg-[#16161d] font-medium border-slate-200 dark:border-zinc-700"
+                              className="h-7 sm:h-7.5 px-2 text-xs font-medium"
                             >
                               <option value="">Select COC Status (Optional)...</option>
                               {CLIENT_COC_STATUS_OPTIONS.map((opt) => (
@@ -1801,7 +1919,7 @@ export function ApplicantFollowUpWorkspace({
                                   {opt}
                                 </option>
                               ))}
-                            </select>
+                            </Select>
                           ) : (
                             <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between font-semibold text-slate-800 dark:text-zinc-200">
                               <span>{toClientCocStatus(currentRow.cocStatus) || "No COC"}</span>
@@ -1817,10 +1935,15 @@ export function ApplicantFollowUpWorkspace({
                           LMIS Status
                         </Label>
                         {canEditLmis ? (
-                          <select
+                          <Select
                             value={currentRow.lmisStatus || "IN PROGRESS"}
+                            disabled={!lmisGateResult.allowed || isLmisComplete}
                             onChange={async (e) => {
                               const val = e.target.value;
+                              if (!lmisGateResult.allowed) {
+                                toast.error(lmisGateResult.reason || "LMIS updates are currently blocked.");
+                                return;
+                              }
                               if (val === "REJECTED") {
                                 setSelectedLmisReasons([]);
                                 setIsLmisRejectOpen(true);
@@ -1842,10 +1965,10 @@ export function ApplicantFollowUpWorkspace({
                               }
                             }}
                             className={cn(
-                              "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold",
+                              "h-7 sm:h-7.5 px-2 text-xs font-bold",
                               currentRow.lmisStatus === "ISSUED"
                                 ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500"
-                                : "bg-white dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
+                                : ""
                             )}
                           >
                             {LMIS_WORKING_STATUSES.map((st) => (
@@ -1853,7 +1976,7 @@ export function ApplicantFollowUpWorkspace({
                                 {st === "ISSUED" ? "✓ ISSUED" : st}
                               </option>
                             ))}
-                          </select>
+                          </Select>
                         ) : (
                           <div className={cn(
                             "h-7 sm:h-7.5 px-2 rounded-md border flex items-center justify-between font-semibold",
@@ -2126,7 +2249,7 @@ export function ApplicantFollowUpWorkspace({
                                     )}
                                   </div>
                                   {canEditLmis ? (
-                                    <select
+                                    <Select
                                       value={policeAsharaStatus || currentRow.policeAsharaStatus || "Pending"}
                                       onChange={(e) => {
                                         const val = e.target.value;
@@ -2135,7 +2258,7 @@ export function ApplicantFollowUpWorkspace({
                                       }}
                                       disabled={savingField.policeAsharaStatus}
                                       className={cn(
-                                        "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold cursor-pointer bg-white dark:bg-[#16161d]",
+                                        "h-7 sm:h-7.5 px-2 text-xs font-bold",
                                         (policeAsharaStatus || currentRow.policeAsharaStatus) === "Completed"
                                           ? "text-emerald-800 dark:text-emerald-300 border-emerald-500"
                                           : (policeAsharaStatus || currentRow.policeAsharaStatus) === "Failed"
@@ -2149,7 +2272,7 @@ export function ApplicantFollowUpWorkspace({
                                       <option value="Scheduled">Scheduled</option>
                                       <option value="Completed">Completed</option>
                                       <option value="Failed">Failed</option>
-                                    </select>
+                                    </Select>
                                   ) : (
                                     <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#16161d] flex items-center">
                                       <Badge
@@ -2443,7 +2566,7 @@ export function ApplicantFollowUpWorkspace({
                             )}
                           </div>
                           {canEditTaeshir ? (
-                            <select
+                            <Select
                               value={
                                 isTeshirCompleted || telesignStatusVal === "Complete" || telesignStatusVal === "Completed"
                                   ? "Complete"
@@ -2454,19 +2577,19 @@ export function ApplicantFollowUpWorkspace({
                               onChange={(e) => handleSaveTelesignStatus(e.target.value)}
                               disabled={savingField.telesignStatus}
                               className={cn(
-                                "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold transition-colors cursor-pointer",
+                                "h-7 sm:h-7.5 px-2 text-xs font-bold",
                                 savedField.telesignStatus && "border-emerald-500 ring-1 ring-emerald-500/20",
                                 (isTeshirCompleted || telesignStatusVal === "Complete" || telesignStatusVal === "Completed")
                                   ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500"
                                   : telesignStatusVal === "In Progress"
                                   ? "bg-indigo-50 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-300 border-indigo-300"
-                                  : "bg-white dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
+                                  : ""
                               )}
                             >
                               <option value="Pending">Pending</option>
                               <option value="In Progress">In Progress</option>
                               <option value="Complete">Complete</option>
-                            </select>
+                            </Select>
                           ) : (
                             <div className={cn(
                               "h-7 sm:h-7.5 px-2 rounded-md border flex items-center justify-between font-semibold",
@@ -2826,7 +2949,7 @@ export function ApplicantFollowUpWorkspace({
                             )}
                           </div>
                           {canEditTaeshir ? (
-                            <select
+                            <Select
                               value={normalizedTeshirStatus}
                               onChange={async (e) => {
                                 const val = e.target.value;
@@ -2846,11 +2969,11 @@ export function ApplicantFollowUpWorkspace({
                                 }
                               }}
                               className={cn(
-                                "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold transition-colors",
+                                "h-7 sm:h-7.5 px-2 text-xs font-bold",
                                 savedField.teshirStatus && "border-emerald-500 ring-1 ring-emerald-500/20",
                                 (isTeshirCompleted || normalizedTeshirStatus === "Completed")
                                   ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500"
-                                  : "bg-white dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
+                                  : ""
                               )}
                             >
                               {/* The backend's Tesheer statuses. Completed is shown, not chosen: the stage is finished with "Te'shir Completed". */}
@@ -2859,7 +2982,7 @@ export function ApplicantFollowUpWorkspace({
                               <option value="RECEIVED">RECEIVED</option>
                               <option value="READY TO EMBASSY">READY TO EMBASSY</option>
                               <option value="Completed" disabled>Completed</option>
-                            </select>
+                            </Select>
                           ) : (
                             <div className={cn(
                               "h-7 sm:h-7.5 px-2 rounded-md border flex items-center justify-between font-semibold",
@@ -2886,7 +3009,7 @@ export function ApplicantFollowUpWorkspace({
                             )}
                           </div>
                           {canEditTaeshir ? (
-                            <select
+                            <Select
                               value={normalizedInjazPayment}
                               onChange={async (e) => {
                                 const val = e.target.value as "Paid" | "Unpaid" | "Printed";
@@ -2907,19 +3030,19 @@ export function ApplicantFollowUpWorkspace({
                                 }
                               }}
                               className={cn(
-                                "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold cursor-pointer transition-colors",
+                                "h-7 sm:h-7.5 px-2 text-xs font-bold",
                                 savedField.injazPayment && "border-emerald-500 ring-1 ring-emerald-500/20",
                                 isInjazPaid
-                                  ? "bg-white dark:bg-[#16161d] text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700"
+                                  ? "text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700"
                                   : normalizedInjazPayment === "Printed"
-                                  ? "bg-white dark:bg-[#16161d] text-blue-700 dark:text-blue-400 border-blue-300 dark:border-blue-700"
-                                  : "bg-white dark:bg-[#16161d] text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-700"
+                                  ? "text-blue-700 dark:text-blue-400 border-blue-300 dark:border-blue-700"
+                                  : "text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-700"
                               )}
                             >
                               <option value="Unpaid">Unpaid</option>
                               <option value="Printed">Printed</option>
                               <option value="Paid">Paid</option>
-                            </select>
+                            </Select>
                           ) : (
                             <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between">
                               <Badge
@@ -2938,27 +3061,33 @@ export function ApplicantFollowUpWorkspace({
                             Te&apos;shir Completed?
                           </Label>
                           {canEditTaeshir ? (
-                            <select
+                            <Select
                               value={isTeshirCompleted || normalizedTeshirStatus === "Completed" ? "Completed" : "In Progress"}
+                              disabled={isTeshirCompleted || !taeshirStartGateResult.allowed}
                               onChange={(e) => {
                                 const val = e.target.value;
-                                setCurrentRow((prev) => (prev ? { 
-                                  ...prev, 
-                                  teshirStatus: val,
-                                  injaz: prev.injaz ? { ...prev.injaz, taeshir_status: val } : prev.injaz
-                                } : null));
-                                toast.success(`Te'shir marked as ${val}`);
+                                if (val === "Completed") {
+                                  if (!taeshirCompleteGateResult.allowed) {
+                                    toast.error("Action Blocked", {
+                                      description: taeshirCompleteGateResult.reason,
+                                    });
+                                    return;
+                                  }
+                                  setIsTeshirFinishOpen(true);
+                                  return;
+                                }
+                                toast.info("Status remains In Progress until stage is officially completed.");
                               }}
                               className={cn(
-                                "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold cursor-pointer",
+                                "h-7 sm:h-7.5 px-2 text-xs font-bold",
                                 (isTeshirCompleted || normalizedTeshirStatus === "Completed")
-                                  ? "bg-white dark:bg-[#16161d] text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700"
-                                  : "bg-white dark:bg-[#16161d] text-amber-700 dark:text-amber-400 border-slate-200 dark:border-zinc-700"
+                                  ? "text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700"
+                                  : "text-amber-700 dark:text-amber-400"
                               )}
                             >
                               <option value="In Progress">In Progress</option>
                               <option value="Completed">Completed</option>
-                            </select>
+                            </Select>
                           ) : (
                             <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center">
                               <Badge
@@ -3058,13 +3187,25 @@ export function ApplicantFollowUpWorkspace({
                           {/* Finish stage button */}
                           <Button
                             size="sm"
-                            onClick={() => setIsTeshirFinishOpen(true)}
-                            disabled={isTeshirCompleted || isFinishingTeshir}
+                            onClick={() => {
+                              if (!taeshirCompleteGateResult.allowed) {
+                                toast.error("Cannot Finish Te'shir", { description: taeshirCompleteGateResult.reason });
+                                return;
+                              }
+                              setIsTeshirFinishOpen(true);
+                            }}
+                            disabled={isTeshirCompleted || isFinishingTeshir || !taeshirCompleteGateResult.allowed}
                             className={cn(
                               "h-6.5 sm:h-7 px-2.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm",
-                              isTeshirCompleted ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
+                              (isTeshirCompleted || !taeshirCompleteGateResult.allowed) ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
                             )}
-                            title={isTeshirCompleted ? "Te'shir stage already finished" : "Officially finish the Te'shir stage"}
+                            title={
+                              isTeshirCompleted
+                                ? "Te'shir stage already finished"
+                                : !taeshirCompleteGateResult.allowed
+                                ? taeshirCompleteGateResult.reason
+                                : "Officially finish the Te'shir stage"
+                            }
                           >
                             <CheckCircle2 className="h-3 w-3 mr-1" />
                             <span>Finish stage</span>
@@ -3221,7 +3362,7 @@ export function ApplicantFollowUpWorkspace({
                                 }
                               }}
                               placeholder="e.g. 1300892341 (Press Enter to save)"
-                              disabled={savingField.embassyVisaNumber}
+                              disabled={savingField.embassyVisaNumber || isEmbassyLocked || isClearanceMedBlocked || isEmbassyStamped}
                               className={cn(
                                 "h-7 sm:h-7.5 px-2 text-xs font-mono font-bold transition-colors",
                                 savedField.embassyVisaNumber && "border-emerald-500 ring-1 ring-emerald-500/20 bg-emerald-50/20 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-100"
@@ -3247,7 +3388,8 @@ export function ApplicantFollowUpWorkspace({
                             Wakala Status
                           </Label>
                           {canEditEmbassy ? (
-                            <select
+                            <Select
+                              disabled={isEmbassyLocked || isClearanceMedBlocked || isEmbassyStamped}
                               value={
                                 currentRow.wakalaStatus?.toLowerCase() === "paid" ||
                                 currentRow.wakalaStatus?.toLowerCase() === "authorized"
@@ -3268,16 +3410,16 @@ export function ApplicantFollowUpWorkspace({
                                 }
                               }}
                               className={cn(
-                                "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold cursor-pointer",
+                                "h-7 sm:h-7.5 px-2 text-xs font-bold",
                                 (currentRow.wakalaStatus?.toLowerCase() === "paid" ||
                                   currentRow.wakalaStatus?.toLowerCase() === "authorized")
-                                  ? "bg-white dark:bg-[#16161d] text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700"
-                                  : "bg-white dark:bg-[#16161d] text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-700"
+                                  ? "text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700"
+                                  : "text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-700"
                               )}
                             >
                               <option value="Pending">Pending</option>
                               <option value="Paid">Paid</option>
-                            </select>
+                            </Select>
                           ) : (
                             <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between">
                               <Badge
@@ -3728,10 +3870,34 @@ export function ApplicantFollowUpWorkspace({
                           Embassy Status
                         </Label>
                         {canEditEmbassy ? (
-                          <select
+                          <Select
                             value={currentRow.embassyStatus || "Pending"}
+                            disabled={isEmbassyLocked || isClearanceMedBlocked || isEmbassyStamped}
                             onChange={async (e) => {
                               const val = e.target.value;
+                              const action =
+                                val === "Rejected"
+                                  ? "reject"
+                                  : val === "Submitted"
+                                  ? "submit"
+                                  : val === "Stamped"
+                                  ? "stamp"
+                                  : "start";
+                              const gate = checkClearanceOperationGate({
+                                action,
+                                stepType: isKuwait ? "Kuwait Embassy" : "Embassy",
+                                destinationCountry: country,
+                                placement: currentRow.plc,
+                                applicant: currentRow.applicant,
+                                step: currentRow.embassy,
+                                allSteps: cardAllSteps,
+                                wakalaStatus: currentRow.wakalaStatus || (currentRow.embassy as any)?.wakala_status,
+                                authUser,
+                              });
+                              if (!gate.allowed && val !== "Pending") {
+                                toast.error("Embassy Action Blocked", { description: gate.reason });
+                                return;
+                              }
                               if (val === "Rejected") {
                                 setEmbassyRejectRemark("");
                                 setIsEmbassyRejectOpen(true);
@@ -3764,26 +3930,24 @@ export function ApplicantFollowUpWorkspace({
                                     setIsEmbassyStampOpen(true);
                                   }
                                 } else {
-                                  setCurrentRow((prev) => (prev ? { ...prev, embassyStatus: "Stamped" } : null));
-                                  toast.success("Embassy status updated to Stamped");
+                                  toast.error("Embassy clearance step record not found.");
                                 }
                                 return;
                               }
-                              setCurrentRow((prev) => (prev ? { ...prev, embassyStatus: val } : null));
-                              toast.success(`Embassy status updated to ${val}`);
+                              toast.info(`Status remains ${currentRow.embassyStatus || "Pending"}`);
                             }}
                             className={cn(
-                              "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold",
+                              "h-7 sm:h-7.5 px-2 text-xs font-bold",
                               currentRow.embassyStatus === "Stamped"
                                 ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500"
-                                : "bg-white dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
+                                : ""
                             )}
                           >
                             <option value="Pending">Pending</option>
                             <option value="Submitted">Submitted</option>
                             <option value="Stamped">Stamped</option>
                             <option value="Rejected">Rejected</option>
-                          </select>
+                          </Select>
                         ) : (
                           <div className={cn(
                             "h-7 sm:h-7.5 px-2 rounded-md border flex items-center justify-between font-semibold",
@@ -3882,7 +4046,13 @@ export function ApplicantFollowUpWorkspace({
                         {embassyStepName && currentRow.embassyStatus !== "Submitted" && currentRow.embassyStatus !== "Stamped" && (
                           <Button
                             size="sm"
+                            disabled={isEmbassyLocked || isClearanceMedBlocked || !embassyGateResult.allowed}
+                            title={!embassyGateResult.allowed ? embassyGateResult.reason : undefined}
                             onClick={async () => {
+                              if (!embassyGateResult.allowed) {
+                                toast.error("Embassy Submission Blocked", { description: embassyGateResult.reason });
+                                return;
+                              }
                               try {
                                 await submitEmbassyStepV2(embassyStepName);
                                 toast.success("Submitted to Embassy successfully");
@@ -3891,7 +4061,10 @@ export function ApplicantFollowUpWorkspace({
                                 toast.error(formatCleanErrorMessage(err));
                               }
                             }}
-                            className="h-6.5 sm:h-7 px-2 text-xs bg-teal-700 hover:bg-teal-800 text-white font-semibold cursor-pointer"
+                            className={cn(
+                              "h-6.5 sm:h-7 px-2 text-xs bg-teal-700 hover:bg-teal-800 text-white font-semibold",
+                              (isEmbassyLocked || isClearanceMedBlocked || !embassyGateResult.allowed) ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
+                            )}
                           >
                             Submit to Embassy
                           </Button>
@@ -3901,6 +4074,21 @@ export function ApplicantFollowUpWorkspace({
                         <Button
                           size="sm"
                           onClick={() => {
+                            const stampGate = checkClearanceOperationGate({
+                              action: "stamp",
+                              stepType: isSaudiCorridor ? "Embassy" : "Kuwait Embassy",
+                              destinationCountry: country,
+                              placement: currentRow.plc,
+                              applicant: currentRow.applicant,
+                              step: currentRow.embassy,
+                              allSteps: cardAllSteps,
+                              wakalaStatus: currentRow.wakalaStatus || (currentRow.embassy as any)?.wakala_status,
+                              authUser,
+                            });
+                            if (!stampGate.allowed) {
+                              toast.error("Cannot Stamp Embassy Step", { description: stampGate.reason });
+                              return;
+                            }
                             setEmbassyVisaNumber(embassyVisaNumberVal || currentRow.visaNumber || "");
                             setEmbassyVisaIssueDate(embassyVisaIssueDateVal || currentRow.visaIssueDate || new Date().toISOString().split("T")[0]);
                             const exp = new Date();
@@ -3908,12 +4096,18 @@ export function ApplicantFollowUpWorkspace({
                             setEmbassyVisaExpiryDate(embassyVisaExpiryDateVal || currentRow.visaDeadline || exp.toISOString().split("T")[0]);
                             setIsEmbassyStampOpen(true);
                           }}
-                          disabled={isEmbassyStamped || isFinishingEmbassy}
+                          disabled={isEmbassyStamped || isFinishingEmbassy || isEmbassyLocked || isClearanceMedBlocked}
                           className={cn(
                             "h-6.5 sm:h-7 px-2.5 text-xs font-semibold shadow-sm bg-emerald-700 hover:bg-emerald-800 text-white",
-                            isEmbassyStamped ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
+                            (isEmbassyStamped || isEmbassyLocked || isClearanceMedBlocked) ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
                           )}
-                          title={isEmbassyStamped ? "Embassy stage already finished (Stamped)" : "Officially finish the Embassy stage"}
+                          title={
+                            isEmbassyStamped
+                              ? "Embassy stage already finished (Stamped)"
+                              : !embassyGateResult.allowed
+                              ? embassyGateResult.reason
+                              : "Officially finish the Embassy stage"
+                          }
                         >
                           <CheckCircle2 className="h-3 w-3 mr-1" />
                           <span>Finish stage</span>
@@ -4109,8 +4303,20 @@ export function ApplicantFollowUpWorkspace({
                         <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
                           Medical 2 Result
                         </Label>
-                        {canEditMedical && placementName && !isPlacementDeparted ? (
-                          <select
+                        {isMedical2ExemptForGender(
+                          currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
+                        ) ? (
+                          currentRow.medical2Status === "UNFIT" ? (
+                            <div className="h-7 sm:h-7.5 px-2 rounded-md border bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-500 flex items-center justify-between font-bold">
+                              <span>UNFIT (Blocks Departure)</span>
+                            </div>
+                          ) : (
+                            <div className="h-7 sm:h-7.5 px-2 rounded-md border bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 flex items-center justify-between font-semibold">
+                              <span>Not Required (Male)</span>
+                            </div>
+                          )
+                        ) : canEditMedical && placementName && !isPlacementDeparted ? (
+                          <Select
                             value={currentRow.medical2Status === "FIT" || currentRow.medical2Status === "UNFIT" ? currentRow.medical2Status : "Pending"}
                             disabled={isTicketLocked}
                             onChange={async (e) => {
@@ -4131,19 +4337,18 @@ export function ApplicantFollowUpWorkspace({
                               }
                             }}
                             className={cn(
-                              "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold cursor-pointer",
-                              isTicketLocked && "opacity-60 cursor-not-allowed",
+                              "h-7 sm:h-7.5 px-2 text-xs font-bold",
                               currentRow.medical2Status === "FIT"
                                 ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500"
                                 : currentRow.medical2Status === "UNFIT"
                                 ? "bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-500"
-                                : "bg-white dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
+                                : ""
                             )}
                           >
                             <option value="Pending">Pending</option>
                             <option value="FIT">FIT</option>
                             <option value="UNFIT">UNFIT</option>
-                          </select>
+                          </Select>
                         ) : (
                           <div className={cn(
                             "h-7 sm:h-7.5 px-2 rounded-md border flex items-center justify-between font-semibold",
@@ -4183,7 +4388,7 @@ export function ApplicantFollowUpWorkspace({
                           )}
                         </div>
                         {canEditDeparture && placementName && !isPlacementDeparted ? (
-                          <select
+                          <Select
                             value={
                               currentRow.departureStatus === "Departed" ||
                               currentRow.departureStatus === "Local return" ||
@@ -4195,7 +4400,10 @@ export function ApplicantFollowUpWorkspace({
                             onChange={async (e) => {
                               if (isTicketLocked || savingField.departureStatus || isFinishingDepart) return;
                               const val = e.target.value;
-                              if (val === "Departed" && currentRow.medical2Status === "UNFIT") {
+                              const isMed2ExemptRow = isMedical2ExemptForGender(
+                                currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
+                              );
+                              if (val === "Departed" && !isMed2ExemptRow && currentRow.medical2Status === "UNFIT") {
                                 toast.error("Candidate cannot be departed because Medical 2 result is UNFIT.");
                                 return;
                               }
@@ -4217,21 +4425,32 @@ export function ApplicantFollowUpWorkspace({
                               }
                             }}
                             className={cn(
-                              "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold cursor-pointer",
-                              (isTicketLocked || savingField.departureStatus || isFinishingDepart) && "opacity-60 cursor-not-allowed",
+                              "h-7 sm:h-7.5 px-2 text-xs font-bold",
                               savedField.departureStatus && "border-emerald-500 ring-1 ring-emerald-500/20",
                               currentRow.departureStatus === "Departed"
                                 ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500"
-                                : "bg-white dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
+                                : ""
                             )}
                           >
                             <option value="Pending">Pending</option>
-                            <option value="Departed" disabled={currentRow.medical2Status === "UNFIT"}>
-                              Departed{currentRow.medical2Status === "UNFIT" ? " (Blocked - Medical 2 UNFIT)" : ""}
+                            <option
+                              value="Departed"
+                              disabled={
+                                !isMedical2ExemptForGender(
+                                  currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
+                                ) && currentRow.medical2Status === "UNFIT"
+                              }
+                            >
+                              Departed
+                              {!isMedical2ExemptForGender(
+                                currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
+                              ) && currentRow.medical2Status === "UNFIT"
+                                ? " (Blocked - Medical 2 UNFIT)"
+                                : ""}
                             </option>
                             <option value="Local return">Local return</option>
                             <option value="International return">International return</option>
-                          </select>
+                          </Select>
                         ) : (
                           <div className={cn(
                             "h-7 sm:h-7.5 px-2 rounded-md border flex items-center justify-between font-semibold",
@@ -4311,14 +4530,40 @@ export function ApplicantFollowUpWorkspace({
                   </div>
 
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    {canEditDeparture && placementName && (
+                    {canEditDeparture && placementName && (() => {
+                      const rowGender =
+                        currentRow.gender ||
+                        currentRow.applicant?.gender ||
+                        (currentRow.plc as any)?.applicant_gender ||
+                        (currentRow.plc as any)?.gender;
+                      const effTicket = ticketNumberVal.trim() || (currentRow.ticketNumber && currentRow.ticketNumber !== "—" ? currentRow.ticketNumber : "");
+                      const effFlightDate =
+                        flightDateVal.trim() ||
+                        (currentRow.flightDate && currentRow.flightDate !== "—" ? currentRow.flightDate : "") ||
+                        String((currentRow.plc as any)?.flight_date || "").split(" ")[0];
+                      const depGate = checkConfirmDepartureGate({
+                        placement: { ...(currentRow.plc || {}), status: currentRow.placementStatus || currentRow.plc?.status },
+                        gender: rowGender,
+                        ticketNumber: effTicket,
+                        flightDate: effFlightDate,
+                        medical2Status: currentRow.medical2Status,
+                        authUser,
+                      });
+                      const rescheduleGate = checkRescheduleGate({
+                        placement: { ...(currentRow.plc || {}), status: currentRow.placementStatus || currentRow.plc?.status },
+                        ticketNumber: effTicket,
+                        flightDate: effFlightDate,
+                        authUser,
+                      });
+                      const finishBlocked = isTicketLocked || isDepartureConfirmedFinished || isFinishingDepart || !depGate.allowed;
+                      return (
                       <>
                         {/* Finish stage button */}
                         <Button
                           size="sm"
                           onClick={() => {
-                            if (currentRow.medical2Status === "UNFIT") {
-                              toast.error("Candidate cannot be departed because Medical 2 result is UNFIT.");
+                            if (!depGate.allowed) {
+                              toast.error(depGate.reason || "Cannot confirm departure.");
                               return;
                             }
                             setSelectedFlightOutcome(
@@ -4329,43 +4574,46 @@ export function ApplicantFollowUpWorkspace({
                             setDepartureRemark("");
                             setIsConfirmDepartOpen(true);
                           }}
-                          disabled={isTicketLocked || isDepartureConfirmedFinished || isFinishingDepart || currentRow.medical2Status === "UNFIT"}
+                          disabled={finishBlocked}
                           className={cn(
                             "h-6.5 sm:h-7 px-2.5 text-xs font-semibold shadow-sm bg-emerald-700 hover:bg-emerald-800 text-white",
-                            (isTicketLocked || isDepartureConfirmedFinished || currentRow.medical2Status === "UNFIT") ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
+                            finishBlocked ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
                           )}
                           title={
-                            currentRow.medical2Status === "UNFIT"
-                              ? "Departure blocked: Medical 2 result is UNFIT"
-                              : isTicketLocked
+                            isTicketLocked
                               ? "Stage locked until Embassy is Stamped"
                               : isDepartureConfirmedFinished
                               ? "Departure stage already finished"
+                              : !depGate.allowed
+                              ? depGate.reason
                               : "Officially finish the Departure stage"
                           }
                         >
                           <CheckCircle2 className="h-3 w-3 mr-1" />
                           <span>Finish stage</span>
                         </Button>
-                        {currentRow.ticketNumber && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={isTicketLocked}
-                            onClick={() => {
-                              setNewFlightDate("");
-                              setNewFlightTime("10:00");
-                              setFlightRescheduleReason("");
-                              setIsFlightRescheduleOpen(true);
-                            }}
-                            className={cn(
-                              "h-6.5 sm:h-7 px-2 text-xs border-slate-300 dark:border-zinc-700 font-semibold",
-                              isTicketLocked ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
-                            )}
-                          >
-                            Reschedule
-                          </Button>
-                        )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={isTicketLocked || !rescheduleGate.allowed}
+                          title={!rescheduleGate.allowed ? rescheduleGate.reason : "Reschedule flight"}
+                          onClick={() => {
+                            if (!rescheduleGate.allowed) {
+                              toast.error(rescheduleGate.reason || "Cannot reschedule flight.");
+                              return;
+                            }
+                            setNewFlightDate("");
+                            setNewFlightTime("10:00");
+                            setFlightRescheduleReason("");
+                            setIsFlightRescheduleOpen(true);
+                          }}
+                          className={cn(
+                            "h-6.5 sm:h-7 px-2 text-xs border-slate-300 dark:border-zinc-700 font-semibold",
+                            (isTicketLocked || !rescheduleGate.allowed) ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
+                          )}
+                        >
+                          Reschedule
+                        </Button>
 
                         <UndoLastStepButton
                           doctype="Placement"
@@ -4376,7 +4624,8 @@ export function ApplicantFollowUpWorkspace({
                           className="h-6.5 sm:h-7 text-xs"
                         />
                       </>
-                    )}
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
@@ -4385,6 +4634,7 @@ export function ApplicantFollowUpWorkspace({
             </div>
           </div>
 
+          <MusanedCaseFieldsCard placement={currentRow.plc} compact />
 
         </div>
       </div>
@@ -4746,7 +4996,7 @@ export function ApplicantFollowUpWorkspace({
             <DialogDescription className="text-xs text-slate-500">
               Officially finish the Te&apos;shir / Injaz clearance stage for candidate{" "}
               <strong className="text-slate-900 dark:text-zinc-100 font-semibold">{currentRow.fullName}</strong>.
-              This marks the clearance step complete on the backend pipeline and satisfies requirements for Embassy submission.
+              This marks the clearance step complete and satisfies requirements for Embassy submission.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2 text-xs">
@@ -4760,7 +5010,7 @@ export function ApplicantFollowUpWorkspace({
               <div className="flex items-center justify-between">
                 <span className="text-slate-600 dark:text-zinc-400">Payment Status:</span>
                 <span className="font-semibold text-slate-900 dark:text-white">
-                  {(currentRow.injaz as any)?.injaz_payment_status || "Paid"}
+                  {normalizedInjazPayment}
                 </span>
               </div>
             </div>
@@ -4771,10 +5021,15 @@ export function ApplicantFollowUpWorkspace({
             </Button>
             <Button
               size="sm"
-              disabled={isFinishingTeshir}
+              disabled={isFinishingTeshir || !taeshirCompleteGateResult.allowed}
+              title={!taeshirCompleteGateResult.allowed ? taeshirCompleteGateResult.reason : undefined}
               onClick={async () => {
                 if (!injazStepName) {
                   toast.error("Te'shir clearance step record not found.");
+                  return;
+                }
+                if (!taeshirCompleteGateResult.allowed) {
+                  toast.error("Action Blocked", { description: taeshirCompleteGateResult.reason });
                   return;
                 }
                 try {
@@ -4824,21 +5079,21 @@ export function ApplicantFollowUpWorkspace({
             <DialogDescription className="text-xs text-slate-500">
               Officially finish the Telesign clearance stage for Kuwait candidate{" "}
               <strong className="text-slate-900 dark:text-zinc-100 font-semibold">{currentRow.fullName}</strong>.
-              This completes the clearance step on the backend pipeline and satisfies requirements for Kuwait Embassy submission.
+              This completes the clearance step and satisfies requirements for Kuwait Embassy submission.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2 text-xs">
             <div className="space-y-1">
               <Label className="text-xs font-semibold">Telesign Status</Label>
-              <select
+              <Select
                 value={telesignStatusVal}
                 onChange={(e) => setTelesignStatusVal(e.target.value)}
-                className="w-full h-8 px-2 text-xs border rounded-md font-bold bg-white dark:bg-[#16161d]"
+                className="h-8 text-xs font-bold"
               >
                 <option value="Complete">Complete</option>
                 <option value="In Progress">In Progress</option>
                 <option value="Pending">Pending</option>
-              </select>
+              </Select>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
@@ -5108,24 +5363,25 @@ export function ApplicantFollowUpWorkspace({
                   toast.error("Embassy clearance step record not found.");
                   return;
                 }
+                const stampGate = checkClearanceOperationGate({
+                  action: "stamp",
+                  stepType: isSaudiCorridor ? "Embassy" : "Kuwait Embassy",
+                  destinationCountry: country,
+                  placement: currentRow.plc,
+                  applicant: currentRow.applicant,
+                  step: currentRow.embassy,
+                  allSteps: cardAllSteps,
+                  wakalaStatus: currentRow.wakalaStatus || (currentRow.embassy as any)?.wakala_status,
+                  authUser,
+                });
+                if (!stampGate.allowed) {
+                  toast.error("Cannot Stamp Embassy Step", {
+                    description: stampGate.reason,
+                  });
+                  return;
+                }
                 try {
                   setIsFinishingEmbassy(true);
-
-                  // PREREQUISITE AUTO-COMPLETION FIX:
-                  // The Frappe backend requires the Taeshir step to be in a complete state before Embassy can be stamped.
-                  // If injazStepName exists and is still Pending or In Progress, complete it first!
-                  if (
-                    injazStepName &&
-                    currentRow.injaz?.status !== "Complete" &&
-                    currentRow.injaz?.status !== "Issued" &&
-                    currentRow.injaz?.status !== "Approved"
-                  ) {
-                    try {
-                      await completeClearanceStepV2(injazStepName);
-                    } catch (e) {
-                      console.warn("Auto-completing prerequisite Te'shir step:", e);
-                    }
-                  }
 
                   await stampEmbassyStepV2(embassyStepName, embassyVisaNumber);
                   if (placementName) {
@@ -5510,7 +5766,9 @@ export function ApplicantFollowUpWorkspace({
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2 text-xs">
-            {currentRow.medical2Status === "UNFIT" && (
+            {!isMedical2ExemptForGender(
+              currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
+            ) && currentRow.medical2Status === "UNFIT" && (
               <div className="p-2.5 rounded-md bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/40 text-rose-800 dark:text-rose-300 text-xs flex items-center gap-2">
                 <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
                 <span>Departure blocked: Candidate Medical 2 result is UNFIT. Workflow rules prevent departure of an UNFIT candidate.</span>
@@ -5518,21 +5776,27 @@ export function ApplicantFollowUpWorkspace({
             )}
             <div className="space-y-1">
               <Label className="text-xs font-semibold">Departure Outcome *</Label>
-              <select
+              <Select
                 value={selectedFlightOutcome}
                 onChange={(e) => setSelectedFlightOutcome(e.target.value)}
-                className="w-full h-8 px-2 text-xs border rounded-md bg-white dark:bg-[#16161d] font-bold"
+                className="h-8 text-xs font-bold"
               >
-                {DEPARTURE_OUTCOMES.map((out) => (
+                {DEPARTURE_OUTCOMES.map((out) => {
+                  const med2Blocked =
+                    !isMedical2ExemptForGender(
+                      currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
+                    ) && currentRow.medical2Status === "UNFIT";
+                  return (
                   <option
                     key={out}
                     value={out}
-                    disabled={out === "Departed" && currentRow.medical2Status === "UNFIT"}
+                    disabled={out === "Departed" && med2Blocked}
                   >
-                    {out}{out === "Departed" && currentRow.medical2Status === "UNFIT" ? " (Blocked - Medical 2 UNFIT)" : ""}
+                    {out}{out === "Departed" && med2Blocked ? " (Blocked - Medical 2 UNFIT)" : ""}
                   </option>
-                ))}
-              </select>
+                  );
+                })}
+              </Select>
             </div>
           </div>
           <DialogFooter>
@@ -5541,13 +5805,24 @@ export function ApplicantFollowUpWorkspace({
             </Button>
             <Button
               size="sm"
-              disabled={isFinishingDepart || (selectedFlightOutcome === "Departed" && currentRow.medical2Status === "UNFIT")}
+              disabled={
+                isFinishingDepart ||
+                (selectedFlightOutcome === "Departed" &&
+                  !isMedical2ExemptForGender(
+                    currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
+                  ) &&
+                  currentRow.medical2Status === "UNFIT")
+              }
               onClick={async () => {
                 if (!placementName) {
                   toast.error("Candidate placement record not found.");
                   return;
                 }
-                if (selectedFlightOutcome === "Departed" && currentRow.medical2Status === "UNFIT") {
+                const med2Blocked =
+                  !isMedical2ExemptForGender(
+                    currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
+                  ) && currentRow.medical2Status === "UNFIT";
+                if (selectedFlightOutcome === "Departed" && med2Blocked) {
                   toast.error("Cannot depart candidate: Medical 2 result is UNFIT.");
                   return;
                 }

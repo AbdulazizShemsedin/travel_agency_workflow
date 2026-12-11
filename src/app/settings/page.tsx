@@ -37,6 +37,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useAuth } from "@/components/providers/AuthProvider";
@@ -319,11 +320,23 @@ export default function SettingsPage() {
     whatsapp_phone_number_id: string;
     whatsapp_access_token: string;
     contract_age_threshold_days: number;
+    passport_expiry_reminders_enabled: boolean;
+    passport_expiry_reminder_days: string;
+    passport_expiry_reminder_roles: string;
+    contract_end_reminders_enabled: boolean;
+    contract_end_reminder_days: string;
+    contract_end_reminder_roles: string;
   }>({
     vapid_claims_email: "",
     whatsapp_phone_number_id: "",
     whatsapp_access_token: "",
-    contract_age_threshold_days: 7,
+    contract_age_threshold_days: 30,
+    passport_expiry_reminders_enabled: false,
+    passport_expiry_reminder_days: "180,90,60,30",
+    passport_expiry_reminder_roles: "",
+    contract_end_reminders_enabled: false,
+    contract_end_reminder_days: "60,30,7",
+    contract_end_reminder_roles: "",
   });
 
   const [isRegeneratingVapid, setIsRegeneratingVapid] = React.useState(false);
@@ -332,11 +345,29 @@ export default function SettingsPage() {
 
   React.useEffect(() => {
     if (notifSettings) {
+      const toRoleText = (val: unknown) =>
+        Array.isArray(val) ? val.join(", ") : String(val || "");
       setNotifForm({
         vapid_claims_email: notifSettings.vapid_claims_email || "",
         whatsapp_phone_number_id: notifSettings.whatsapp_phone_number_id || "",
         whatsapp_access_token: "",
-        contract_age_threshold_days: notifSettings.contract_age_threshold_days || 7,
+        contract_age_threshold_days: notifSettings.contract_age_threshold_days || 30,
+        passport_expiry_reminders_enabled: Boolean(
+          Number(notifSettings.passport_expiry_reminders_enabled ?? 0)
+        ),
+        passport_expiry_reminder_days:
+          String(notifSettings.passport_expiry_reminder_days ?? "180,90,60,30"),
+        passport_expiry_reminder_roles: toRoleText(
+          notifSettings.passport_expiry_reminder_roles
+        ),
+        contract_end_reminders_enabled: Boolean(
+          Number(notifSettings.contract_end_reminders_enabled ?? 0)
+        ),
+        contract_end_reminder_days:
+          String(notifSettings.contract_end_reminder_days ?? "60,30,7"),
+        contract_end_reminder_roles: toRoleText(
+          notifSettings.contract_end_reminder_roles
+        ),
       });
     }
   }, [notifSettings]);
@@ -346,10 +377,31 @@ export default function SettingsPage() {
       if (notifForm.contract_age_threshold_days < 1) {
         throw new Error("Contract age threshold must be at least 1 day.");
       }
+      const formatRolesPayload = (raw: string, original: unknown) => {
+        const trimmed = raw.trim();
+        if (Array.isArray(original)) {
+          return trimmed
+            ? trimmed.split(",").map((s) => s.trim()).filter(Boolean)
+            : [];
+        }
+        return trimmed;
+      };
       const payload: any = {
         vapid_claims_email: notifForm.vapid_claims_email,
         whatsapp_phone_number_id: notifForm.whatsapp_phone_number_id,
         contract_age_threshold_days: notifForm.contract_age_threshold_days,
+        passport_expiry_reminders_enabled: notifForm.passport_expiry_reminders_enabled ? 1 : 0,
+        passport_expiry_reminder_days: notifForm.passport_expiry_reminder_days.trim(),
+        passport_expiry_reminder_roles: formatRolesPayload(
+          notifForm.passport_expiry_reminder_roles,
+          notifSettings?.passport_expiry_reminder_roles
+        ),
+        contract_end_reminders_enabled: notifForm.contract_end_reminders_enabled ? 1 : 0,
+        contract_end_reminder_days: notifForm.contract_end_reminder_days.trim(),
+        contract_end_reminder_roles: formatRolesPayload(
+          notifForm.contract_end_reminder_roles,
+          notifSettings?.contract_end_reminder_roles
+        ),
       };
       if (notifForm.whatsapp_access_token && notifForm.whatsapp_access_token.trim()) {
         payload.whatsapp_access_token = notifForm.whatsapp_access_token.trim();
@@ -389,9 +441,15 @@ export default function SettingsPage() {
     setIsSendingTestPush(true);
     try {
       const res = await sendTestPushV2();
-      toast.success("Test Push Dispatched", {
-        description: res.error || `Test notification dispatched (status: ${res.status}).`,
-      });
+      if (res?.error || res?.status === "failed" || res?.status === "no_subscriptions") {
+        toast.error("Test Push Not Delivered", {
+          description: res.error || `Push delivery returned status: ${res.status || "failed"}.`,
+        });
+      } else {
+        toast.success("Test Push Dispatched", {
+          description: `Test notification dispatched (status: ${res.status || "sent"}).`,
+        });
+      }
     } catch (err: any) {
       toast.error("Test Push Failed", {
         description: formatCleanErrorMessage(err) || "Failed to dispatch test push.",
@@ -995,27 +1053,27 @@ export default function SettingsPage() {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-1">
                       <Label className="text-xs font-semibold">FX Update Mode</Label>
-                      <select
+                      <Select
                         value={fxMode}
                         onChange={(e) => setFxMode(e.target.value as any)}
-                        className="w-full h-8 text-xs border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded-md px-2 font-medium"
+                        className="h-8 text-xs font-medium"
                       >
                         <option value="Global">Global (Automated Fetching)</option>
                         <option value="Custom">Custom (Manual Staff Rate Setting)</option>
-                      </select>
+                      </Select>
                     </div>
 
                     <div className="space-y-1">
                       <Label className="text-xs font-semibold">Fetch Interval</Label>
-                      <select
+                      <Select
                         value={fetchInterval}
                         onChange={(e) => setFetchInterval(e.target.value)}
-                        className="w-full h-8 text-xs border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded-md px-2 font-medium"
+                        className="h-8 text-xs font-medium"
                       >
                         <option value="Daily">Daily</option>
                         <option value="Hourly">Hourly</option>
                         <option value="Manual">Manual Only</option>
-                      </select>
+                      </Select>
                     </div>
                   </div>
 
@@ -1044,17 +1102,19 @@ export default function SettingsPage() {
                     <div className="p-4 bg-slate-50 dark:bg-zinc-800/40 rounded-lg border border-slate-200 dark:border-zinc-700 space-y-3">
                       <div className="text-xs font-bold text-slate-900 dark:text-white">Set Custom Exchange Rate to Birr</div>
                       <div className="flex flex-wrap items-center gap-3">
-                        <select
-                          value={customCurrency}
-                          onChange={(e) => setCustomCurrency(e.target.value as any)}
-                          className="h-8 text-xs border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded-md px-2 font-semibold"
-                        >
-                          <option value="SAR">SAR (Saudi Riyal)</option>
-                          <option value="USD">USD (US Dollar)</option>
-                          <option value="KWD">KWD (Kuwaiti Dinar)</option>
-                          <option value="AED">AED (UAE Dirham)</option>
-                          <option value="QAR">QAR (Qatari Riyal)</option>
-                        </select>
+                        <div className="w-44">
+                          <Select
+                            value={customCurrency}
+                            onChange={(e) => setCustomCurrency(e.target.value as any)}
+                            className="h-8 text-xs font-semibold"
+                          >
+                            <option value="SAR">SAR (Saudi Riyal)</option>
+                            <option value="USD">USD (US Dollar)</option>
+                            <option value="KWD">KWD (Kuwaiti Dinar)</option>
+                            <option value="AED">AED (UAE Dirham)</option>
+                            <option value="QAR">QAR (Qatari Riyal)</option>
+                          </Select>
+                        </div>
                         <Input
                           type="number"
                           step="0.0001"
@@ -1187,6 +1247,136 @@ export default function SettingsPage() {
                 </div>
               </div>
 
+              {/* Automated Document Expiry Reminders (Off by default) */}
+              <div className="rounded-lg border border-slate-200 dark:border-[#24242c] bg-slate-50/70 dark:bg-zinc-900/40 p-4 space-y-4">
+                <div>
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">
+                    Document Expiry Reminders
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                    Optional automated reminders for upcoming passport expirations and contract end dates (off by default).
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Passport Expiry Reminders */}
+                  <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#141418] p-3 space-y-2.5">
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <div>
+                        <span className="text-xs font-semibold text-slate-800 dark:text-zinc-100 block">
+                          Passport Expiry Reminders
+                        </span>
+                        <span className="text-[10px] text-slate-500 dark:text-zinc-400">
+                          Warn staff before applicant passports expire
+                        </span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        aria-label="Enable passport expiry reminders"
+                        checked={notifForm.passport_expiry_reminders_enabled}
+                        onChange={(e) =>
+                          setNotifForm({
+                            ...notifForm,
+                            passport_expiry_reminders_enabled: e.target.checked,
+                          })
+                        }
+                        className="h-4 w-4 accent-emerald-700 cursor-pointer"
+                      />
+                    </label>
+                    <div className="space-y-1">
+                      <Label className="text-[11px] font-medium text-slate-600 dark:text-zinc-400">
+                        Reminder Lead Days (comma-separated)
+                      </Label>
+                      <Input
+                        value={notifForm.passport_expiry_reminder_days}
+                        onChange={(e) =>
+                          setNotifForm({
+                            ...notifForm,
+                            passport_expiry_reminder_days: e.target.value,
+                          })
+                        }
+                        placeholder="180,90,60,30"
+                        className="h-8 text-xs font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[11px] font-medium text-slate-600 dark:text-zinc-400">
+                        Recipient Roles (comma-separated)
+                      </Label>
+                      <Input
+                        value={notifForm.passport_expiry_reminder_roles}
+                        onChange={(e) =>
+                          setNotifForm({
+                            ...notifForm,
+                            passport_expiry_reminder_roles: e.target.value,
+                          })
+                        }
+                        placeholder="e.g. Admin, Manager, Ticketer"
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Contract End Reminders */}
+                  <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#141418] p-3 space-y-2.5">
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <div>
+                        <span className="text-xs font-semibold text-slate-800 dark:text-zinc-100 block">
+                          Contract End Reminders
+                        </span>
+                        <span className="text-[10px] text-slate-500 dark:text-zinc-400">
+                          Warn staff before placement contract end dates
+                        </span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        aria-label="Enable contract end reminders"
+                        checked={notifForm.contract_end_reminders_enabled}
+                        onChange={(e) =>
+                          setNotifForm({
+                            ...notifForm,
+                            contract_end_reminders_enabled: e.target.checked,
+                          })
+                        }
+                        className="h-4 w-4 accent-emerald-700 cursor-pointer"
+                      />
+                    </label>
+                    <div className="space-y-1">
+                      <Label className="text-[11px] font-medium text-slate-600 dark:text-zinc-400">
+                        Reminder Lead Days (comma-separated)
+                      </Label>
+                      <Input
+                        value={notifForm.contract_end_reminder_days}
+                        onChange={(e) =>
+                          setNotifForm({
+                            ...notifForm,
+                            contract_end_reminder_days: e.target.value,
+                          })
+                        }
+                        placeholder="60,30,7"
+                        className="h-8 text-xs font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[11px] font-medium text-slate-600 dark:text-zinc-400">
+                        Recipient Roles (comma-separated)
+                      </Label>
+                      <Input
+                        value={notifForm.contract_end_reminder_roles}
+                        onChange={(e) =>
+                          setNotifForm({
+                            ...notifForm,
+                            contract_end_reminder_roles: e.target.value,
+                          })
+                        }
+                        placeholder="e.g. Admin, Manager"
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
               {/* VAPID Regeneration Danger Zone */}
               <div className="p-4 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg flex items-center justify-between">
                 <div>
@@ -1265,19 +1455,21 @@ export default function SettingsPage() {
                     <Label htmlFor="corridor-country-select" className="text-xs font-semibold text-slate-700 dark:text-zinc-300 whitespace-nowrap">
                       Destination Corridor:
                     </Label>
-                    <select
-                      id="corridor-country-select"
-                      value={selectedCorridorCountry}
-                      onChange={(e) => setSelectedCorridorCountry(e.target.value)}
-                      disabled={isLoadingCorridors || saveCorridorFeesMutation.isPending}
-                      className="h-8 text-xs border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded-md px-2.5 font-bold text-slate-900 dark:text-white shadow-xs focus:ring-1 focus:ring-emerald-500"
-                    >
-                      {availableCorridorCountries.map((country) => (
-                        <option key={country} value={country}>
-                          {country}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="min-w-[160px]">
+                      <Select
+                        id="corridor-country-select"
+                        value={selectedCorridorCountry}
+                        onChange={(e) => setSelectedCorridorCountry(e.target.value)}
+                        disabled={isLoadingCorridors || saveCorridorFeesMutation.isPending}
+                        className="h-8 text-xs font-bold"
+                      >
+                        {availableCorridorCountries.map((country) => (
+                          <option key={country} value={country}>
+                            {country}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
                   </div>
 
                   {canManageCorridors && !isReadOnlyUser && (
@@ -1324,13 +1516,13 @@ export default function SettingsPage() {
                 {isLoadingSteps ? (
                   <div className="flex items-center gap-2 py-2 text-xs text-slate-500">
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
-                    <span>Loading authoritative clearance steps from backend...</span>
+                    <span>Loading workflow steps...</span>
                   </div>
                 ) : isStepsError ? (
                   <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800/50 text-xs text-red-800 dark:text-red-300 flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <AlertCircle className="h-4 w-4 text-red-600 shrink-0" />
-                      <span>Failed to load steps for {selectedCorridorCountry}: {formatCleanErrorMessage(stepsError)}</span>
+                      <span>Unable to load workflow steps for {selectedCorridorCountry}: {formatCleanErrorMessage(stepsError)}</span>
                     </div>
                     <Button
                       size="sm"
@@ -1344,7 +1536,7 @@ export default function SettingsPage() {
                 ) : corridorSteps.length === 0 ? (
                   <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
                     <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
-                    <span>No clearance steps are defined in the backend Corridor Definition for {selectedCorridorCountry}. A backend administrator must configure Corridor Steps in Frappe before fee schedules can be bound.</span>
+                    <span>No clearance steps are configured for {selectedCorridorCountry} yet. Please contact an administrator to set up workflow steps before binding fees.</span>
                   </div>
                 ) : (
                   <div className="flex flex-wrap items-center gap-2">
@@ -1416,33 +1608,33 @@ export default function SettingsPage() {
                         {activeCorridorFees.map((fee, idx) => (
                           <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-zinc-800/40">
                             <td className="py-2 px-3">
-                              <select
+                              <Select
                                 value={fee.fee_type}
                                 disabled={!canManageCorridors || isReadOnlyUser}
                                 onChange={(e) => handleUpdateCorridorFeeRow(idx, { fee_type: e.target.value })}
-                                className="h-7 text-xs border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded px-1.5 focus:ring-1 focus:ring-emerald-500"
+                                className="h-7 text-xs px-2"
                               >
                                 {allowedFeeTypes.map((ft) => (
                                   <option key={ft} value={ft}>
                                     {ft}
                                   </option>
                                 ))}
-                              </select>
+                              </Select>
                             </td>
 
                             <td className="py-2 px-3">
-                              <select
+                              <Select
                                 value={fee.step_type}
                                 disabled={!canManageCorridors || isReadOnlyUser || corridorSteps.length === 0}
                                 onChange={(e) => handleUpdateCorridorFeeRow(idx, { step_type: e.target.value })}
-                                className="h-7 text-xs border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded px-1.5 font-medium focus:ring-1 focus:ring-emerald-500"
+                                className="h-7 text-xs px-2 font-medium"
                               >
                                 {corridorSteps.map((st) => (
                                   <option key={st.step_type} value={st.step_type}>
                                     {st.title || st.step_type}
                                   </option>
                                 ))}
-                              </select>
+                              </Select>
                             </td>
 
                             <td className="py-2 px-3">
@@ -1458,18 +1650,18 @@ export default function SettingsPage() {
                             </td>
 
                             <td className="py-2 px-3">
-                              <select
+                              <Select
                                 value={fee.currency}
                                 disabled={!canManageCorridors || isReadOnlyUser}
                                 onChange={(e) => handleUpdateCorridorFeeRow(idx, { currency: e.target.value })}
-                                className="h-7 text-xs border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded px-1.5 focus:ring-1 focus:ring-emerald-500"
+                                className="h-7 text-xs px-2"
                               >
                                 {allowedCurrencies.map((c) => (
                                   <option key={c} value={c}>
                                     {c}
                                   </option>
                                 ))}
-                              </select>
+                              </Select>
                             </td>
 
                             {canManageCorridors && !isReadOnlyUser && (

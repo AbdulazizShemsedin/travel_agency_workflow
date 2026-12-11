@@ -325,7 +325,7 @@ export async function rejectClearanceStepV2(
   rejectionRemark: string,
   stepType?: string
 ): Promise<{ message?: string; [key: string]: any }> {
-  if (stepType && stepType !== "Embassy") {
+  if (stepType && stepType !== "Embassy" && stepType !== "Kuwait Embassy") {
     throw new Error("Only Embassy clearance steps can be rejected.");
   }
   return rejectEmbassyStepV2(clearanceStepName, rejectionRemark);

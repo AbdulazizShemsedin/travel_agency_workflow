@@ -6,7 +6,6 @@ export * from "./client";
 export * from "./auth";
 export * from "./applicants";
 export * from "./placements";
-export * from "./portal";
 export * from "./corridor";
 export * from "./clearance";
 export * from "./finance";

@@ -18,8 +18,6 @@ export type PermissionAction =
   | "viewReports"
   | "viewAdminReports"
   | "manageContractors"
-  | "manageSelectionRequests"
-  | "accessAgentPortal"
   | "manageCommunication"
   | "viewTicketing"
   | "manageTicketing"
@@ -41,7 +39,6 @@ export const V2_CANONICAL_ROLES = [
   "Ticketer",
   "Complaint Manager",
   "Finance Manager",
-  "Foreign Agency",
   "Communication Manager",
   "Contract Parser",
   "Saudi LMIS",
@@ -87,17 +84,11 @@ export function extractRoleName(r: unknown): string {
 /**
  * Checks if the user has a specific role (exact match, case-insensitive, trimmed).
  * System Manager / Administrator always passes internal staff role checks.
- * Note: Foreign Agency is an external partner identity that cannot be spoofed by administrative role expansion.
  */
 export function hasRole(user: AuthUser | null | undefined, targetRole: string): boolean {
   if (!user) return false;
   const normalizedTarget = targetRole.trim().toLowerCase().replace(" (view)", "");
   if (!Array.isArray(user.roles)) return false;
-
-  // Foreign Agency is strictly an external contractor identity
-  if (normalizedTarget === "foreign agency") {
-    return hasExactRole(user, "Foreign Agency");
-  }
 
   const emailOrName = (user.email || user.full_name || "").toLowerCase().trim();
   if (emailOrName === "administrator") return true;
@@ -161,43 +152,6 @@ export function isAdminUser(user: AuthUser | null | undefined): boolean {
 }
 
 /**
- * Determines if a user is purely an external Foreign Agency partner without internal operational privileges.
- */
-export function isPureForeignAgency(user: AuthUser | null | undefined): boolean {
-  if (!user) return false;
-  const emailOrName = (user.email || user.full_name || "").toLowerCase().trim();
-  if (emailOrName === "administrator") return false;
-  if (user.is_internal_staff === true) return false;
-
-  const internalRoles = [
-    "system manager",
-    "administrator",
-    "manager",
-    "admin",
-    "registrar",
-    "clearance officer",
-    "ticketer",
-    "complaint manager",
-    "finance manager",
-    "communication manager",
-    "contract parser",
-    "saudi lmis",
-    "saudi taeshir",
-    "saudi embassy",
-    "kuwait lmis",
-    "kuwait telesign",
-    "kuwait embassy",
-  ];
-  const hasInternalRole = (user.roles || []).some((r) =>
-    internalRoles.includes(extractRoleName(r))
-  );
-  if (hasInternalRole) {
-    return false;
-  }
-  return hasExactRole(user, "Foreign Agency");
-}
-
-/**
  * Set of mutation actions that alter server state and require write capability.
  * A role held as read-only cannot execute any mutation action.
  */
@@ -210,7 +164,6 @@ export const MUTATION_ACTIONS = new Set<PermissionAction>([
   "manageCommission",
   "manageComplaints",
   "manageContractors",
-  "manageSelectionRequests",
   "manageTicketing",
   "manageMedical",
   "editLms",
@@ -341,15 +294,6 @@ const ACTION_ROLE_MAP: Record<PermissionAction, string[]> = {
   manageContractors: [
     "Admin",
   ],
-  manageSelectionRequests: [
-    "Admin",
-    "Manager",
-    "Registrar",
-  ],
-  accessAgentPortal: [
-    "Foreign Agency",
-    "Admin",
-  ],
   manageCommunication: [
     "Admin",
     "Manager",
@@ -366,7 +310,6 @@ const ACTION_ROLE_MAP: Record<PermissionAction, string[]> = {
     "Kuwait LMIS",
     "Kuwait Telesign",
     "Kuwait Embassy",
-    "Foreign Agency",
     "CV",
     "Medical Officer",
   ],
@@ -445,7 +388,7 @@ const ACTION_ROLE_MAP: Record<PermissionAction, string[]> = {
  *
  * Rules:
  * 1. Unauthenticated or null user -> false (Fail-closed).
- * 2. Administrator / System Manager / Admin -> true (except foreign agency portal requires Foreign Agency or explicit Admin).
+ * 2. Administrator / System Manager / Admin -> true.
  * 3. Mutation actions require that the user has at least one role in allowedRoles that is NOT in read_only_roles.
  * 4. View actions are granted if the user holds any allowed role (whether read-only or read-write).
  */
@@ -513,7 +456,6 @@ export const ROUTE_PERMISSION_MAP: Record<string, PermissionAction> = {
   "/applicants": "viewApplicants",
   "/applicants/new": "registerApplicant",
   "/past-records": "viewPastRecords",
-  "/selection-requests": "manageSelectionRequests",
   "/chat": "manageCommunication",
   "/employees": "manageUsers",
   "/contractors": "manageContractors",
@@ -521,7 +463,6 @@ export const ROUTE_PERMISSION_MAP: Record<string, PermissionAction> = {
   "/complaints": "viewComplaints",
   "/reports": "viewReports",
   "/expenses-income": "viewFinance",
-  "/agent": "accessAgentPortal",
 };
 
 /**

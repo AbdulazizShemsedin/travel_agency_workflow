@@ -14,7 +14,7 @@ async function backendServesV1(): Promise<boolean> {
   const base = (process.env.BACKEND_URL || process.env.GO_BACKEND_URL || process.env.FRAPPE_BASE_URL || process.env.NEXT_PUBLIC_FRAPPE_URL || "").replace(/\/$/, "");
   let ok = false;
   if (base) {
-    if (base.includes("railway.app") || base.includes("goagency") || Boolean(process.env.GO_BACKEND_URL)) {
+    if (Boolean(process.env.GO_BACKEND_URL)) {
       ok = true;
     } else {
       try {
@@ -241,7 +241,7 @@ export async function POST(
     if (contentType.includes("multipart/form-data") || methodPath === "upload_file") {
       const formData = await req.formData();
       const res = await fetchWithRetry(
-        `${config.url}/api/method/${methodPath}`,
+        `${config.url}/api/method/${methodPath}${req.nextUrl.search}`,
         {
           method: "POST",
           headers: config.headers,

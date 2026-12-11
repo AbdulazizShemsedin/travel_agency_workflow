@@ -233,6 +233,7 @@ export async function fetchOperationalWorkspaceDataV2(
         : placements.map((p) => ({
             name: p.applicant || p.name,
             full_name: p.full_name || "Candidate",
+            gender: (p as any).applicant_gender || (p as any).gender || "",
             passport_number: p.passport_number || "",
             photograph: p.photograph || "",
             photo_passport: p.photograph || "",
@@ -440,16 +441,20 @@ export async function fetchOperationalWorkspaceDataV2(
         continue;
       }
 
-      if (["lms", "injaz", "wakala", "embassy", "departure"].includes(streamType) && (!plc || plc.status === "Requested" || plc.status === "Cancelled")) {
+      if (["lms", "injaz", "wakala", "embassy", "departure"].includes(streamType) && (!plc || plc.status === "Cancelled")) {
         continue;
       }
 
       if (streamType === "injaz") {
         if (!injazStep) continue;
-        const hasStarted = injazStep.status !== "Pending";
-        const prevDone = Boolean((injazStep as any).previous_step_done || isLmsIssued);
-        if (!hasStarted && !prevDone) {
-          continue;
+        // CRITICAL EXCEPTION: Saudi LMIS and Taeshir run IN PARALLEL (neither waits for the other).
+        // Kuwait Telesign remains sequential after Kuwait LMIS.
+        if (isKuwait) {
+          const hasStarted = injazStep.status !== "Pending";
+          const prevDone = Boolean((injazStep as any).previous_step_done || isLmsIssued);
+          if (!hasStarted && !prevDone) {
+            continue;
+          }
         }
       } else if (streamType === "embassy") {
         const isAlreadyStampedOrBeyond =
@@ -465,7 +470,10 @@ export async function fetchOperationalWorkspaceDataV2(
         }
 
         const hasStarted = (embassyStep && embassyStep.status !== "Pending") || isAlreadyStampedOrBeyond;
-        const prevDone = Boolean((embassyStep as any)?.previous_step_done || isTeshirStepFinished);
+        const precedingDone = isKuwait
+          ? Boolean(isLmsIssued && isTeshirStepFinished)
+          : Boolean(isLmsIssued && isTeshirStepFinished);
+        const prevDone = Boolean((embassyStep as any)?.previous_step_done) || precedingDone;
         if (!hasStarted && !prevDone) {
           continue;
         }
@@ -615,6 +623,7 @@ export async function fetchOperationalWorkspaceDataV2(
           `${applicant.first_name || ""} ${applicant.last_name || ""}`.trim() ||
           applicant.name
         ).toUpperCase(),
+        gender: applicant.gender || (plc as any)?.applicant_gender || (plc as any)?.gender || "",
         passportNumber: applicant.passport_number || "—",
         phone: applicant.phone || applicant.phone_number || undefined,
         medicalStatus: resolvedMedical,

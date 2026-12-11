@@ -9,10 +9,9 @@
 
 import { requestV2 } from "./client";
 import { listApplicantsV2 } from "./applicants";
-import { listMyPlacementsV2, listPlacementsV2, listSelectionRequestsV2 } from "./placements";
+import { listPlacementsV2 } from "./placements";
 import { listUnresolvedComplaintsV2 } from "./complaints";
 import { listMyClearanceStepsV2 } from "./clearance";
-import { listMyWakalaRequestsV2 } from "./portal";
 import { hasPermission } from "@/lib/auth/permissions";
 import { AuthUser } from "@/lib/api/auth";
 
@@ -100,6 +99,11 @@ export interface V2SentNotificationItem {
   body: string;
   sent_at: string;
   delivered: boolean;
+  template?: string;
+  url?: string;
+  alert_key?: string;
+  category?: string;
+  [key: string]: any;
 }
 
 export interface V2SentNotificationsResponse {
@@ -269,35 +273,15 @@ export async function getComplianceNotificationsV2(authUser?: AuthUser | null): 
     const canAccessClearance = authUser
       ? hasPermission(authUser, "manageClearances") || hasPermission(authUser, "manageTicketing")
       : false;
-    const canManageSelectionRequests = authUser
-      ? hasPermission(authUser, "manageSelectionRequests") || hasPermission(authUser, "registerApplicant")
-      : false;
 
-    const [applicants, placements, complaints, clearanceSteps, selectionRequests] = await Promise.all([
+    const [applicants, placements, complaints, clearanceSteps] = await Promise.all([
       listApplicantsV2().catch(() => []),
       listPlacementsV2().catch(() => []),
       canManageComplaints ? listUnresolvedComplaintsV2().catch(() => []) : Promise.resolve([]),
       canAccessClearance ? listMyClearanceStepsV2().catch(() => []) : Promise.resolve([]),
-      canManageSelectionRequests ? listSelectionRequestsV2().catch(() => []) : Promise.resolve([]),
     ]);
 
     const now = new Date();
-
-    // 0. Pending Foreign Agency Selection Requests (Notifies Registrars, Managers, Admins)
-    for (const req of selectionRequests) {
-      notifications.push({
-        id: `selection-request-${req.name}`,
-        title: `Selection Request: ${req.full_name || "Candidate"}`,
-        description: `${req.agency_name || "Agency"} requested ${req.full_name || "Candidate"}${req.passport_number ? ` (${req.passport_number})` : ""} for ${req.destination_country || "abroad"}.${req.is_free_replacement ? " (Replacement)" : ""}`,
-        category: "workflow",
-        severity: "warning",
-        timestamp: req.requested_on ? req.requested_on.split("T")[0] : "Pending Review",
-        applicant_id: req.applicant,
-        applicant_name: req.full_name,
-        action_url: "/selection-requests",
-        action_label: "Review Request",
-      });
-    }
 
     // 1. WATCHDOG 1: medical_expiry_watchdog (14, 10, 7, 3, 1 days before Applicant.medical_expiry_date)
     for (const app of applicants) {
@@ -480,87 +464,6 @@ export async function getComplianceNotificationsV2(authUser?: AuthUser | null): 
     }
   } catch (err) {
     console.error("V2 Compliance notifications fetch error:", err);
-  }
-
-  return notifications;
-}
-
-/**
- * Dynamically computes Foreign Agency portal-isolated notifications.
- * Never exposes internal staff tasks, internal applicant records, or internal system URLs.
- */
-export async function getForeignAgencyNotificationsV2(contractorName?: string): Promise<V2AppNotification[]> {
-  const notifications: V2AppNotification[] = [];
-
-  try {
-    const [wakalaRequests, placements] = await Promise.all([
-      listMyWakalaRequestsV2(contractorName).catch(() => []),
-      // The agency's own placements; the staff list (list_placements) refuses agencies with 403.
-      listMyPlacementsV2(contractorName).catch(() => []),
-    ]);
-
-    // 1. Pending Wakala Requests
-    for (const req of wakalaRequests) {
-      const candidateName = req.full_name || req.applicant_name || "Candidate";
-      notifications.push({
-        id: `agency-wakala-${req.clearance_step_name || req.name || req.placement_name || req.passport_number || req.applicant_name || "pending"}`,
-        title: `Wakala Authorization Required: ${candidateName}`,
-        description: `Placement ${req.placement_name || "Pending"} requires Wakala authorization (Passport: ${req.passport_number || "N/A"}) ahead of Monday Embassy cutoff.`,
-        category: "workflow",
-        severity: "urgent",
-        timestamp: "Action Required",
-        applicant_id: req.applicant_name,
-        applicant_name: candidateName,
-        action_url: "/agent/wakala",
-        action_label: "Review Wakala",
-      });
-    }
-
-    // 2. Reserved candidates awaiting bilateral contract upload or internal confirmation
-    for (const plc of placements) {
-      if ((plc as any).request_denied === 1) {
-        notifications.push({
-          id: `agency-denied-${plc.name}`,
-          title: `Candidate Unavailable: ${plc.applicant_name || plc.applicant}`,
-          description: "Unavailable. Please select another candidate from the candidate pool.",
-          category: "workflow",
-          severity: "warning",
-          timestamp: "Unavailable",
-          applicant_id: plc.applicant,
-          applicant_name: plc.applicant_name,
-          action_url: "/agent",
-          action_label: "Select Another",
-        });
-      } else if (plc.status === "Requested") {
-        notifications.push({
-          id: `agency-requested-${plc.name}`,
-          title: `Selection Request Pending: ${plc.applicant_name || plc.applicant}`,
-          description: "Your selection request is awaiting review by the agency office.",
-          category: "workflow",
-          severity: "info",
-          timestamp: "Awaiting Confirmation",
-          applicant_id: plc.applicant,
-          applicant_name: plc.applicant_name,
-          action_url: "/agent/reserved",
-          action_label: "View Status",
-        });
-      } else if (plc.status === "Selected" && !plc.contract_signed_date) {
-        notifications.push({
-          id: `agency-contract-${plc.name}`,
-          title: `Contract Upload Required: ${plc.applicant_name || plc.applicant}`,
-          description: `Placement ${plc.name} for ${plc.applicant_name || plc.applicant} is confirmed. Bilateral employment contract upload required to advance to corridor clearance.`,
-          category: "workflow",
-          severity: "warning",
-          timestamp: plc.selection_date || "Pending Upload",
-          applicant_id: plc.applicant,
-          applicant_name: plc.applicant_name,
-          action_url: "/agent/reserved",
-          action_label: "Upload Contract",
-        });
-      }
-    }
-  } catch (err) {
-    console.error("V2 Foreign Agency notifications fetch error:", err);
   }
 
   return notifications;

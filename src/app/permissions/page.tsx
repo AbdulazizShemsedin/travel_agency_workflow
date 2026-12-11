@@ -151,7 +151,7 @@ export default function PermissionsPage() {
       <div className="flex items-start gap-2.5 p-3 rounded-xl border border-blue-200 dark:border-blue-900/40 bg-blue-50/50 dark:bg-blue-950/20 text-xs text-blue-900 dark:text-blue-300">
         <Info className="h-4 w-4 shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
         <p className="text-[11px] leading-relaxed">
-          This table reflects the backend RBAC access control configuration. Changes to role capabilities require deployment updates by system engineering.
+          This table summarizes which actions each role is allowed to perform in the system.
         </p>
       </div>
 

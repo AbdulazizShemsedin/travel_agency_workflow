@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-import { syncSelectionQueryCaches } from "../src/lib/api/v2/portal";
+import { syncSelectionQueryCaches } from "../src/lib/api/v2/placements";
 import {
   resolvePlacementDocumentReadiness,
   advancePlacementToProcessingWithMedicalSyncV2,
@@ -407,10 +407,6 @@ describe("Reactive Selection Refresh, Kuwait eVisa Processing Gate, and Save Red
       path.join(root, "src/components/applicant/SelectForAgencyModal.tsx"),
       "utf8"
     );
-    const agentPageSrc = fs.readFileSync(
-      path.join(root, "src/app/agent/page.tsx"),
-      "utf8"
-    );
     const applicantTableSrc = fs.readFileSync(
       path.join(root, "src/components/applicant/ApplicantTable.tsx"),
       "utf8"
@@ -423,10 +419,6 @@ describe("Reactive Selection Refresh, Kuwait eVisa Processing Gate, and Save Red
     assert.ok(
       selectModalSrc.includes("syncSelectionQueryCaches("),
       "SelectForAgencyModal must sync all selection caches including applicants-placement-join"
-    );
-    assert.ok(
-      agentPageSrc.includes("syncSelectionQueryCaches("),
-      "Admin discovery page (/agent) must sync selection caches including applicants-placement-join"
     );
     assert.ok(
       applicantTableSrc.includes("refetchPlacementsJoin"),

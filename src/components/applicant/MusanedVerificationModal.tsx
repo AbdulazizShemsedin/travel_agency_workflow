@@ -19,7 +19,6 @@ import {
 import { updateApplicantV2 } from "@/lib/api/v2";
 import { Applicant } from "@/types/applicant";
 import { useAuth } from "@/components/providers/AuthProvider";
-import { isPureForeignAgency } from "@/lib/auth/permissions";
 import {
   Dialog,
   DialogContent,
@@ -50,9 +49,7 @@ export function MusanedVerificationModal({
   onSuccess,
 }: MusanedVerificationModalProps) {
   const queryClient = useQueryClient();
-  const { authUser } = useAuth();
-  const isForeignAgency = isPureForeignAgency(authUser);
-  const canEditMusaned = !isForeignAgency;
+  const canEditMusaned = true;
 
   const currentStatus: MusanedStatusType =
     (applicant.musaned_status as MusanedStatusType) ||
@@ -89,7 +86,7 @@ export function MusanedVerificationModal({
           is_uploaded_to_musaned: status === "Registered" ? 1 : 0,
           musaned_reference_no: referenceNo.trim(),
           musaned_uploaded_at: new Date().toISOString(),
-          musaned_registered_by: authUser?.full_name || authUser?.email || "Operations Staff",
+          musaned_registered_by: "Operations Staff",
         };
       });
       queryClient.invalidateQueries({ queryKey: ["applicant", applicant.name] });

@@ -14,7 +14,6 @@ import {
   Camera,
   UploadCloud,
   Trash2,
-  Video,
   ShieldCheck,
   ChevronDown,
   ChevronUp,
@@ -71,18 +70,29 @@ import {
   normalizeApplicantFields,
   mapEducationLevelToBackend,
   isExperiencedCountry,
-  attachVideoToApplicantV2,
-  uploadApplicantVideoV2,
 } from "@/lib/api/v2";
 import { checkApplicantUniquenessV2 } from "@/lib/api/v2/applicants";
 import { listContractorsV2 } from "@/lib/api/v2/contractors";
+import { listCorridorsV2 } from "@/lib/api/v2/settings";
+import {
+  PREDEFINED_OCCUPATIONS,
+  PREDEFINED_EXPERIENCE_COUNTRIES,
+  PREDEFINED_RELATIVE_KINSHIPS,
+  PREDEFINED_VISA_TYPES,
+  hydrateOtherSelectable,
+  resolveOtherSelectablePayload,
+  validateOtherSelectable,
+  deriveCurrencyForCountry,
+} from "@/lib/applicant/otherFields";
+import { checkApplicantRegistrationGate } from "@/lib/workflow/prerequisites";
 import { parseMRZText, ParsedPassportMRZ } from "@/lib/utils/mrzScanner";
-import { PLACE_OF_BIRTH_OPTIONS } from "@/components/agent/CandidateFilters";
+import { PLACE_OF_BIRTH_OPTIONS } from "@/lib/applicant/otherFields";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent } from "@/components/ui/card";
 import { PremiumDropzone } from "@/components/ui/PremiumDropzone";
@@ -104,7 +114,7 @@ interface ApplicantRegistrationFormProps {
   readOnly?: boolean;
 }
 
-type MediaTabType = "photo" | "full_size" | "passport" | "video";
+type MediaTabType = "photo" | "full_size" | "passport";
 
 const PASSPORT_TYPE_OPTIONS = ["Normal", "Diplomatic", "Special", "Service"] as const;
 const VISA_TYPE_OPTIONS = ["Work", "Visit", "Tourist", "Business", "Other"] as const;
@@ -191,6 +201,14 @@ export function ApplicantRegistrationForm({
   const [draftApplicantId, setDraftApplicantId] = React.useState<string | null>(
     existingApplicantId || (initialData as any)?.name || (initialData as any)?.applicant_id || null
   );
+  const [generatedApplicantId, setGeneratedApplicantId] = React.useState<string>(() =>
+    String(
+      (initialData as any)?.applicant_id ||
+        existingApplicantId ||
+        (initialData as any)?.name ||
+        ""
+    ).trim()
+  );
   const [applicantState, setApplicantState] = React.useState<string>(
     (initialData as any)?.status || (initialData as any)?.applicant_state || "Draft"
   );
@@ -201,18 +219,12 @@ export function ApplicantRegistrationForm({
     photo: false,
     full_size: false,
     passport: false,
-    video: false,
   });
   const [mediaFileNames, setMediaFileNames] = React.useState<Record<MediaTabType, string>>({
     photo: "",
     full_size: "",
     passport: "",
-    video: "",
   });
-  // The bucket is private, so a just-uploaded video previews from the browser's own copy.
-  const [videoPreviewFile, setVideoPreviewFile] = React.useState<File | null>(null);
-  // Pre-registration video queued locally until an Applicant record ID exists for /v1/applicants/{name}/video/start
-  const [pendingVideoFile, setPendingVideoFile] = React.useState<File | null>(null);
 
   // Passport Scanner & MRZ dialog states
   const [isScanningOCR, setIsScanningOCR] = React.useState(false);
@@ -254,6 +266,58 @@ export function ApplicantRegistrationForm({
     staleTime: 60_000,
   });
 
+  // Live configured destination corridors from backend
+  const { data: configuredCorridors = [] } = useQuery({
+    queryKey: ["configured-corridors"],
+    queryFn: () => listCorridorsV2(),
+    staleTime: 60_000,
+  });
+
+  const configuredCorridorNames = React.useMemo<string[]>(() => {
+    if (!Array.isArray(configuredCorridors)) return [];
+    return configuredCorridors
+      .map((c: any) => String(c?.destination_country || c?.country || c?.name || "").trim())
+      .filter(Boolean);
+  }, [configuredCorridors]);
+
+  const destinationOptions = React.useMemo<string[]>(() => {
+    const base =
+      configuredCorridorNames.length > 0
+        ? configuredCorridorNames
+        : DESTINATION_COUNTRY_OPTIONS.filter((c) => c !== "Other");
+    const unique = Array.from(new Set(base));
+    return [...unique, "Other"];
+  }, [configuredCorridorNames]);
+
+  const initialHydratedOccupation = hydrateOtherSelectable(
+    initialData?.target_job || initialData?.job_applied || "HOUSE WORKER",
+    PREDEFINED_OCCUPATIONS,
+    "OTHER"
+  );
+  const initialHydratedExperience = hydrateOtherSelectable(
+    initialData?.experience_country,
+    PREDEFINED_EXPERIENCE_COUNTRIES,
+    "Other",
+    ["", "None", "None / First Time"]
+  );
+  const initialHydratedKinship = hydrateOtherSelectable(
+    (initialData as any)?.relative_kinship || initialData?.emergency_relationship || "Mother",
+    PREDEFINED_RELATIVE_KINSHIPS,
+    "Other"
+  );
+  const initialHydratedVisaType = hydrateOtherSelectable(
+    (initialData as any)?.visa_type || "Work",
+    PREDEFINED_VISA_TYPES,
+    "Other"
+  );
+
+  const [customOccupation, setCustomOccupation] = React.useState<string>(initialHydratedOccupation.customValue);
+  const [customExperienceCountry, setCustomExperienceCountry] = React.useState<string>(initialHydratedExperience.customValue);
+  const [customRelativeKinship, setCustomRelativeKinship] = React.useState<string>(initialHydratedKinship.customValue);
+  const [customVisaType, setCustomVisaType] = React.useState<string>(initialHydratedVisaType.customValue);
+  const [requestedCorridorText, setRequestedCorridorText] = React.useState<string>("");
+  const [customOtherErrors, setCustomOtherErrors] = React.useState<Record<string, string>>({});
+
   // Initial full_name derivation
   const initFullName =
     initialData?.full_name ||
@@ -285,10 +349,9 @@ export function ApplicantRegistrationForm({
       destination_country: initialData?.destination_country || "Saudi Arabia",
       application_number:
         (initialData as any)?.application_number ||
-        (initialData as any)?.injaz_application_id ||
         (initialData as any)?.e_number ||
+        (initialData as any)?.injaz_application_id ||
         (initialData as any)?.active_placement?.injaz_application_id ||
-        draftApplicantId ||
         "",
       full_name: initFullName,
       first_name: initialData?.first_name || "",
@@ -316,23 +379,19 @@ export function ApplicantRegistrationForm({
       passport_expiry: initialData?.passport_expiry || initialData?.passport_expiry_date || "",
       place_of_issue: initialData?.place_of_issue || initialData?.passport_issue_place || "ADDIS ABABA",
       passport_type: (initialData as any)?.passport_type || "Normal",
-      job_applied: initialData?.job_applied || initialData?.target_job || "HOUSE WORKER",
+      job_applied: initialHydratedOccupation.selectValue || "HOUSE WORKER",
       target_job: initialData?.target_job || initialData?.job_applied || "HOUSE WORKER",
       highest_education: mapEducationLevelToBackend((initialData as any)?.qualification || initialData?.highest_education || initialData?.education) || "High School",
       education: mapEducationLevelToBackend((initialData as any)?.qualification || initialData?.education || initialData?.highest_education) || "High School",
       qualification: mapEducationLevelToBackend((initialData as any)?.qualification || initialData?.education || initialData?.highest_education) || "High School",
       monthly_salary: initialData?.monthly_salary || (initialData?.salary_amount ? String(initialData.salary_amount) : (initialData?.experience_country && isExperiencedCountry(initialData.experience_country) ? "1200" : "1000")),
       salary_amount: initialData?.salary_amount || (initialData?.monthly_salary ? Number(initialData.monthly_salary) : (initialData?.experience_country && isExperiencedCountry(initialData.experience_country) ? 1200 : 1000)),
-      salary_currency: initialData?.salary_currency || "SAR",
+      salary_currency: initialData?.salary_currency || deriveCurrencyForCountry(initialData?.destination_country || "Saudi Arabia"),
       photograph: initialData?.photograph || initialData?.photo_passport || initialData?.profile_photo_url || "",
       photo_passport: initialData?.photo_passport || initialData?.photograph || initialData?.profile_photo_url || "",
       profile_photo_url: initialData?.profile_photo_url || initialData?.photograph || "",
       photo_full_body: initialData?.photo_full_body || "",
       passport_scan: initialData?.passport_scan || "",
-      experience_video: (initialData as any)?.experience_video || "",
-      video_url: (initialData as any)?.experience_video || initialData?.video_url || (initialData as any)?.intro_video || (initialData as any)?.video || "",
-      intro_video: (initialData as any)?.experience_video || initialData?.video_url || (initialData as any)?.intro_video || (initialData as any)?.video || "",
-      video: (initialData as any)?.experience_video || initialData?.video_url || (initialData as any)?.intro_video || (initialData as any)?.video || "",
       is_active: (initialData as any)?.is_active ?? true,
       registration_date: (initialData as any)?.registration_date || new Date().toISOString().slice(0, 10),
 
@@ -346,12 +405,12 @@ export function ApplicantRegistrationForm({
       national_id: initialData?.national_id || "",
       sponsor_arabic: (initialData as any)?.sponsor_arabic || "",
       email: initialData?.email || "",
-      visa_type: (initialData as any)?.visa_type || "Work",
+      visa_type: initialHydratedVisaType.selectValue || "Work",
 
       // Relative Info
       relative_name: (initialData as any)?.relative_name || initialData?.emergency_contact_name || initialData?.contact_person_name || "",
       relative_phone: (initialData as any)?.relative_phone || initialData?.emergency_contact_phone || initialData?.contact_person_phone || "",
-      relative_kinship: (initialData as any)?.relative_kinship || initialData?.emergency_relationship || "Mother",
+      relative_kinship: initialHydratedKinship.selectValue || "Mother",
       emergency_contact_name: initialData?.emergency_contact_name || (initialData as any)?.relative_name || "",
       emergency_contact_phone: initialData?.emergency_contact_phone || (initialData as any)?.relative_phone || "",
       emergency_relationship: initialData?.emergency_relationship || (initialData as any)?.relative_kinship || "Mother",
@@ -400,7 +459,7 @@ export function ApplicantRegistrationForm({
           : initialData?.arabic_level === "Poor" || initialData?.arabic_level === "Fair"
           ? "Basic"
           : "None",
-      experience_country: initialData?.experience_country && isExperiencedCountry(initialData.experience_country) ? initialData.experience_country : "",
+      experience_country: initialHydratedExperience.selectValue,
       works_in: (initialData as any)?.works_in || "",
       height: initialData?.height || "",
       weight: initialData?.weight || "",
@@ -488,8 +547,6 @@ export function ApplicantRegistrationForm({
       setActiveMediaTab("photo");
     } else if (fieldName === "photo_full_body") {
       setActiveMediaTab("full_size");
-    } else if (fieldName === "video_url") {
-      setActiveMediaTab("video");
     }
 
     setHighlightedField(fieldName);
@@ -704,22 +761,28 @@ export function ApplicantRegistrationForm({
 
   // Experience Abroad -> Salary Auto-Update (1200 if experience abroad, 1000 if none)
   const watchedExperienceCountry = watch("experience_country");
-  const prevExpCountryRef = React.useRef<string | undefined>(undefined);
+  const prevExpStateRef = React.useRef<string | undefined>(undefined);
 
   React.useEffect(() => {
-    if (prevExpCountryRef.current === undefined) {
-      prevExpCountryRef.current = watchedExperienceCountry;
+    const resolvedExp = resolveOtherSelectablePayload(
+      watchedExperienceCountry,
+      customExperienceCountry,
+      "Other"
+    );
+    const hasAbroadExperience = Boolean(
+      resolvedExp &&
+      resolvedExp.trim() !== "" &&
+      resolvedExp !== "None / First Time" &&
+      resolvedExp !== "None"
+    );
+    const stateKey = `${watchedExperienceCountry || ""}::${hasAbroadExperience ? "1" : "0"}`;
+
+    if (prevExpStateRef.current === undefined) {
+      prevExpStateRef.current = stateKey;
       return;
     }
-    if (prevExpCountryRef.current === watchedExperienceCountry) return;
-    prevExpCountryRef.current = watchedExperienceCountry;
-
-    const hasAbroadExperience = Boolean(
-      watchedExperienceCountry &&
-      watchedExperienceCountry.trim() !== "" &&
-      watchedExperienceCountry !== "None / First Time" &&
-      watchedExperienceCountry !== "None"
-    );
+    if (prevExpStateRef.current === stateKey) return;
+    prevExpStateRef.current = stateKey;
 
     const currentSalary = Number(getValues("salary_amount") || getValues("monthly_salary") || 0);
 
@@ -736,12 +799,39 @@ export function ApplicantRegistrationForm({
         toast.info("No abroad experience: Salary reset to default 1000 SAR.", { duration: 3000 });
       }
     }
-  }, [watchedExperienceCountry, setValue, getValues]);
+  }, [watchedExperienceCountry, customExperienceCountry, setValue, getValues]);
 
   // React to initialData updates
   React.useEffect(() => {
     if (initialData && Object.keys(initialData).length > 0) {
       const normalized = normalizeApplicantFields(initialData);
+      const hydratedOcc = hydrateOtherSelectable(
+        normalized.target_job || normalized.job_applied || "HOUSE WORKER",
+        PREDEFINED_OCCUPATIONS,
+        "OTHER"
+      );
+      const hydratedExp = hydrateOtherSelectable(
+        normalized.experience_country,
+        PREDEFINED_EXPERIENCE_COUNTRIES,
+        "Other",
+        ["", "None", "None / First Time"]
+      );
+      const hydratedKin = hydrateOtherSelectable(
+        (normalized as any).relative_kinship || normalized.emergency_relationship || "Mother",
+        PREDEFINED_RELATIVE_KINSHIPS,
+        "Other"
+      );
+      const hydratedVisa = hydrateOtherSelectable(
+        (normalized as any).visa_type || "Work",
+        PREDEFINED_VISA_TYPES,
+        "Other"
+      );
+
+      setCustomOccupation(hydratedOcc.customValue);
+      setCustomExperienceCountry(hydratedExp.customValue);
+      setCustomRelativeKinship(hydratedKin.customValue);
+      setCustomVisaType(hydratedVisa.customValue);
+
       const name =
         normalized.full_name ||
         deriveFullName(
@@ -749,35 +839,36 @@ export function ApplicantRegistrationForm({
           normalized.middle_name || "",
           normalized.last_name || ""
         );
-      const currentFormVideo =
-        (getValues() as any)?.experience_video ||
-        getValues("video_url") ||
-        (getValues() as any)?.intro_video ||
-        (getValues() as any)?.video ||
-        "";
-      const resolvedVideo =
-        normalized.experience_video ||
-        normalized.video_url ||
-        (normalized as any)?.intro_video ||
-        (normalized as any)?.video ||
-        (initialData as any)?.experience_video ||
-        (initialData as any)?.video_url ||
-        (initialData as any)?.intro_video ||
-        (initialData as any)?.video ||
-        currentFormVideo ||
-        "";
       const resolvedCoc = toClientCocStatus(normalized.coc_status || (initialData as any)?.coc_status || "");
+      const resolvedAppNumber =
+        (normalized as any)?.application_number ||
+        (normalized as any)?.e_number ||
+        (normalized as any)?.injaz_application_id ||
+        (initialData as any)?.application_number ||
+        (initialData as any)?.e_number ||
+        (initialData as any)?.injaz_application_id ||
+        (initialData as any)?.active_placement?.injaz_application_id ||
+        "";
       reset({
         ...getValues(),
         ...normalized,
+        application_number: resolvedAppNumber,
+        job_applied: hydratedOcc.selectValue || "HOUSE WORKER",
+        experience_country: hydratedExp.selectValue,
+        relative_kinship: hydratedKin.selectValue || "Mother",
+        visa_type: hydratedVisa.selectValue || "Work",
+        salary_currency: normalized.salary_currency || deriveCurrencyForCountry(normalized.destination_country),
         coc_status: resolvedCoc,
         full_name: name,
-        ...(normalized.experience_video ? { experience_video: normalized.experience_video } : {}),
-        video_url: resolvedVideo,
-        intro_video: resolvedVideo,
-        video: resolvedVideo,
       });
       const targetId = existingApplicantId || (initialData as any)?.name || (initialData as any)?.applicant_id;
+      const resolvedApplicantId = String(
+        (normalized as any)?.applicant_id ||
+          (initialData as any)?.applicant_id ||
+          targetId ||
+          ""
+      ).trim();
+      setGeneratedApplicantId(resolvedApplicantId);
       if (targetId) {
         setDraftApplicantId(targetId);
       }
@@ -964,7 +1055,7 @@ export function ApplicantRegistrationForm({
       if (parsedData && (parsedData.passport_number || parsedData.first_name || parsedData.date_of_birth)) {
         await applyExtractedPassportData(parsedData, "uploaded passport scan");
       } else {
-        toast.info("Passport file uploaded. OCR could not read the MRZ automatically; please verify details or paste code.", {
+        toast.info("Passport file uploaded. The details could not be read automatically; please verify the form or paste the passport code.", {
           duration: 6000,
         });
       }
@@ -1016,6 +1107,63 @@ export function ApplicantRegistrationForm({
     }
   };
 
+  const validateCustomOtherAndCorridor = (requireConfiguredCorridor: boolean): string | null => {
+    const nextErrors: Record<string, string> = {};
+    const data = getValues();
+
+    const occErr = validateOtherSelectable({
+      label: "Occupation",
+      selectValue: data.job_applied,
+      customText: customOccupation,
+      required: false,
+      otherSentinel: "OTHER",
+    });
+    if (occErr) nextErrors.customOccupation = occErr;
+
+    const expErr = validateOtherSelectable({
+      label: "Experience country",
+      selectValue: data.experience_country,
+      customText: customExperienceCountry,
+      required: false,
+      otherSentinel: "Other",
+    });
+    if (expErr) nextErrors.customExperienceCountry = expErr;
+
+    const kinshipVal = String(data.relative_kinship || "").trim();
+    if (kinshipVal.toLowerCase() === "other") {
+      // Allow optional custom text; if entered, ensure it isn't literal "Other"
+      if (customRelativeKinship.trim().toLowerCase() === "other") {
+        nextErrors.customRelativeKinship = 'Please enter a specific relationship instead of "Other".';
+      }
+    }
+
+    const visaVal = String((data as any).visa_type || "").trim();
+    if (visaVal.toLowerCase() === "other" && customVisaType.trim().toLowerCase() === "other") {
+      nextErrors.customVisaType = 'Please enter a specific visa type instead of "Other".';
+    }
+
+    const natVal = String(data.nationality || "").trim();
+    if (natVal.toLowerCase() === "other") {
+      nextErrors.nationality = "Please select a supported nationality from the list (\"Other\" is not a valid country).";
+    }
+
+    const destVal = String(data.destination_country || "").trim();
+    const isCorridorConfigured =
+      configuredCorridorNames.length === 0
+        ? destVal.toLowerCase() !== "other" && destVal.length > 0
+        : configuredCorridorNames.some((c) => c.toLowerCase() === destVal.toLowerCase());
+
+    if (destVal.toLowerCase() === "other" || (requireConfiguredCorridor && !isCorridorConfigured)) {
+      nextErrors.destination_country = requestedCorridorText.trim()
+        ? `"${requestedCorridorText.trim()}" is not set up as an active destination yet.`
+        : "Please choose an active destination country before saving or registering.";
+    }
+
+    setCustomOtherErrors(nextErrors);
+    const firstKey = Object.keys(nextErrors)[0];
+    return firstKey ? nextErrors[firstKey] : null;
+  };
+
   // Build clean backend payload
   const buildPayload = () => {
     const data = getValues();
@@ -1023,6 +1171,20 @@ export function ApplicantRegistrationForm({
     const finalFirst = data.first_name || first_name || data.full_name || "Applicant";
     const finalLast = data.last_name || last_name || "Unknown";
     const finalMiddle = data.middle_name || middle_name || "";
+
+    const resolvedOccupation =
+      resolveOtherSelectablePayload(data.job_applied, customOccupation, "OTHER") || "HOUSE WORKER";
+    const resolvedExperienceCountry = resolveOtherSelectablePayload(
+      data.experience_country,
+      customExperienceCountry,
+      "Other"
+    );
+    const resolvedKinship =
+      resolveOtherSelectablePayload(data.relative_kinship, customRelativeKinship, "Other") || "Mother";
+    const resolvedVisaType =
+      resolveOtherSelectablePayload((data as any).visa_type, customVisaType, "Other") || "Work";
+    const resolvedCurrency =
+      data.salary_currency || deriveCurrencyForCountry(data.destination_country);
 
     const salaryNum =
       Number(data.salary_amount) > 0
@@ -1039,16 +1201,6 @@ export function ApplicantRegistrationForm({
       (initialData as any)?.applicant_type ||
       ((initialData as any)?.is_muayena ? "Muayena" : "Standard");
 
-    const effectiveVideo =
-      data.video_url ||
-      (data as any)?.intro_video ||
-      (data as any)?.video ||
-      videoValue ||
-      initialData?.video_url ||
-      (initialData as any)?.intro_video ||
-      (initialData as any)?.video ||
-      "";
-
     const rawPayload: Record<string, any> = {
       ...data,
       full_name: data.full_name || `${finalFirst} ${finalMiddle} ${finalLast}`.trim(),
@@ -1057,8 +1209,9 @@ export function ApplicantRegistrationForm({
       last_name: finalLast,
       entry_track: finalTrack,
       applicant_type: finalTrack,
-      target_job: data.target_job || data.job_applied || "HOUSE WORKER",
-      job_applied: data.job_applied || data.target_job || "HOUSE WORKER",
+      target_job: resolvedOccupation,
+      job_applied: resolvedOccupation,
+      experience_country: resolvedExperienceCountry,
       education: mapEducationLevelToBackend(data.qualification || data.education || data.highest_education) || "High School",
       highest_education: mapEducationLevelToBackend(data.qualification || data.highest_education || data.education) || "High School",
       qualification: mapEducationLevelToBackend(data.qualification || data.education || data.highest_education) || "High School",
@@ -1074,18 +1227,19 @@ export function ApplicantRegistrationForm({
         const parsed = Number(raw);
         return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : 0;
       })(),
-      visa_type: data.visa_type || "Work",
+      visa_type: resolvedVisaType,
       application_number: data.application_number || "",
       salary_amount: salaryNum,
       monthly_salary: String(salaryNum),
-      salary_currency: data.salary_currency || "SAR",
+      salary_currency: resolvedCurrency,
       photograph: cleanFileId(data.photograph || data.photo_passport || data.profile_photo_url || ""),
       photo_passport: cleanFileId(data.photo_passport || data.photograph || ""),
       passport_scan: cleanFileId(data.passport_scan || ""),
       photo_full_body: cleanFileId(data.photo_full_body || ""),
       emergency_contact_name: data.relative_name || data.emergency_contact_name || "",
       emergency_contact_phone: data.relative_phone || data.emergency_contact_phone || "",
-      emergency_relationship: data.relative_kinship || data.emergency_relationship || "Mother",
+      relative_kinship: resolvedKinship,
+      emergency_relationship: resolvedKinship,
       contact_person_name: data.relative_name || data.contact_person_name || "",
       contact_person_phone: data.relative_phone || data.contact_person_phone || "",
       contact_person_2nd: data.second_contact_name || data.contact_person_2nd || "",
@@ -1105,92 +1259,11 @@ export function ApplicantRegistrationForm({
       labor_id: (data.labor_id || data.labour_id || "").trim() || (existingApplicantId ? "" : undefined),
       national_id: (data.national_id || "").trim() || (existingApplicantId ? "" : undefined),
     };
-
-    const rawVideoFileId =
-      (data as any).experience_video ||
-      getValues("experience_video" as any) ||
-      (data as any).video_key ||
-      getValues("video_key" as any);
-    const cleanedVideoId = cleanFileId(rawVideoFileId || "");
-    if (
-      cleanedVideoId &&
-      !cleanedVideoId.startsWith("http://") &&
-      !cleanedVideoId.startsWith("https://") &&
-      !cleanedVideoId.startsWith("blob:")
-    ) {
-      rawPayload.experience_video = cleanedVideoId;
-    } else {
-      delete rawPayload.experience_video;
-    }
+    // Backend owns and auto-generates Applicant ID & document name; never send stale client values.
+    delete rawPayload.applicant_id;
+    delete rawPayload.name;
 
     return normalizeApplicantFields(stripLockedIdentityFields(rawPayload, lockedIdentityFields));
-  };
-
-  const uploadAndAttachVideo = async (targetId: string, file: File) => {
-    setUploadingTabs((prev) => ({ ...prev, video: true }));
-    try {
-      const { fileId } = await uploadApplicantVideoV2(targetId, file);
-      if (fileId) {
-        setValue("experience_video" as any, fileId, { shouldDirty: true });
-        const playUrl = getFileDownloadUrl(fileId) || fileId;
-        setValue("video_url", playUrl, { shouldDirty: true });
-        setValue("intro_video" as any, playUrl, { shouldDirty: true });
-        setValue("video" as any, playUrl, { shouldDirty: true });
-      }
-      setVideoPreviewFile(file);
-      setPendingVideoFile(null);
-      return fileId;
-    } finally {
-      setUploadingTabs((prev) => ({ ...prev, video: false }));
-    }
-  };
-
-  const handleVideoUpload = async (file: File) => {
-    setMediaFileNames((prev) => ({ ...prev, video: file.name }));
-    const ext = file.name.split(".").pop()?.toLowerCase();
-    if (!["mp4", "webm", "mov"].includes(ext || "")) {
-      toast.error("Invalid Video Format", {
-        description: "Please upload an MP4, WebM, or MOV video file.",
-      });
-      return;
-    }
-    if (file.size > 500 * 1024 * 1024) {
-      toast.error("Video File Too Large", {
-        description: `File size (${(file.size / (1024 * 1024)).toFixed(1)} MB) exceeds the 500 MB limit for applicant videos.`,
-      });
-      return;
-    }
-    const activeTargetId =
-      draftApplicantId ||
-      existingApplicantId ||
-      (initialData as any)?.name ||
-      (initialData as any)?.applicant_id;
-
-    try {
-      if (activeTargetId) {
-        // Dedicated video protocol for existing applicant: start_video_upload -> direct PUT -> finish_video_upload
-        await uploadAndAttachVideo(activeTargetId, file);
-        toast.success("Candidate video uploaded successfully!");
-        return;
-      }
-
-      // Dedicated /v1/applicants/{name}/video/start requires an existing Applicant ID ({name}),
-      // and /v1/uploads explicitly rejects videos ("start_video_upload").
-      // Stage locally for preview and automatically execute the dedicated video upload once Save/Register creates the applicant.
-      setPendingVideoFile(file);
-      setVideoPreviewFile(file);
-      setValue("experience_video" as any, "", { shouldDirty: true });
-      setValue("video_url", "", { shouldDirty: true });
-      setValue("intro_video" as any, "", { shouldDirty: true });
-      setValue("video" as any, "", { shouldDirty: true });
-      toast.info("Candidate video ready for upload", {
-        description: "It will upload via the dedicated video pipeline when you Save Draft or Register Applicant.",
-      });
-    } catch (err: any) {
-      toast.error("Video upload failed", {
-        description: formatCleanErrorMessage(err) || "Could not upload the video directly to storage. Please verify file format and size, and try again.",
-      });
-    }
   };
 
   // Upload handler for active media tab
@@ -1199,10 +1272,6 @@ export function ApplicantRegistrationForm({
     if (!file) return;
 
     const targetTab = activeMediaTab;
-    if (targetTab === "video") {
-      await handleVideoUpload(file);
-      return;
-    }
 
     setUploadingTabs((prev) => ({ ...prev, [targetTab]: true }));
     try {
@@ -1246,6 +1315,8 @@ export function ApplicantRegistrationForm({
   const saveDraftMutation = useMutation({
     mutationFn: async () => {
       clearErrors();
+      const otherErr = validateCustomOtherAndCorridor(false);
+      if (otherErr) throw new Error(otherErr);
       const payload = buildPayload();
       let res;
       const targetExistingId =
@@ -1264,12 +1335,15 @@ export function ApplicantRegistrationForm({
       if (savedId && !draftApplicantId) {
         setDraftApplicantId(savedId);
       }
-      if (pendingVideoFile && savedId) {
-        await uploadAndAttachVideo(savedId, pendingVideoFile);
-      }
-      const videoToAttach = payload.video_url || getValues("video_url") || "";
-      if (videoToAttach && savedId) {
-        await attachVideoToApplicantV2(savedId, videoToAttach);
+      const returnedApplicantId = String(
+        (res as any)?.applicant_id ??
+          (res as any)?.message?.applicant_id ??
+          (res as any)?.doc?.applicant_id ??
+          (res as any)?.data?.applicant_id ??
+          ""
+      ).trim();
+      if (returnedApplicantId || savedId) {
+        setGeneratedApplicantId(returnedApplicantId || savedId || "");
       }
       return res;
     },
@@ -1281,6 +1355,16 @@ export function ApplicantRegistrationForm({
         (initialData as any)?.name ||
         (initialData as any)?.applicant_id;
       if (savedId) setDraftApplicantId(savedId);
+      const returnedApplicantId = String(
+        (data as any)?.applicant_id ??
+          (data as any)?.message?.applicant_id ??
+          (data as any)?.doc?.applicant_id ??
+          (data as any)?.data?.applicant_id ??
+          ""
+      ).trim();
+      if (returnedApplicantId || savedId) {
+        setGeneratedApplicantId(returnedApplicantId || savedId || "");
+      }
       setApplicantState(data?.status || data?.applicant_state || "Draft");
       queryClient.invalidateQueries({ queryKey: ["applicants"] });
       queryClient.invalidateQueries({ queryKey: ["applicants_v2_dashboard"] });
@@ -1325,6 +1409,8 @@ export function ApplicantRegistrationForm({
   // 2. SAVE CHANGES MUTATION (FOR EDIT MODE)
   const saveChangesMutation = useMutation({
     mutationFn: async () => {
+      const otherErr = validateCustomOtherAndCorridor(false);
+      if (otherErr) throw new Error(otherErr);
       const targetId =
         draftApplicantId ||
         existingApplicantId ||
@@ -1333,13 +1419,6 @@ export function ApplicantRegistrationForm({
       if (!targetId) throw new Error("No applicant ID to update.");
       const payload = buildPayload();
       const res = await updateApplicantV2(targetId, payload);
-      if (pendingVideoFile && targetId) {
-        await uploadAndAttachVideo(targetId, pendingVideoFile);
-      }
-      const videoToAttach = payload.video_url || getValues("video_url") || "";
-      if (videoToAttach && targetId) {
-        await attachVideoToApplicantV2(targetId, videoToAttach);
-      }
       return res;
     },
     onSuccess: () => {
@@ -1392,7 +1471,22 @@ export function ApplicantRegistrationForm({
   const registerMutation = useMutation({
     mutationFn: async () => {
       clearErrors();
+      const otherErr = validateCustomOtherAndCorridor(true);
+      if (otherErr) throw new Error(otherErr);
       const formData = getValues();
+      const destVal = String(formData.destination_country || "").trim();
+      const corridorValid =
+        configuredCorridorNames.length === 0
+          ? destVal.toLowerCase() !== "other" && Boolean(destVal)
+          : configuredCorridorNames.some((c) => c.toLowerCase() === destVal.toLowerCase());
+      const regGate = checkApplicantRegistrationGate({
+        applicant: { ...formData, status: applicantState },
+        corridorValid,
+        authUser,
+      });
+      if (!regGate.allowed) {
+        throw new Error(regGate.reason || "Prerequisites for registration are unmet.");
+      }
       const validation = stage2RegistrationSchema.safeParse(formData);
 
       if (!validation.success) {
@@ -1423,21 +1517,22 @@ export function ApplicantRegistrationForm({
         const draft = await createApplicantV2(payload as any);
         activeId = draft.name || "";
         setDraftApplicantId(activeId);
+        const draftApplicantIdField = String(
+          (draft as any)?.applicant_id ??
+            (draft as any)?.message?.applicant_id ??
+            (draft as any)?.doc?.applicant_id ??
+            (draft as any)?.data?.applicant_id ??
+            ""
+        ).trim();
+        if (draftApplicantIdField || activeId) {
+          setGeneratedApplicantId(draftApplicantIdField || activeId);
+        }
       } else {
         await updateApplicantV2(activeId, payload);
       }
 
       if (!activeId) {
         throw new Error("Could not initialize applicant record before transitioning to Registered.");
-      }
-
-      if (pendingVideoFile) {
-        await uploadAndAttachVideo(activeId, pendingVideoFile);
-      }
-
-      const videoToAttach = payload.video_url || getValues("video_url") || "";
-      if (videoToAttach && activeId) {
-        await attachVideoToApplicantV2(activeId, videoToAttach);
       }
 
       const regRes = await registerApplicantV2(activeId);
@@ -1450,13 +1545,16 @@ export function ApplicantRegistrationForm({
         existingApplicantId ||
         (initialData as any)?.name ||
         (initialData as any)?.applicant_id;
+      if (targetId) {
+        setDraftApplicantId(targetId);
+        setGeneratedApplicantId((prev) => prev || targetId);
+      }
       setApplicantState("Registered");
       setIsConfirmRegisterOpen(false);
       queryClient.invalidateQueries({ queryKey: ["applicants"] });
       queryClient.invalidateQueries({ queryKey: ["applicants_v2_dashboard"] });
       if (targetId) {
         queryClient.invalidateQueries({ queryKey: ["applicant", targetId] });
-        queryClient.invalidateQueries({ queryKey: ["applicant-media-url", targetId, "experience_video"] });
       }
       toast.success("Applicant Registered Successfully!", {
         description: `Record ${targetId} is now Registered. Redirecting to applicant list...`,
@@ -1513,16 +1611,6 @@ export function ApplicantRegistrationForm({
   const photoValue = watch("photograph") || watch("photo_passport") || watch("profile_photo_url");
   const fullSizeValue = watch("photo_full_body");
   const passportValue = watch("passport_scan");
-  const videoValue =
-    watch("experience_video" as any) ||
-    watch("video_url") ||
-    (watch() as any)?.intro_video ||
-    (watch() as any)?.video ||
-    (initialData as any)?.experience_video ||
-    (initialData as any)?.video_url ||
-    (initialData as any)?.intro_video ||
-    (initialData as any)?.video ||
-    "";
   const currentApplicantType =
     watch("entry_track") ||
     watch("applicant_type") ||
@@ -1544,6 +1632,12 @@ export function ApplicantRegistrationForm({
       if (isMuayena && !hasActiveCase) {
         setValue("muayena_agency", "", { shouldDirty: true, shouldValidate: true });
       }
+      if (!existingApplicantId || applicantState === "Draft") {
+        setValue("salary_currency", deriveCurrencyForCountry(currentDestCountry), { shouldDirty: true });
+      }
+      if (currentDestCountry !== "Other" && requestedCorridorText) {
+        setRequestedCorridorText("");
+      }
     }
     prevDestCountryRef.current = currentDestCountry;
   }, [currentDestCountry, isMuayena, hasActiveCase, setValue]);
@@ -1564,8 +1658,6 @@ export function ApplicantRegistrationForm({
         return fullSizeValue;
       case "passport":
         return passportValue;
-      case "video":
-        return videoPreviewFile || videoValue;
       default:
         return null;
     }
@@ -1577,7 +1669,6 @@ export function ApplicantRegistrationForm({
     uploadingTabs.photo ||
     uploadingTabs.full_size ||
     uploadingTabs.passport ||
-    uploadingTabs.video ||
     isScanningOCR
   );
 
@@ -1653,7 +1744,7 @@ export function ApplicantRegistrationForm({
               <div className="inline-flex rounded-lg border border-slate-200 dark:border-[#26262d] p-1 bg-slate-100 dark:bg-[#121215] w-full">
                 <button
                   type="button"
-                  disabled={lockedIdentityFields}
+                  disabled={lockedIdentityFields || isFormReadOnly}
                   onClick={() => {
                     setValue("applicant_type", "Standard", { shouldDirty: true, shouldValidate: true });
                     setValue("entry_track" as any, "Standard", { shouldDirty: true, shouldValidate: true });
@@ -1675,7 +1766,7 @@ export function ApplicantRegistrationForm({
                 </button>
                 <button
                   type="button"
-                  disabled={lockedIdentityFields}
+                  disabled={lockedIdentityFields || isFormReadOnly}
                   onClick={() => {
                     setValue("applicant_type", "Muayena", { shouldDirty: true, shouldValidate: true });
                     setValue("entry_track" as any, "Muayena", { shouldDirty: true, shouldValidate: true });
@@ -1707,23 +1798,43 @@ export function ApplicantRegistrationForm({
                 </Label>
                 {renderClearBtn("destination_country")}
               </div>
-              <select
+              <Select
                 {...register("destination_country")}
-                disabled={lockedIdentityFields}
-                className={cn(
-                  "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
-                  getFieldClass("destination_country")
-                )}
+                disabled={lockedIdentityFields || isFormReadOnly}
+                error={Boolean(errors.destination_country || customOtherErrors.destination_country)}
+                className={getFieldClass("destination_country")}
               >
                 <option value="">Select Destination Country...</option>
-                {DESTINATION_COUNTRY_OPTIONS.map((c) => (
+                {destinationOptions.map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
                 ))}
-              </select>
-              {errors.destination_country && (
-                <p className="text-[11px] font-semibold text-rose-500 mt-0.5">{errors.destination_country.message}</p>
+              </Select>
+              {currentDestCountry === "Other" && (
+                <div className="mt-2 space-y-1.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-3 text-xs">
+                  <Label className="text-[11px] font-bold text-amber-900 dark:text-amber-300">
+                    Specify requested destination country
+                  </Label>
+                  <Input
+                    value={requestedCorridorText}
+                    onChange={(e) => {
+                      setRequestedCorridorText(e.target.value);
+                      setCustomOtherErrors((prev) => ({ ...prev, destination_country: "" }));
+                    }}
+                    placeholder="Enter destination country (requires Administrator setup)"
+                    disabled={isFormReadOnly || lockedIdentityFields}
+                    className="h-8 text-xs bg-white dark:bg-[#121215]"
+                  />
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
+                    A custom destination cannot be used until an Administrator adds it to the system&apos;s active destination list.
+                  </p>
+                </div>
+              )}
+              {(errors.destination_country || customOtherErrors.destination_country) && (
+                <p className="text-[11px] font-semibold text-rose-500 mt-0.5">
+                  {customOtherErrors.destination_country || errors.destination_country?.message}
+                </p>
               )}
               <p className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 pt-0.5">
                 {currentDestCountry.toLowerCase() === "kuwait"
@@ -1744,11 +1855,11 @@ export function ApplicantRegistrationForm({
                   </Label>
                   {!hasActiveCase && renderClearBtn("muayena_agency")}
                 </div>
-                <select
+                <Select
                   {...register("muayena_agency")}
                   disabled={hasActiveCase || isFormReadOnly}
+                  error={Boolean(errors.muayena_agency)}
                   className={cn(
-                    "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
                     hasActiveCase ? "cursor-not-allowed opacity-75 bg-slate-100 dark:bg-[#1f1f26]" : "",
                     getFieldClass("muayena_agency")
                   )}
@@ -1759,7 +1870,7 @@ export function ApplicantRegistrationForm({
                       {c.company_name || c.name} {c.country ? `(${c.country})` : ""}
                     </option>
                   ))}
-                </select>
+                </Select>
                 {errors.muayena_agency && (
                   <p className="text-[11px] font-semibold text-rose-500 mt-0.5">{errors.muayena_agency.message}</p>
                 )}
@@ -1833,7 +1944,7 @@ export function ApplicantRegistrationForm({
               value={watch("passport_scan")}
               fileName={mediaFileNames.passport || undefined}
               isLoading={isScanningOCR || uploadingTabs.passport}
-              loadingText="Scanning passport & running OCR extraction..."
+              loadingText="Scanning passport and reading details..."
               onCancel={handleCancelPassportScan}
               onFileSelect={handlePassportAutoScan}
               onRemove={() => {
@@ -1972,31 +2083,6 @@ export function ApplicantRegistrationForm({
                 <span className="h-2 w-2 rounded-full bg-emerald-600" title="File uploaded" />
               ) : null}
             </button>
-
-            {/* Tab: Video */}
-            <button
-              type="button"
-              onClick={() => setActiveMediaTab("video")}
-              className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 shadow-xs ${
-                activeMediaTab === "video"
-                  ? "bg-emerald-900 dark:bg-emerald-700 text-white ring-2 ring-emerald-500 shadow-md font-extrabold scale-[1.02]"
-                  : "bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 dark:bg-[#1a1a24] dark:hover:bg-[#242432] dark:text-zinc-300 dark:border-[#333346] font-medium"
-              }`}
-            >
-              <Video className={`h-3.5 w-3.5 ${activeMediaTab === "video" ? "text-emerald-200" : "text-slate-500"}`} />
-              <span>Video Interview <span className="text-slate-400 font-normal text-[10px] ml-1">(Optional)</span></span>
-              {uploadingTabs.video ? (
-                <span className="ml-1 text-[10px] font-bold text-amber-300 dark:text-amber-400 flex items-center gap-1 animate-pulse">
-                  <Loader2 className="h-2.5 w-2.5 animate-spin" /> Uploading
-                </span>
-              ) : activeMediaTab === "video" ? (
-                <span className="ml-1 text-[10px] uppercase font-bold bg-emerald-800 dark:bg-emerald-600 px-1.5 py-0.5 rounded text-white flex items-center gap-1">
-                  <Check className="h-2.5 w-2.5" /> Selected
-                </span>
-              ) : (videoValue || pendingVideoFile) ? (
-                <span className="h-2 w-2 rounded-full bg-emerald-600" title="File attached" />
-              ) : null}
-            </button>
           </div>
         </div>
 
@@ -2008,17 +2094,12 @@ export function ApplicantRegistrationForm({
               {activeMediaTab === "photo" && <><Camera className="h-3.5 w-3.5 text-emerald-200" /> Photo (Passport Size) *</>}
               {activeMediaTab === "full_size" && <><User className="h-3.5 w-3.5 text-emerald-200" /> Full Size Photo (Optional)</>}
               {activeMediaTab === "passport" && <><FileText className="h-3.5 w-3.5 text-emerald-200" /> Passport Scan *</>}
-              {activeMediaTab === "video" && <><Video className="h-3.5 w-3.5 text-emerald-200" /> Video Interview (Optional)</>}
             </span>
           </div>
           <div className="text-[11px] font-medium">
             {(activeMediaTab === "passport" ? (uploadingTabs.passport || isScanningOCR) : uploadingTabs[activeMediaTab]) ? (
               <span className="text-amber-700 dark:text-amber-400 font-semibold flex items-center gap-1 animate-pulse">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" /> Uploading in progress...
-              </span>
-            ) : activeMediaTab === "video" && pendingVideoFile ? (
-              <span className="text-emerald-700 dark:text-emerald-400 font-semibold flex items-center gap-1">
-                <CheckCircle2 className="h-3.5 w-3.5" /> Video staged locally — uploads on Save/Register
               </span>
             ) : activeMediaUrl ? (
               <span className="text-emerald-700 dark:text-emerald-400 font-semibold flex items-center gap-1">
@@ -2041,8 +2122,6 @@ export function ApplicantRegistrationForm({
                 ? "portrait"
                 : activeMediaTab === "full_size"
                 ? "full_body"
-                : activeMediaTab === "video"
-                ? "video"
                 : "passport"
             }
             error={
@@ -2050,9 +2129,7 @@ export function ApplicantRegistrationForm({
                 ? errors.photograph?.message || errors.photo_passport?.message
                 : activeMediaTab === "full_size"
                 ? errors.photo_full_body?.message
-                : activeMediaTab === "passport"
-                ? errors.passport_scan?.message
-                : errors.video_url?.message
+                : errors.passport_scan?.message
             }
             value={activeMediaUrl}
             fileName={mediaFileNames[activeMediaTab] || undefined}
@@ -2066,8 +2143,6 @@ export function ApplicantRegistrationForm({
                 ? "passport photo"
                 : activeMediaTab === "full_size"
                 ? "full size photo"
-                : activeMediaTab === "video"
-                ? "candidate video"
                 : "passport scan"
             }...`}
             onFileSelect={async (file) => {
@@ -2075,8 +2150,6 @@ export function ApplicantRegistrationForm({
               setMediaFileNames((prev) => ({ ...prev, [targetTab]: file.name }));
               if (targetTab === "passport") {
                 handlePassportAutoScan(file);
-              } else if (targetTab === "video") {
-                await handleVideoUpload(file);
               } else {
                 setUploadingTabs((prev) => ({ ...prev, [targetTab]: true }));
                 try {
@@ -2116,13 +2189,6 @@ export function ApplicantRegistrationForm({
                 setValue("photo_full_body", "");
               } else if (activeMediaTab === "passport") {
                 setValue("passport_scan", "");
-              } else if (activeMediaTab === "video") {
-                setPendingVideoFile(null);
-                setVideoPreviewFile(null);
-                setValue("experience_video" as any, "", { shouldDirty: true });
-                setValue("video_url", "", { shouldDirty: true });
-                setValue("intro_video" as any, "", { shouldDirty: true });
-                setValue("video" as any, "", { shouldDirty: true });
               }
               toast.info("Media cleared");
             }}
@@ -2134,13 +2200,30 @@ export function ApplicantRegistrationForm({
       <Card className="border border-slate-200 dark:border-[#26262d] bg-white dark:bg-[#15151a] shadow-xs">
         <CardContent className="p-6">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
-            {/* Row 1: Application No. | Date */}
-            <div className="space-y-1.5">
-              <Label className="text-xs font-bold text-slate-700 dark:text-zinc-300">
-                Application No. <span className="text-slate-400 dark:text-zinc-500 font-normal text-[11px] ml-1">(Optional)</span>
+            {/* First Field: Applicant ID (automatically assigned sequential ID) */}
+            <div className="space-y-1.5 md:col-span-2" id="field-applicant_id">
+              <Label className="text-xs font-bold text-slate-700 dark:text-zinc-300 flex items-center gap-1.5">
+                Applicant ID
               </Label>
               <Input
-                placeholder="e.g. APP-00102"
+                value={generatedApplicantId}
+                readOnly
+                disabled
+                placeholder="Assigned automatically after registration"
+                className="text-xs font-mono bg-slate-50 dark:bg-[#1a1a22] text-slate-700 dark:text-zinc-200 border-slate-300 dark:border-[#2b2b35] cursor-not-allowed"
+              />
+              <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                Automatically assigned when the applicant is registered.
+              </p>
+            </div>
+
+            {/* Row 1: E-number (Application no) | Date */}
+            <div className="space-y-1.5" id="field-application_number">
+              <Label className="text-xs font-bold text-slate-700 dark:text-zinc-300">
+                E-number (Application no) <span className="text-slate-400 dark:text-zinc-500 font-normal text-[11px] ml-1">(Optional)</span>
+              </Label>
+              <Input
+                placeholder="e.g. E1234567890"
                 {...register("application_number")}
                 className="text-xs border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]"
               />
@@ -2246,12 +2329,10 @@ export function ApplicantRegistrationForm({
                 </Label>
                 {renderClearBtn("passport_type")}
               </div>
-              <select
+              <Select
                 {...register("passport_type")}
-                className={cn(
-                  "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
-                  getFieldClass("passport_type")
-                )}
+                disabled={isFormReadOnly}
+                className={getFieldClass("passport_type")}
               >
                 <option value="">Select Passport Type...</option>
                 {PASSPORT_TYPE_OPTIONS.map((opt) => (
@@ -2259,7 +2340,7 @@ export function ApplicantRegistrationForm({
                     {opt}
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
 
             {/* Row 4: Date of Birth | Place of Birth */}
@@ -2393,12 +2474,11 @@ export function ApplicantRegistrationForm({
                 </Label>
                 {renderClearBtn("religion")}
               </div>
-              <select
+              <Select
                 {...register("religion")}
-                className={cn(
-                  "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
-                  getFieldClass("religion")
-                )}
+                disabled={isFormReadOnly}
+                error={Boolean(errors.religion)}
+                className={getFieldClass("religion")}
               >
                 <option value="">Select Religion...</option>
                 {RELIGION_OPTIONS.map((opt) => (
@@ -2406,9 +2486,14 @@ export function ApplicantRegistrationForm({
                     {opt}
                   </option>
                 ))}
-              </select>
+              </Select>
               {errors.religion && (
                 <p className="text-[11px] font-semibold text-rose-500 mt-0.5">{errors.religion.message}</p>
+              )}
+              {watch("religion") === "Other" && (
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  Saved as <strong>Other</strong>.
+                </p>
               )}
             </div>
 
@@ -2419,12 +2504,11 @@ export function ApplicantRegistrationForm({
                 </Label>
                 {renderClearBtn("marital_status")}
               </div>
-              <select
+              <Select
                 {...register("marital_status")}
-                className={cn(
-                  "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
-                  getFieldClass("marital_status")
-                )}
+                disabled={isFormReadOnly}
+                error={Boolean(errors.marital_status)}
+                className={getFieldClass("marital_status")}
               >
                 <option value="">Select Marital Status...</option>
                 {MARITAL_STATUS_OPTIONS.map((opt) => (
@@ -2432,7 +2516,7 @@ export function ApplicantRegistrationForm({
                     {opt}
                   </option>
                 ))}
-              </select>
+              </Select>
               {errors.marital_status && (
                 <p className="text-[11px] font-semibold text-rose-500 mt-0.5">{errors.marital_status.message}</p>
               )}
@@ -2446,12 +2530,11 @@ export function ApplicantRegistrationForm({
                 </Label>
                 {renderClearBtn("gender")}
               </div>
-              <select
+              <Select
                 {...register("gender")}
-                className={cn(
-                  "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
-                  getFieldClass("gender")
-                )}
+                disabled={isFormReadOnly}
+                error={Boolean(errors.gender)}
+                className={getFieldClass("gender")}
               >
                 <option value="">Select Gender...</option>
                 {GENDER_OPTIONS.map((opt) => (
@@ -2459,7 +2542,7 @@ export function ApplicantRegistrationForm({
                     {opt}
                   </option>
                 ))}
-              </select>
+              </Select>
               {errors.gender && (
                 <p className="text-[11px] font-semibold text-rose-500 mt-0.5">{errors.gender.message}</p>
               )}
@@ -2472,12 +2555,26 @@ export function ApplicantRegistrationForm({
                 </Label>
                 {renderClearBtn("job_applied")}
               </div>
-              <select
-                {...register("job_applied")}
-                className={cn(
-                  "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200 uppercase",
-                  getFieldClass("job_applied")
-                )}
+              <Select
+                {...register("job_applied", {
+                  onChange: (e) => {
+                    if (e.target.value !== "OTHER") {
+                      setCustomOccupation("");
+                      setCustomOtherErrors((prev) => ({ ...prev, customOccupation: "" }));
+                    }
+                  },
+                })}
+                allowOther
+                otherOptionValue="OTHER"
+                customValue={customOccupation}
+                onCustomValueChange={(val) => {
+                  setCustomOccupation(val);
+                  setCustomOtherErrors((prev) => ({ ...prev, customOccupation: "" }));
+                }}
+                otherPlaceholder="Enter occupation"
+                disabled={isFormReadOnly}
+                error={Boolean(errors.job_applied || customOtherErrors.customOccupation)}
+                className={cn("uppercase", getFieldClass("job_applied"))}
               >
                 <option value="">Select Occupation...</option>
                 {OCCUPATION_OPTIONS.map((opt) => (
@@ -2485,7 +2582,10 @@ export function ApplicantRegistrationForm({
                     {opt}
                   </option>
                 ))}
-              </select>
+              </Select>
+              {customOtherErrors.customOccupation && (
+                <p className="text-[11px] font-semibold text-rose-500 mt-0.5">{customOtherErrors.customOccupation}</p>
+              )}
               {errors.job_applied && (
                 <p className="text-[11px] font-semibold text-rose-500 mt-0.5">{errors.job_applied.message}</p>
               )}
@@ -2499,12 +2599,11 @@ export function ApplicantRegistrationForm({
                 </Label>
                 {renderClearBtn("qualification")}
               </div>
-              <select
+              <Select
                 {...register("qualification")}
-                className={cn(
-                  "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
-                  getFieldClass("qualification")
-                )}
+                disabled={isFormReadOnly}
+                error={Boolean(errors.qualification)}
+                className={getFieldClass("qualification")}
               >
                 <option value="">Select Qualification...</option>
                 {QUALIFICATION_OPTIONS.map((opt) => (
@@ -2512,9 +2611,14 @@ export function ApplicantRegistrationForm({
                     {opt}
                   </option>
                 ))}
-              </select>
+              </Select>
               {errors.qualification && (
                 <p className="text-[11px] font-semibold text-rose-500 mt-0.5">{errors.qualification.message}</p>
+              )}
+              {watch("qualification") === "Other" && (
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  Saved as <strong>Other</strong>.
+                </p>
               )}
             </div>
 
@@ -2650,12 +2754,10 @@ export function ApplicantRegistrationForm({
                 </Label>
                 {renderClearBtn("agent")}
               </div>
-              <select
+              <Select
                 {...register("agent")}
-                className={cn(
-                  "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
-                  getFieldClass("agent")
-                )}
+                disabled={isFormReadOnly}
+                className={getFieldClass("agent")}
               >
                 <option value="">Select Foreign Contractor Agent...</option>
                 {contractors.map((c) => {
@@ -2673,7 +2775,7 @@ export function ApplicantRegistrationForm({
                   ) && (
                     <option value={watch("agent")}>{watch("agent")}</option>
                   )}
-              </select>
+              </Select>
             </div>
 
             {/* Sponsor National ID | Sponsor Arabic */}
@@ -2737,12 +2839,26 @@ export function ApplicantRegistrationForm({
                 </Label>
                 {renderClearBtn("visa_type")}
               </div>
-              <select
-                {...register("visa_type")}
-                className={cn(
-                  "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
-                  getFieldClass("visa_type")
-                )}
+              <Select
+                {...register("visa_type", {
+                  onChange: (e) => {
+                    if (e.target.value !== "Other") {
+                      setCustomVisaType("");
+                      setCustomOtherErrors((prev) => ({ ...prev, customVisaType: "" }));
+                    }
+                  },
+                })}
+                allowOther
+                otherOptionValue="Other"
+                customValue={customVisaType}
+                onCustomValueChange={(val) => {
+                  setCustomVisaType(val);
+                  setCustomOtherErrors((prev) => ({ ...prev, customVisaType: "" }));
+                }}
+                otherPlaceholder="Enter visa type"
+                disabled={isFormReadOnly}
+                error={Boolean(customOtherErrors.customVisaType)}
+                className={getFieldClass("visa_type")}
               >
                 <option value="">Select Visa Type...</option>
                 {VISA_TYPE_OPTIONS.map((opt) => (
@@ -2750,7 +2866,10 @@ export function ApplicantRegistrationForm({
                     {opt}
                   </option>
                 ))}
-              </select>
+              </Select>
+              {customOtherErrors.customVisaType && (
+                <p className="text-[11px] font-semibold text-rose-500 mt-0.5">{customOtherErrors.customVisaType}</p>
+              )}
             </div>
           </div>
         </CardContent>
@@ -2815,12 +2934,26 @@ export function ApplicantRegistrationForm({
                 </Label>
                 {renderClearBtn("relative_kinship")}
               </div>
-              <select
-                {...register("relative_kinship")}
-                className={cn(
-                  "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
-                  getFieldClass("relative_kinship")
-                )}
+              <Select
+                {...register("relative_kinship", {
+                  onChange: (e) => {
+                    if (e.target.value !== "Other") {
+                      setCustomRelativeKinship("");
+                      setCustomOtherErrors((prev) => ({ ...prev, customRelativeKinship: "" }));
+                    }
+                  },
+                })}
+                allowOther
+                otherOptionValue="Other"
+                customValue={customRelativeKinship}
+                onCustomValueChange={(val) => {
+                  setCustomRelativeKinship(val);
+                  setCustomOtherErrors((prev) => ({ ...prev, customRelativeKinship: "" }));
+                }}
+                otherPlaceholder="e.g. Cousin, Guardian"
+                disabled={isFormReadOnly}
+                error={Boolean(customOtherErrors.customRelativeKinship)}
+                className={getFieldClass("relative_kinship")}
               >
                 <option value="">Select Kinship...</option>
                 {RELATIVE_KINSHIP_OPTIONS.map((opt) => (
@@ -2828,7 +2961,10 @@ export function ApplicantRegistrationForm({
                     {opt}
                   </option>
                 ))}
-              </select>
+              </Select>
+              {customOtherErrors.customRelativeKinship && (
+                <p className="text-[11px] font-semibold text-rose-500 mt-0.5">{customOtherErrors.customRelativeKinship}</p>
+              )}
             </div>
 
             <div className="space-y-1.5" id="field-relative_city">
@@ -2885,17 +3021,15 @@ export function ApplicantRegistrationForm({
                 </Label>
                 {renderClearBtn("relative_gender")}
               </div>
-              <select
+              <Select
                 {...register("relative_gender")}
-                className={cn(
-                  "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
-                  getFieldClass("relative_gender")
-                )}
+                disabled={isFormReadOnly}
+                className={getFieldClass("relative_gender")}
               >
                 <option value="">Select Gender...</option>
                 <option value="Female">Female</option>
                 <option value="Male">Male</option>
-              </select>
+              </Select>
             </div>
 
             <div className="space-y-1.5">
@@ -3028,21 +3162,27 @@ export function ApplicantRegistrationForm({
                   </Label>
                   {renderClearBtn("nationality")}
                 </div>
-                <select
+                <Select
                   {...register("nationality")}
-                  className={cn(
-                    "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
-                    getFieldClass("nationality")
-                  )}
+                  disabled={isFormReadOnly}
+                  error={Boolean(errors.nationality || customOtherErrors.nationality)}
+                  className={getFieldClass("nationality")}
                 >
                   <option value="">Select Nationality...</option>
                   <option value="Ethiopia">Ethiopia</option>
                   <option value="Kenya">Kenya</option>
                   <option value="Uganda">Uganda</option>
                   <option value="Other">Other</option>
-                </select>
-                {errors.nationality && (
-                  <p className="text-[11px] font-semibold text-rose-500 mt-0.5">{errors.nationality.message}</p>
+                </Select>
+                {(errors.nationality || customOtherErrors.nationality) && (
+                  <p className="text-[11px] font-semibold text-rose-500 mt-0.5">
+                    {customOtherErrors.nationality || errors.nationality?.message}
+                  </p>
+                )}
+                {watch("nationality") === "Other" && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                    Please choose a supported nationality from the list before registering.
+                  </p>
                 )}
               </div>
 
@@ -3142,12 +3282,11 @@ export function ApplicantRegistrationForm({
                   </Label>
                   {renderClearBtn("english_level")}
                 </div>
-                <select
+                <Select
                   {...register("english_level")}
-                  className={cn(
-                    "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
-                    getFieldClass("english_level")
-                  )}
+                  disabled={isFormReadOnly}
+                  error={Boolean(errors.english_level)}
+                  className={getFieldClass("english_level")}
                 >
                   <option value="">Select English Level...</option>
                   {LANGUAGE_PROFICIENCY_OPTIONS.filter((opt) => opt !== "Select..").map((opt) => (
@@ -3155,7 +3294,7 @@ export function ApplicantRegistrationForm({
                       {opt}
                     </option>
                   ))}
-                </select>
+                </Select>
                 {errors.english_level && (
                   <p className="text-[11px] font-semibold text-rose-500 mt-0.5">{errors.english_level.message}</p>
                 )}
@@ -3168,12 +3307,11 @@ export function ApplicantRegistrationForm({
                   </Label>
                   {renderClearBtn("arabic_level")}
                 </div>
-                <select
+                <Select
                   {...register("arabic_level")}
-                  className={cn(
-                    "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
-                    getFieldClass("arabic_level")
-                  )}
+                  disabled={isFormReadOnly}
+                  error={Boolean(errors.arabic_level)}
+                  className={getFieldClass("arabic_level")}
                 >
                   <option value="">Select Arabic Level...</option>
                   {LANGUAGE_PROFICIENCY_OPTIONS.filter((opt) => opt !== "Select..").map((opt) => (
@@ -3181,7 +3319,7 @@ export function ApplicantRegistrationForm({
                       {opt}
                     </option>
                   ))}
-                </select>
+                </Select>
                 {errors.arabic_level && (
                   <p className="text-[11px] font-semibold text-rose-500 mt-0.5">{errors.arabic_level.message}</p>
                 )}
@@ -3194,12 +3332,26 @@ export function ApplicantRegistrationForm({
                   </Label>
                   {renderClearBtn("experience_country")}
                 </div>
-                <select
-                  {...register("experience_country")}
-                  className={cn(
-                    "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
-                    getFieldClass("experience_country")
-                  )}
+                <Select
+                  {...register("experience_country", {
+                    onChange: (e) => {
+                      if (e.target.value !== "Other") {
+                        setCustomExperienceCountry("");
+                        setCustomOtherErrors((prev) => ({ ...prev, customExperienceCountry: "" }));
+                      }
+                    },
+                  })}
+                  allowOther
+                  otherOptionValue="Other"
+                  customValue={customExperienceCountry}
+                  onCustomValueChange={(val) => {
+                    setCustomExperienceCountry(val);
+                    setCustomOtherErrors((prev) => ({ ...prev, customExperienceCountry: "" }));
+                  }}
+                  otherPlaceholder="Enter country"
+                  disabled={isFormReadOnly}
+                  error={Boolean(customOtherErrors.customExperienceCountry)}
+                  className={getFieldClass("experience_country")}
                 >
                   <option value="">None / First Time</option>
                   {EXPERIENCE_ABROAD_OPTIONS.filter((opt) => opt !== "None / First Time").map((opt) => (
@@ -3207,7 +3359,10 @@ export function ApplicantRegistrationForm({
                       {opt}
                     </option>
                   ))}
-                </select>
+                </Select>
+                {customOtherErrors.customExperienceCountry && (
+                  <p className="text-[11px] font-semibold text-rose-500 mt-0.5">{customOtherErrors.customExperienceCountry}</p>
+                )}
               </div>
 
               <div className="space-y-1.5" id="field-salary_amount">
@@ -3285,19 +3440,17 @@ export function ApplicantRegistrationForm({
                   </Label>
                   {renderClearBtn("complexion")}
                 </div>
-                <select
+                <Select
                   {...register("complexion")}
+                  disabled={isFormReadOnly}
                   defaultValue="FAIR"
-                  className={cn(
-                    "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200 uppercase",
-                    getFieldClass("complexion")
-                  )}
+                  className={cn("uppercase", getFieldClass("complexion"))}
                 >
                   <option value="">Select Skin Color...</option>
                   <option value="FAIR">Fair</option>
                   <option value="MEDIUM">Medium</option>
                   <option value="DARK">Dark</option>
-                </select>
+                </Select>
               </div>
 
               <div className="space-y-1.5">
@@ -3429,19 +3582,16 @@ export function ApplicantRegistrationForm({
               </Label>
               {!isFormReadOnly && renderClearBtn("medical_status")}
             </div>
-            <select
+            <Select
               {...register("medical_status")}
               disabled={isFormReadOnly}
-              className={cn(
-                "w-full h-8 rounded border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-2 py-0.5 text-xs text-slate-900 dark:text-zinc-200 font-medium",
-                getFieldClass("medical_status")
-              )}
+              className={cn("h-8 font-medium", getFieldClass("medical_status"))}
             >
               <option value="">Select Medical Status...</option>
               <option value="FIT">FIT</option>
               <option value="Pending">Pending / In Progress</option>
               <option value="UNFIT">UNFIT</option>
-            </select>
+            </Select>
           </div>
 
           <div className="space-y-1" id="field-medical_issue_date">
@@ -3523,14 +3673,11 @@ export function ApplicantRegistrationForm({
                 </Label>
                 {!isFormReadOnly && renderClearBtn("coc_status")}
               </div>
-              <select
+              <Select
                 id="field_select_coc_status"
                 disabled={isFormReadOnly}
                 {...register("coc_status")}
-                className={cn(
-                  "select-styled w-full h-8 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-2.5 py-1 text-xs text-slate-900 dark:text-zinc-200",
-                  getFieldClass("coc_status")
-                )}
+                className={cn("h-8", getFieldClass("coc_status"))}
               >
                 <option value="">Select COC Status (Optional)...</option>
                 {CLIENT_COC_STATUS_OPTIONS.map((status) => (
@@ -3538,7 +3685,7 @@ export function ApplicantRegistrationForm({
                     {status}
                   </option>
                 ))}
-              </select>
+              </Select>
               {errors.coc_status && (
                 <p className="text-[11px] font-semibold text-rose-500 mt-0.5">{errors.coc_status.message}</p>
               )}
@@ -3611,13 +3758,31 @@ export function ApplicantRegistrationForm({
                 </Button>
               )}
 
-              {/* Register Applicant Button (promotes to Registered via backend gate) */}
-              {applicantState !== "Registered" && applicantState !== "CV Generated" && (
+              {/* Register Applicant Button (promotes Draft -> Registered via backend gate) */}
+              {(applicantState === "Draft" || !existingApplicantId) && (
                 <Button
                   type="button"
                   variant="outline"
                   onClick={() => setIsConfirmRegisterOpen(true)}
-                  disabled={registerMutation.isPending || isSaving || isAnyMediaUploading || watch("medical_status") === "UNFIT"}
+                  disabled={
+                    registerMutation.isPending ||
+                    isSaving ||
+                    isAnyMediaUploading ||
+                    !checkApplicantRegistrationGate({
+                      applicant: {
+                        status: applicantState,
+                        entry_track: currentApplicantType,
+                        destination_country: currentDestCountry,
+                        muayena_agency: watch("muayena_agency"),
+                        medical_status: watch("medical_status"),
+                      },
+                      corridorValid:
+                        configuredCorridorNames.length === 0
+                          ? currentDestCountry.toLowerCase() !== "other" && Boolean(currentDestCountry.trim())
+                          : configuredCorridorNames.some((c) => c.toLowerCase() === currentDestCountry.toLowerCase()),
+                      authUser,
+                    }).allowed
+                  }
                   className="border-emerald-700 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-semibold"
                 >
                   <FileCheck2 className="mr-1.5 h-3.5 w-3.5" /> Register Applicant

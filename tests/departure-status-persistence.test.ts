@@ -209,7 +209,7 @@ describe("Follow-up Details Departure Card Status Persistence", () => {
     }
   });
 
-  test("4. advancePlacementToDepartedV2 transitions Stamped -> Ticketed -> Departed even when local state is stale or placeholder", async () => {
+  test("4. advancePlacementToDepartedV2 transitions Stamped -> Ticketed -> Departed with valid ticket & flight_date", async () => {
     const originalFetch = globalThis.fetch;
     const callLog: string[] = [];
     let backendStatus = "Stamped";
@@ -222,6 +222,9 @@ describe("Follow-up Details Departure Card Status Persistence", () => {
       const method = String(init?.method || "GET").toUpperCase();
       const body = init?.body ? JSON.parse(String(init.body)) : {};
 
+      if (urlStr.includes("csrf")) {
+        return jsonResponse({ csrf_token: "t" });
+      }
       if (method === "GET" && urlStr === "/v1/placements/PLM-00001") {
         callLog.push("GET placement");
         return jsonResponse({
@@ -243,16 +246,6 @@ describe("Follow-up Details Departure Card Status Persistence", () => {
           status: backendStatus,
           ticket_number: backendTicket,
           flight_date: backendFlightDate,
-        });
-      }
-
-      if (method === "PUT" && urlStr === "/v1/placements/PLM-00001/predeparture-medical") {
-        callLog.push(`PUT med2:${body.status}`);
-        backendMed2 = String(body.status || "");
-        return jsonResponse({
-          name: "PLM-00001",
-          status: backendStatus,
-          medical_2_status: backendMed2,
         });
       }
 
@@ -295,24 +288,22 @@ describe("Follow-up Details Departure Card Status Persistence", () => {
     }) as any;
 
     try {
+      backendMed2 = "FIT";
       const result = await advancePlacementToDepartedV2({
         placementName: "PLM-00001",
         currentStatus: "Ticketed",
-        ticketNumber: "—",
-        flightDate: "—",
-        medical2Status: "Pending",
-        ensureMedical2Fit: true,
-        allowFallbackTicketNumber: true,
+        ticketNumber: "ET-12345",
+        flightDate: "2026-12-10",
+        medical2Status: "FIT",
       });
 
       assert.equal(result.status, "Departed");
       assert.equal(backendStatus, "Departed");
-      assert.equal(backendTicket, "TKT-PENDING");
+      assert.equal(backendTicket, "ET-12345");
       assert.deepEqual(callLog, [
         "GET placement",
-        "PUT ticket:TKT-PENDING",
+        "PUT ticket:ET-12345",
         "POST advance:Stamped->Ticketed",
-        "PUT med2:FIT",
         "POST advance:Ticketed->Departed",
       ]);
     } finally {
@@ -329,13 +320,16 @@ describe("Follow-up Details Departure Card Status Persistence", () => {
       const method = String(init?.method || "GET").toUpperCase();
       const body = init?.body ? JSON.parse(String(init.body)) : {};
 
+      if (urlStr.includes("csrf")) {
+        return jsonResponse({ csrf_token: "t" });
+      }
       if (method === "GET" && urlStr === "/v1/placements/PLM-00002") {
         return jsonResponse({
           name: "PLM-00002",
           status: "Stamped",
           ticket_number: "ET-200",
           flight_date: "2026-12-10",
-          medical_2_status: "Pending",
+          medical_2_status: "FIT",
         });
       }
       if (method === "POST" && urlStr === "/v1/placements/PLM-00002/advance") {
@@ -346,6 +340,8 @@ describe("Follow-up Details Departure Card Status Persistence", () => {
         return jsonResponse({
           name: "PLM-00003",
           status: "Ticketed",
+          ticket_number: "ET-300",
+          flight_date: "2026-12-10",
           medical_2_status: "UNFIT",
         });
       }
@@ -357,7 +353,6 @@ describe("Follow-up Details Departure Card Status Persistence", () => {
         () =>
           advancePlacementToDepartedV2({
             placementName: "PLM-00002",
-            allowFallbackTicketNumber: true,
           }),
         /Ticket gate failed at Ticketed transition/
       );

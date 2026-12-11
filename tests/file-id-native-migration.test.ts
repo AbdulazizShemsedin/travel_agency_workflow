@@ -141,20 +141,7 @@ test("Go Backend Native File-ID Migration & Immediate Previews Audit", async (t)
     }
   });
 
-  await t.test("4. Candidate Video Experience Payload (video_key purged, experience_video preserved)", async () => {
-    const rawApplicant: any = {
-      first_name: "Tigist",
-      last_name: "Alemu",
-      experience_video: "file_vid_999",
-      video_key: "file_vid_999",
-    };
-
-    const normalized = normalizeApplicantFields(rawApplicant);
-    assert.equal(normalized.experience_video, "file_vid_999");
-    assert.equal((normalized as any).video_key, undefined, "video_key must be purged from active payloads");
-  });
-
-  await t.test("5. Filename & Label Protection (Never show technical file ID to user)", async () => {
+  await t.test("4. Filename & Label Protection (Never show technical file ID to user)", async () => {
     // Simulate displayFileName calculation logic for PremiumDropzone
     const computeDisplayFileName = (
       value: string | null,
@@ -182,8 +169,6 @@ test("Go Backend Native File-ID Migration & Immediate Previews Audit", async (t)
             return "Passport Photo";
           case "full_body":
             return "Full Body Photo";
-          case "video":
-            return "Candidate Video Interview";
           case "spreadsheet":
             return "Bank Statement CSV";
           default:
@@ -215,10 +200,6 @@ test("Go Backend Native File-ID Migration & Immediate Previews Audit", async (t)
     assert.equal(
       computeDisplayFileName("file_8d49e6bbef394f2167a8", undefined, "full_body"),
       "Full Body Photo"
-    );
-    assert.equal(
-      computeDisplayFileName("file_8d49e6bbef394f2167a8", undefined, "video"),
-      "Candidate Video Interview"
     );
     assert.equal(
       computeDisplayFileName("file_8d49e6bbef394f2167a8", undefined, "document", "Employment Contract"),

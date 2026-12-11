@@ -40,6 +40,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -850,30 +851,34 @@ export default function EmployeesPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            <select
-              aria-label="Filter by role"
-              value={roleFilter}
-              onChange={(e) => setRoleFilter(e.target.value)}
-              className="h-8 px-2.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#14141a] text-slate-700 dark:text-zinc-300"
-            >
-              <option value="All">All Roles ({CANONICAL_V2_ROLES.length})</option>
-              {CANONICAL_V2_ROLES.map((r) => (
-                <option key={r.name} value={r.name}>
-                  {r.name}
-                </option>
-              ))}
-            </select>
+            <div className="min-w-[165px]">
+              <Select
+                aria-label="Filter by role"
+                value={roleFilter}
+                onChange={(e) => setRoleFilter(e.target.value)}
+                className="h-8 text-xs font-medium"
+              >
+                <option value="All">All Roles ({CANONICAL_V2_ROLES.length})</option>
+                {CANONICAL_V2_ROLES.map((r) => (
+                  <option key={r.name} value={r.name}>
+                    {r.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
 
-            <select
-              aria-label="Filter by status"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="h-8 px-2.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#14141a] text-slate-700 dark:text-zinc-300"
-            >
-              <option value="All">All Statuses</option>
-              <option value="Active">Active Only</option>
-              <option value="Inactive">Inactive Only</option>
-            </select>
+            <div className="min-w-[135px]">
+              <Select
+                aria-label="Filter by status"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="h-8 text-xs font-medium"
+              >
+                <option value="All">All Statuses</option>
+                <option value="Active">Active Only</option>
+                <option value="Inactive">Inactive Only</option>
+              </Select>
+            </div>
           </div>
         </div>
 
@@ -1368,12 +1373,12 @@ export default function EmployeesPage() {
                             <p className="text-[10px] text-slate-500 dark:text-zinc-400 truncate" title={roleConfig.description}>{roleConfig.description}</p>
                           </div>
                           <div className="space-y-1 pt-1 border-t border-slate-100 dark:border-[#1e1e24]">
-                            <select
+                            <Select
                               aria-label={`Select default employee for ${roleConfig.roleName}`}
                               value={configuredEmail}
                               disabled={!isManagerOrAdmin}
                               onChange={(e) => handleAssignmentChange(roleConfig.roleName, e.target.value)}
-                              className="w-full h-6.5 px-1.5 text-[11px] rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#15151c] text-slate-800 dark:text-zinc-200"
+                              className="h-7 px-2 text-[11px]"
                             >
                               <option value="">-- Automatic (First with role) --</option>
                               {employees.map((emp) => {
@@ -1385,7 +1390,7 @@ export default function EmployeesPage() {
                                   </option>
                                 );
                               })}
-                            </select>
+                            </Select>
                             <div className="text-[9.5px] leading-tight">
                               {resolved ? (
                                 <span className="text-emerald-800 dark:text-emerald-400 font-medium truncate block">
@@ -1429,12 +1434,12 @@ export default function EmployeesPage() {
                             <p className="text-[10px] text-slate-500 dark:text-zinc-400 truncate" title={roleConfig.description}>{roleConfig.description}</p>
                           </div>
                           <div className="space-y-1 pt-1 border-t border-slate-100 dark:border-[#1e1e24]">
-                            <select
+                            <Select
                               aria-label={`Select default employee for ${roleConfig.roleName}`}
                               value={configuredEmail}
                               disabled={!isManagerOrAdmin}
                               onChange={(e) => handleAssignmentChange(roleConfig.roleName, e.target.value)}
-                              className="w-full h-6.5 px-1.5 text-[11px] rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#15151c] text-slate-800 dark:text-zinc-200"
+                              className="h-7 px-2 text-[11px]"
                             >
                               <option value="">-- Automatic (First with role) --</option>
                               {employees.map((emp) => {
@@ -1446,7 +1451,7 @@ export default function EmployeesPage() {
                                   </option>
                                 );
                               })}
-                            </select>
+                            </Select>
                             <div className="text-[9.5px] leading-tight">
                               {resolved ? (
                                 <span className="text-blue-700 dark:text-blue-400 font-medium truncate block">
@@ -1493,12 +1498,12 @@ export default function EmployeesPage() {
                               <p className="text-[10px] text-slate-500 dark:text-zinc-400 truncate" title={roleConfig.description}>{roleConfig.description}</p>
                             </div>
                             <div className="space-y-1 pt-1 border-t border-slate-100 dark:border-[#1e1e24]">
-                              <select
+                              <Select
                                 aria-label={`Select default employee for ${roleConfig.roleName}`}
                                 value={configuredEmail}
                                 disabled={!isManagerOrAdmin}
                                 onChange={(e) => handleAssignmentChange(roleConfig.roleName, e.target.value)}
-                                className="w-full h-6.5 px-1.5 text-[11px] rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#15151c] text-slate-800 dark:text-zinc-200"
+                                className="h-7 px-2 text-[11px]"
                               >
                                 <option value="">-- Automatic (First with role) --</option>
                                 {employees.map((emp) => {
@@ -1510,7 +1515,7 @@ export default function EmployeesPage() {
                                     </option>
                                   );
                                 })}
-                              </select>
+                              </Select>
                               <div className="text-[9.5px] leading-tight">
                                 {resolved ? (
                                   <span className="text-emerald-800 dark:text-emerald-400 font-medium truncate block">
@@ -1556,12 +1561,12 @@ export default function EmployeesPage() {
                               <p className="text-[10px] text-slate-500 dark:text-zinc-400 truncate" title={roleConfig.description}>{roleConfig.description}</p>
                             </div>
                             <div className="space-y-1 pt-1 border-t border-slate-100 dark:border-[#1e1e24]">
-                              <select
+                              <Select
                                 aria-label={`Select default employee for ${roleConfig.roleName}`}
                                 value={configuredEmail}
                                 disabled={!isManagerOrAdmin}
                                 onChange={(e) => handleAssignmentChange(roleConfig.roleName, e.target.value)}
-                                className="w-full h-6.5 px-1.5 text-[11px] rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#15151c] text-slate-800 dark:text-zinc-200"
+                                className="h-7 px-2 text-[11px]"
                               >
                                 <option value="">-- Automatic (First with role) --</option>
                                 {employees.map((emp) => {
@@ -1573,7 +1578,7 @@ export default function EmployeesPage() {
                                     </option>
                                   );
                                 })}
-                              </select>
+                              </Select>
                               <div className="text-[9.5px] leading-tight">
                                 {resolved ? (
                                   <span className="text-blue-700 dark:text-blue-400 font-medium truncate block">
@@ -1621,12 +1626,12 @@ export default function EmployeesPage() {
                           <p className="text-[10px] text-slate-500 dark:text-zinc-400 truncate" title={roleConfig.description}>{roleConfig.description}</p>
                         </div>
                         <div className="space-y-1 pt-1 border-t border-slate-100 dark:border-[#1e1e24]">
-                          <select
+                          <Select
                             aria-label={`Select default employee for ${roleConfig.roleName}`}
                             value={configuredEmail}
                             disabled={!isManagerOrAdmin}
                             onChange={(e) => handleAssignmentChange(roleConfig.roleName, e.target.value)}
-                            className="w-full h-6.5 px-1.5 text-[11px] rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#15151c] text-slate-800 dark:text-zinc-200"
+                            className="h-7 px-2 text-[11px]"
                           >
                             <option value="">-- Automatic (First with role) --</option>
                             {employees.map((emp) => {
@@ -1638,7 +1643,7 @@ export default function EmployeesPage() {
                                 </option>
                               );
                             })}
-                          </select>
+                          </Select>
                           <div className="text-[9.5px] leading-tight">
                             {resolved ? (
                               <span className="text-emerald-800 dark:text-emerald-400 font-medium truncate block">
@@ -2041,7 +2046,7 @@ export default function EmployeesPage() {
                   </p>
                 ) : (
                   <p className="text-[10px] text-slate-400">
-                    Changing this updates the user&apos;s login identifier and Frappe user record.
+                    Changing this updates the staff member&apos;s login email address.
                   </p>
                 )}
               </div>

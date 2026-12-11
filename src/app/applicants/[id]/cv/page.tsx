@@ -32,13 +32,14 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { useAuth } from "@/components/providers/AuthProvider";
+import { checkCvGenerationGate } from "@/lib/workflow/prerequisites";
 
 export default function CandidateCvPreviewPage() {
   const params = useParams();
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
-  const { can } = useAuth();
+  const { can, authUser } = useAuth();
   const canGenerateCv = can("generateCv");
   const applicantId = typeof params?.id === "string" ? decodeURIComponent(params.id) : "";
 
@@ -48,8 +49,19 @@ export default function CandidateCvPreviewPage() {
     enabled: !!applicantId,
   });
 
+  const cvGate = React.useMemo(
+    () => checkCvGenerationGate({ applicant, authUser }),
+    [applicant, authUser]
+  );
+
   const refreshCvMutation = useMutation({
-    mutationFn: () => generateCvV2(applicantId),
+    mutationFn: () => {
+      const gate = checkCvGenerationGate({ applicant, authUser });
+      if (!gate.allowed) {
+        return Promise.reject(new Error(gate.reason || "Cannot generate CV."));
+      }
+      return generateCvV2(applicantId);
+    },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["applicant", applicantId] });
       queryClient.invalidateQueries({ queryKey: ["applicants"] });
@@ -333,17 +345,16 @@ export default function CandidateCvPreviewPage() {
             <Copy className="mr-1.5 h-3.5 w-3.5" /> Copy Share Link
           </Button>
 
-          {canGenerateCv && (
+          {canGenerateCv && cvGate.allowed && (
             <Button
               variant="outline"
               size="sm"
               onClick={() => refreshCvMutation.mutate()}
-              disabled={refreshCvMutation.isPending || applicant?.medical_status === "UNFIT"}
+              disabled={refreshCvMutation.isPending}
               className="text-xs border-slate-300 dark:border-[#26262d] disabled:opacity-50"
-              title={applicant?.medical_status === "UNFIT" ? "Applicant is medically UNFIT -- CV cannot be generated." : undefined}
             >
               <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${refreshCvMutation.isPending ? "animate-spin" : ""}`} />
-              {refreshCvMutation.isPending ? "Generating..." : applicant?.medical_status === "UNFIT" ? "UNFIT" : "Regenerate Official CV"}
+              {refreshCvMutation.isPending ? "Generating..." : "Regenerate Official CV"}
             </Button>
           )}
 
@@ -427,13 +438,13 @@ export default function CandidateCvPreviewPage() {
             <Button
               size="sm"
               onClick={() => refreshCvMutation.mutate()}
-              disabled={refreshCvMutation.isPending || applicant.medical_status === "UNFIT"}
+              disabled={refreshCvMutation.isPending || !cvGate.allowed}
               className={
-                applicant.medical_status === "UNFIT"
+                !cvGate.allowed
                   ? "bg-slate-200 dark:bg-zinc-800 text-slate-400 dark:text-zinc-500 cursor-not-allowed text-xs font-semibold shrink-0"
                   : "bg-emerald-900 hover:bg-emerald-950 text-white text-xs font-semibold shrink-0 shadow-xs"
               }
-              title={applicant.medical_status === "UNFIT" ? "Candidate is medically UNFIT -- a CV cannot be generated" : undefined}
+              title={!cvGate.allowed ? cvGate.reason : undefined}
             >
               {refreshCvMutation.isPending ? "Generating..." : applicant.medical_status === "UNFIT" ? "UNFIT" : "Generate Official CV Now"}
             </Button>

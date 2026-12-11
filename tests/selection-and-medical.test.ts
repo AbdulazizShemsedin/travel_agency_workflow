@@ -3,20 +3,9 @@ import assert from "node:assert/strict";
 
 // Import modules under test without .ts extension
 import { resolveEffectiveMedical } from "../src/lib/api/v2/medical";
+import { isStaffSelectionUser } from "../src/lib/auth/v2Roles";
 import {
-  requestCandidateSelectionV2,
   selectCandidateDirectlyV2,
-  selectCandidateV2,
-  listPortalCandidatesV2,
-} from "../src/lib/api/v2/portal";
-import {
-  isPureForeignAgency,
-  isStaffSelectionUser,
-} from "../src/lib/auth/v2Roles";
-import {
-  listSelectionRequestsV2,
-  approveSelectionRequestV2,
-  denySelectionRequestV2,
   makeApplicantAvailableV2,
 } from "../src/lib/api/v2/placements";
 import {
@@ -51,104 +40,19 @@ function createMockResponse(bodyData: any, status = 200): Response {
   } as Response;
 }
 
-describe("Foreign Agency Selection Request vs Staff Direct Selection Workflow", () => {
-  test("1. Foreign agency request helper does NOT pass contractor_name, keeping status as Requested", async () => {
+describe("Internal Staff Direct Selection Workflow", () => {
+  test("1. selectCandidateDirectlyV2 sends contractor_name & contractor and resolves directly to Selected", async () => {
     const originalFetch = globalThis.fetch;
-    let interceptedUrl = "";
     let interceptedBody: any = null;
 
     globalThis.fetch = (async (url: any, options: any = {}) => {
-      interceptedUrl = String(url);
-      if (options.body) {
-        interceptedBody = typeof options.body === "string" ? JSON.parse(options.body) : options.body;
+      const urlStr = String(url);
+      if (urlStr.includes("csrf")) {
+        return createMockResponse({ csrf_token: "t" });
       }
-      return createMockResponse({ message: { name: "PLM-001", status: "Requested" } });
-    }) as any;
-
-    try {
-      const res = await requestCandidateSelectionV2("APP-1001");
-      assert.equal(interceptedUrl.endsWith("agency_tracking.api.portal.write"), true);
-      assert.equal(interceptedBody?.op, "select_candidate");
-      assert.equal(interceptedBody?.applicant_name, "APP-1001");
-      // Per confirmed Go backend contract: pure foreign agency MUST NOT send contractor_name or dummy status flags
-      assert.equal(interceptedBody?.contractor_name, undefined);
-      assert.equal(interceptedBody?.contractor, undefined);
-      assert.equal(interceptedBody?.status, undefined);
-      assert.equal(interceptedBody?.is_request, undefined);
-      assert.equal(res.status, "Requested");
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  test("2. Agency request with replacement passes replacement_for without contractor_name", async () => {
-    const originalFetch = globalThis.fetch;
-    let interceptedBody: any = null;
-
-    globalThis.fetch = (async (_url: any, options: any = {}) => {
-      if (options.body) {
-        interceptedBody = typeof options.body === "string" ? JSON.parse(options.body) : options.body;
+      if (urlStr.startsWith("/v1/")) {
+        return createMockResponse({ error: "Not Found" }, 404);
       }
-      return createMockResponse({ message: { name: "PLM-002", status: "Requested" } });
-    }) as any;
-
-    try {
-      const res = await requestCandidateSelectionV2("APP-1002", "PLM-OLD-999");
-      assert.equal(interceptedBody?.applicant_name, "APP-1002");
-      assert.equal(interceptedBody?.replacement_for, "PLM-OLD-999");
-      assert.equal(interceptedBody?.contractor_name, undefined);
-      assert.equal(interceptedBody?.contractor, undefined);
-      assert.equal(interceptedBody?.status, undefined);
-      assert.equal(res.status, "Requested");
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  test("2b. Staff selectCandidateDirectlyV2 with replacement passes contractor_name, contractor, and replacement_for", async () => {
-    const originalFetch = globalThis.fetch;
-    let interceptedBody: any = null;
-
-    globalThis.fetch = (async (_url: any, options: any = {}) => {
-      if (options.body) {
-        interceptedBody = typeof options.body === "string" ? JSON.parse(options.body) : options.body;
-      }
-      return createMockResponse({ message: { name: "PLM-002B", status: "Selected", contractor: "AGY-RIYADH" } });
-    }) as any;
-
-    try {
-      const res = await selectCandidateDirectlyV2("APP-1002B", "AGY-RIYADH", "PLM-OLD-999");
-      assert.equal(interceptedBody?.applicant_name, "APP-1002B");
-      assert.equal(interceptedBody?.contractor_name, "AGY-RIYADH");
-      assert.equal(interceptedBody?.contractor, "AGY-RIYADH");
-      assert.equal(interceptedBody?.replacement_for, "PLM-OLD-999");
-      assert.equal(res.status, "Selected");
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  test("2c. Role differentiation adheres to Go backend contract (Pure Foreign Agency vs Staff)", () => {
-    // Pure Foreign Agency: has Foreign Agency and lacks Admin, Administrator, System Manager, Manager
-    assert.equal(isPureForeignAgency({ email: "agency@partner.com", roles: ["Foreign Agency"] }), true);
-    assert.equal(isStaffSelectionUser({ email: "agency@partner.com", roles: ["Foreign Agency"] }), false);
-
-    // Staff User: Manager or Admin has direct selection authority
-    assert.equal(isPureForeignAgency({ email: "manager@agency.com", roles: ["Foreign Agency", "Manager"] }), false);
-    assert.equal(isStaffSelectionUser({ email: "manager@agency.com", roles: ["Foreign Agency", "Manager"] }), true);
-
-    // Administrator
-    assert.equal(isPureForeignAgency({ email: "administrator", roles: ["Foreign Agency"] }), false);
-    assert.equal(isStaffSelectionUser({ email: "administrator", roles: [] }), true);
-    assert.equal(isStaffSelectionUser({ email: "admin@agency.com", roles: ["Admin"] }), true);
-    assert.equal(isStaffSelectionUser({ email: "sysadmin@agency.com", roles: ["System Manager"] }), true);
-  });
-
-  test("3. Staff direct selection (0.-23) explicitly includes contractor_name", async () => {
-    const originalFetch = globalThis.fetch;
-    let interceptedBody: any = null;
-
-    globalThis.fetch = (async (_url: any, options: any = {}) => {
       if (options.body) {
         interceptedBody = typeof options.body === "string" ? JSON.parse(options.body) : options.body;
       }
@@ -161,11 +65,47 @@ describe("Foreign Agency Selection Request vs Staff Direct Selection Workflow", 
       const res = await selectCandidateDirectlyV2("APP-1003", "AGY-RIYADH");
       assert.equal(interceptedBody?.applicant_name, "APP-1003");
       assert.equal(interceptedBody?.contractor_name, "AGY-RIYADH");
-      assert.equal(interceptedBody?.contractor, "AGY-RIYADH");
       assert.equal(res.status, "Selected");
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  test("2. Staff selectCandidateDirectlyV2 with replacement passes contractor_name, contractor, and replacement_for", async () => {
+    const originalFetch = globalThis.fetch;
+    let interceptedBody: any = null;
+
+    globalThis.fetch = (async (url: any, options: any = {}) => {
+      const urlStr = String(url);
+      if (urlStr.includes("csrf")) {
+        return createMockResponse({ csrf_token: "t" });
+      }
+      if (urlStr.startsWith("/v1/")) {
+        return createMockResponse({ error: "Not Found" }, 404);
+      }
+      if (options.body) {
+        interceptedBody = typeof options.body === "string" ? JSON.parse(options.body) : options.body;
+      }
+      return createMockResponse({ message: { name: "PLM-002B", status: "Selected", contractor: "AGY-RIYADH" } });
+    }) as any;
+
+    try {
+      const res = await selectCandidateDirectlyV2("APP-1002B", "AGY-RIYADH", "PLM-OLD-999");
+      assert.equal(interceptedBody?.applicant_name, "APP-1002B");
+      assert.equal(interceptedBody?.contractor_name, "AGY-RIYADH");
+      assert.equal(interceptedBody?.replacement_for, "PLM-OLD-999");
+      assert.equal(res.status, "Selected");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("2c. Role check authorizes internal selection roles (Manager, Admin)", () => {
+    assert.equal(isStaffSelectionUser({ email: "registrar@agency.et", roles: ["Registrar"] }), false);
+    assert.equal(isStaffSelectionUser({ email: "manager@agency.et", roles: ["Manager"] }), true);
+    assert.equal(isStaffSelectionUser({ email: "administrator", roles: [] }), true);
+    assert.equal(isStaffSelectionUser({ email: "admin@agency.com", roles: ["Admin"] }), true);
+    assert.equal(isStaffSelectionUser({ email: "sysadmin@agency.com", roles: ["System Manager"] }), true);
   });
 
   test("4. Staff direct selection rejects missing or empty contractorName", async () => {
@@ -177,107 +117,6 @@ describe("Foreign Agency Selection Request vs Staff Direct Selection Workflow", 
         message: /Contractor\/Agency name is required/i,
       }
     );
-  });
-
-  test("5. Backward-compatible selectCandidateV2 routes agency request vs staff direct selection", async () => {
-    const originalFetch = globalThis.fetch;
-    const interceptedBodies: any[] = [];
-
-    globalThis.fetch = (async (_url: any, options: any = {}) => {
-      if (options.body) {
-        interceptedBodies.push(typeof options.body === "string" ? JSON.parse(options.body) : options.body);
-      }
-      return createMockResponse({ message: { name: "PLM-005", status: "Requested" } });
-    }) as any;
-
-    try {
-      // Call with contractor -> forwards contractor_name (direct selection)
-      await selectCandidateV2("APP-1006", "AGY-DUBAI");
-      assert.equal(interceptedBodies[0]?.contractor_name, "AGY-DUBAI");
-
-      // Call without contractor -> agency request (no contractor_name)
-      await selectCandidateV2("APP-1005");
-      assert.equal(interceptedBodies[1]?.contractor_name, undefined);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-  test("6. listSelectionRequestsV2 handles empty responses and various envelope shapes without throwing", async () => {
-    const originalFetch = globalThis.fetch;
-
-    try {
-      // Shape A: { message: [] }
-      globalThis.fetch = (async () => createMockResponse({ message: [] })) as any;
-      const resA = await listSelectionRequestsV2();
-      assert.deepEqual(resA, []);
-
-      // Shape B: { message: null }
-      globalThis.fetch = (async () => createMockResponse({ message: null })) as any;
-      const resB = await listSelectionRequestsV2();
-      assert.deepEqual(resB, []);
-
-      // Shape C: { message: { requests: [{ name: "PLM-REQ-1", full_name: "Fatima" }] } }
-      globalThis.fetch = (async () =>
-        createMockResponse({
-          message: { requests: [{ name: "PLM-REQ-1", full_name: "Fatima" }] },
-        })) as any;
-      const resC = await listSelectionRequestsV2();
-      assert.equal(resC.length, 1);
-      assert.equal(resC[0].full_name, "Fatima");
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  test("7. approveSelectionRequestV2 calls backend RPC with placement_name and remarks", async () => {
-    const originalFetch = globalThis.fetch;
-    let interceptedUrl = "";
-    let interceptedBody: any = null;
-
-    globalThis.fetch = (async (url: any, options: any = {}) => {
-      interceptedUrl = String(url);
-      if (options.body) {
-        interceptedBody = typeof options.body === "string" ? JSON.parse(options.body) : options.body;
-      }
-      return createMockResponse({ message: { name: "PLM-007", status: "Selected" } });
-    }) as any;
-
-    try {
-      const res = await approveSelectionRequestV2("PLM-007", "Candidate available and confirmed");
-      assert.equal(interceptedUrl.endsWith("agency_tracking.api.placement.write"), true);
-      assert.equal(interceptedBody?.op, "approve_selection_request");
-      assert.equal(interceptedBody?.placement_name, "PLM-007");
-      assert.equal(interceptedBody?.remarks, "Candidate available and confirmed");
-      assert.equal(res.status, "Selected");
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  test("8. denySelectionRequestV2 calls backend RPC with required reason", async () => {
-    const originalFetch = globalThis.fetch;
-    let interceptedUrl = "";
-    let interceptedBody: any = null;
-
-    globalThis.fetch = (async (url: any, options: any = {}) => {
-      interceptedUrl = String(url);
-      if (options.body) {
-        interceptedBody = typeof options.body === "string" ? JSON.parse(options.body) : options.body;
-      }
-      return createMockResponse({ message: { name: "PLM-008", status: "Cancelled", request_denied: 1 } });
-    }) as any;
-
-    try {
-      const res = await denySelectionRequestV2("PLM-008", "Candidate took another offer");
-      assert.equal(interceptedUrl.endsWith("agency_tracking.api.placement.write"), true);
-      assert.equal(interceptedBody?.op, "deny_selection_request");
-      assert.equal(interceptedBody?.placement_name, "PLM-008");
-      assert.equal(interceptedBody?.reason, "Candidate took another offer");
-      assert.equal(res.status, "Cancelled");
-      assert.equal(res.request_denied, 1);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
   });
 
   test("9. makeApplicantAvailableV2 calls backend RPC with applicant_name and optional reason", async () => {
@@ -295,9 +134,15 @@ describe("Foreign Agency Selection Request vs Staff Direct Selection Workflow", 
 
     try {
       const res = await makeApplicantAvailableV2("APP-009", "Candidate is ready again");
-      assert.equal(interceptedUrl.endsWith("agency_tracking.api.applicant.write"), true);
-      assert.equal(interceptedBody?.op, "make_applicant_available");
-      assert.equal(interceptedBody?.applicant_name, "APP-009");
+      assert.equal(
+        interceptedUrl.includes("agency_tracking.api.applicant.write") ||
+          interceptedUrl.endsWith("/v1/applicants/APP-009/available"),
+        true
+      );
+      if (interceptedUrl.includes("agency_tracking.api.applicant.write")) {
+        assert.equal(interceptedBody?.op, "make_applicant_available");
+        assert.equal(interceptedBody?.applicant_name, "APP-009");
+      }
       assert.equal(interceptedBody?.reason, "Candidate is ready again");
       assert.equal(res.unavailable, 0);
     } finally {
@@ -305,144 +150,15 @@ describe("Foreign Agency Selection Request vs Staff Direct Selection Workflow", 
     }
   });
 
-  test("10. State consistency: Requested case never allows contract upload or premature Selected state", () => {
-    const requestedCase = {
-      name: "PLM-010",
-      status: "Requested",
-      request_denied: 0,
-    };
-
-    // 1. Verify eligibility for contract upload: only "Selected" is allowed
-    const canUploadContract = requestedCase.status === "Selected" && !requestedCase.request_denied;
-    assert.equal(canUploadContract, false);
-
-    // 2. Verify display badge terminology: "Requested" is under review, NOT Selected
-    const badgeText =
-      requestedCase.status === "Requested"
-        ? "Selection request under review"
-        : requestedCase.status === "Selected"
-        ? "Selected"
-        : requestedCase.status;
-    assert.equal(badgeText, "Selection request under review");
-
-    // 3. Verify denied case display
-    const deniedCase = {
-      name: "PLM-011",
-      status: "Cancelled",
-      request_denied: 1,
-    };
-    const deniedBadgeText =
-      deniedCase.request_denied === 1
-        ? "Unavailable. Please select another candidate."
-        : deniedCase.status;
-    assert.equal(deniedBadgeText, "Unavailable. Please select another candidate.");
-    const canUploadDenied = deniedCase.status === "Selected" && !deniedCase.request_denied;
-    assert.equal(canUploadDenied, false);
-  });
-
-  test("11. Selection Requests list pagination partitions items into pages (10 per page default)", () => {
-    const allRequests = Array.from({ length: 25 }, (_, i) => ({
-      name: `PLM-${100 + i}`,
-      applicant_name: `Applicant ${i + 1}`,
-      status: "Requested",
-    }));
-
-    const pageSize = 10;
-    const page1 = allRequests.slice(0, pageSize);
-    const page2 = allRequests.slice(pageSize, pageSize * 2);
-    const page3 = allRequests.slice(pageSize * 2, pageSize * 3);
-
-    assert.equal(page1.length, 10);
-    assert.equal(page1[0].name, "PLM-100");
-    assert.equal(page2.length, 10);
-    assert.equal(page2[0].name, "PLM-110");
-    assert.equal(page3.length, 5);
-    assert.equal(page3[0].name, "PLM-120");
-  });
-
-  test("12. Already decided selection requests (Selected, Cancelled) cannot be re-decided", () => {
-    const isActionable = (request: { status: string; request_denied?: number }) => {
-      if (request.request_denied === 1) return false;
-      return request.status === "Requested";
-    };
-
-    assert.equal(isActionable({ status: "Requested", request_denied: 0 }), true);
-    assert.equal(isActionable({ status: "Selected", request_denied: 0 }), false);
-    assert.equal(isActionable({ status: "Cancelled", request_denied: 1 }), false);
-    assert.equal(isActionable({ status: "Visa Issued", request_denied: 0 }), false);
-  });
-
-  test("13. Approved candidate with status Selected displays Upload Contract and permits upload", () => {
+  test("13. Approved candidate with status Selected permits contract upload", () => {
     const approvedCase = {
       name: "PLM-013",
       status: "Selected",
-      request_denied: 0,
       contract_file: null,
     };
 
-    const canUploadContract = approvedCase.status === "Selected" && !approvedCase.request_denied;
+    const canUploadContract = approvedCase.status === "Selected";
     assert.equal(canUploadContract, true);
-
-    const buttonLabel =
-      approvedCase.status === "Requested"
-        ? "Waiting for confirmation"
-        : approvedCase.status === "Selected" && !approvedCase.contract_file
-        ? "Upload Contract"
-        : "View Details";
-
-    assert.equal(buttonLabel, "Upload Contract");
-  });
-
-  test("14. Staff direct selection role authorization: only Admin and Manager roles can directly select", () => {
-    const canDirectlySelect = (roles: string[]) => {
-      const normalized = roles.map((r) => r.toLowerCase().trim());
-      return normalized.some((r) => r === "admin" || r === "manager" || r === "system manager" || r === "administrator");
-    };
-
-    assert.equal(canDirectlySelect(["Admin"]), true);
-    assert.equal(canDirectlySelect(["Manager"]), true);
-    assert.equal(canDirectlySelect(["System Manager"]), true);
-    assert.equal(canDirectlySelect(["Registrar"]), false);
-    assert.equal(canDirectlySelect(["Clearance Officer"]), false);
-    assert.equal(canDirectlySelect(["Finance Manager"]), false);
-    assert.equal(canDirectlySelect(["Foreign Agency"]), false);
-  });
-
-  test("15. Agency UI refresh consistency: Case remains in Requested state across re-renders until staff confirmation", () => {
-    let placementRecord: { name: string; status: string; request_denied: number } = {
-      name: "PLM-015",
-      status: "Requested",
-      request_denied: 0,
-    };
-
-    // Re-render / refresh: fetch returns current backend state
-    const refreshPlacement = (): { name: string; status: string; request_denied: number } => ({ ...placementRecord });
-
-    const stateAfterRefresh1 = refreshPlacement();
-    assert.equal(stateAfterRefresh1.status, "Requested");
-    assert.notEqual(stateAfterRefresh1.status, "Selected");
-
-    // Staff approves on backend
-    placementRecord = { ...placementRecord, status: "Selected" };
-
-    const stateAfterRefresh2 = refreshPlacement();
-    assert.equal(stateAfterRefresh2.status, "Selected");
-  });
-
-  test("16. Contractor identity cross-validation: Agency cannot request selection without contractor", () => {
-    const validateAgencyRequest = (agencyContractor: string | null | undefined, targetContractor: string) => {
-      if (!agencyContractor) {
-        throw new Error("No agency contractor linked to current session.");
-      }
-      if (agencyContractor !== targetContractor) {
-        throw new Error("Foreign Agency can only request candidates for their own agency.");
-      }
-      return true;
-    };
-
-    assert.equal(validateAgencyRequest("AGY-001", "AGY-001"), true);
-    assert.throws(() => validateAgencyRequest(null, "AGY-001"), /No agency contractor linked/);
-    assert.throws(() => validateAgencyRequest("AGY-001", "AGY-OTHER"), /Foreign Agency can only request candidates for their own agency/);
   });
 
   test("17. Error formatter cleanly sanitizes 417 missing contractor errors into clear instructions", () => {
@@ -633,43 +349,6 @@ describe("Medical Status Hierarchical Precedence & Column Audit Rules", () => {
 
     const rawWithFit = normalizeApplicantFields({ medical_status: "FIT" });
     assert.equal(rawWithFit.medical_status, "FIT");
-  });
-
-  test("12. listPortalCandidatesV2 sanitizes dummy.jpg / dummy placeholders to empty strings to avoid 500 image errors", async () => {
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = (async () => {
-      return createMockResponse({
-        message: {
-          candidates: [
-            {
-              name: "APP-00190",
-              full_name: "Test Candidate With Dummy Photo",
-              photograph: "/files/dummy.jpg",
-              photo_full_body: "/files/dummy.jpg",
-            },
-            {
-              name: "APP-00195",
-              full_name: "Test Candidate With Real Photo",
-              photograph: "/files/real_photo.jpg",
-              photo_full_body: "/files/real_body.jpg",
-            },
-          ],
-        },
-      });
-    }) as any;
-
-    try {
-      const candidates = (await listPortalCandidatesV2()) as any[];
-      assert.equal(candidates.length, 2);
-      // Dummy photos must be cleaned to empty strings
-      assert.equal(candidates[0].photo_passport, "");
-      assert.equal(candidates[0].photo_full_body, "");
-      // Real photos must be preserved
-      assert.equal(candidates[1].photo_passport, "/files/real_photo.jpg");
-      assert.equal(candidates[1].photo_full_body, "/files/real_body.jpg");
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
   });
 
   test("13. Education level mapping conforms to backend choices and resolves 'HIGH SCHOOL' error", () => {

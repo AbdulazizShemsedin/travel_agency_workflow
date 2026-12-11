@@ -26,7 +26,7 @@ export function LoadError({
   const displayTitle = title || (resourceName ? `Failed to load ${resourceName}` : "Failed to load data");
 
   const reason = React.useMemo(() => {
-    if (!error) return "The server did not respond. Please try again.";
+    if (!error) return "The service did not respond. Please try again.";
     return formatCleanErrorMessage(error);
   }, [error]);
 

@@ -29,7 +29,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { SimpleSelect } from "@/components/ui/select";
+import { Select, SimpleSelect } from "@/components/ui/select";
 import {
   Popover,
   PopoverTrigger,
@@ -83,6 +83,15 @@ import { applyPoliceAsharaUpdateToRows } from "@/lib/api/v2/operational";
 import { downloadBackendSpreadsheet } from "@/lib/utils/reportExport";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { hasAnyV2Role } from "@/lib/auth/v2Roles";
+import {
+  canUserOperateClearanceStep,
+  checkClearanceOperationGate,
+  checkConfirmDepartureGate,
+  isClearanceStepComplete,
+  isClearanceStepTerminal,
+  isKuwaitCountry,
+  isMedical2ExemptForGender,
+} from "@/lib/workflow/prerequisites";
 
 
 // Tesheer statuses the backend accepts (set_taeshir_status).
@@ -368,13 +377,17 @@ export function checkDepartureStageRequirements(row: WorkspaceApplicantRow): Sta
   const rawFlightTime = (row.flightTime || (row.ticket as any)?.departure_time || (row.plc as any)?.flight_time || "").trim();
   const cleanFlightTime = rawFlightTime && rawFlightTime !== "—" ? rawFlightTime : "10:00";
 
-  const med2 = (row.medical2Status || (row.plc as any)?.medical_2_status || "Pending").trim();
+  const rowGender =
+    row.gender || row.applicant?.gender || (row.plc as any)?.applicant_gender || (row.plc as any)?.gender || "";
+  const isMed2Exempt = isMedical2ExemptForGender(rowGender);
+  const rawMed2 = (row.medical2Status || (row.plc as any)?.medical_2_status || "Pending").trim();
+  const med2 = isMed2Exempt && (!rawMed2 || rawMed2 === "Pending" || rawMed2 === "—") ? "Not Required" : rawMed2;
   const depStatus = (row.departureStatus || row.stageStatus || "Pending").trim();
   const ticketRemark = (row.plc as any)?.ticketing_remarks || (row.ticket as any)?.remarks || "";
 
   if (!cleanTicketNo) missingFields.push("Ticket Number");
   if (!cleanFlightDate) missingFields.push("Departure Date");
-  if (med2 !== "FIT") missingFields.push("Medical 2 Result (Must be FIT)");
+  if (!isMed2Exempt && med2 !== "FIT") missingFields.push("Medical 2 Result (Must be FIT)");
 
   const hasAny = Boolean(cleanTicketNo || cleanFlightDate || cleanAirline || cleanFlightNo);
 
@@ -639,7 +652,7 @@ export function FollowUpWorkspace({
 }: FollowUpWorkspaceProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { authUser } = useAuth();
+  const { authUser, can } = useAuth();
 
   // Stage Status Filter state (replaces generic All Statuses filter)
   const [stageFilter, setStageFilter] = React.useState<string>("ALL");
@@ -802,17 +815,13 @@ export function FollowUpWorkspace({
 
   const isFollowUpOperator =
     isAdmin ||
-    hasAnyV2Role(authUserV2, ["Manager", "Clearance Officer", "Placement Officer", "Agency Coordinator"]) ||
-    (authUser?.roles || []).some((r: any) =>
-      ["manager", "clearance", "placement", "follow-up", "followup", "coordinator", "officer"].some((k) =>
-        String(r).toLowerCase().includes(k)
-      )
-    );
+    can("manageClearances") ||
+    hasAnyV2Role(authUserV2, ["Manager", "Clearance Officer", "Placement Officer", "Agency Coordinator"]);
 
-  const canEditLmis = isFollowUpOperator || hasAnyV2Role(authUserV2, ["Saudi LMIS", "Kuwait LMIS"]);
-  const canEditTaeshir = isFollowUpOperator || hasAnyV2Role(authUserV2, ["Saudi Taeshir", "Kuwait Telesign"]);
-  const canEditEmbassy = isFollowUpOperator || hasAnyV2Role(authUserV2, ["Saudi Embassy", "Kuwait Embassy"]);
-  const canEditDeparture = isFollowUpOperator || hasAnyV2Role(authUserV2, ["Ticketer"]);
+  const canEditLmis = isFollowUpOperator || can("editLms");
+  const canEditTaeshir = isFollowUpOperator || can("editInjaz") || can("editTelesign");
+  const canEditEmbassy = isFollowUpOperator || can("editEmbassy");
+  const canEditDeparture = isAdmin || can("manageTicketing");
 
   // Quick rejection modal state for table inline edit
   const [tableRejectRow, setTableRejectRow] = React.useState<WorkspaceApplicantRow | null>(null);
@@ -924,6 +933,14 @@ export function FollowUpWorkspace({
 
   // --- INLINE EXCEL HANDLERS ---
 
+  const collectRowSteps = (row: WorkspaceApplicantRow) =>
+    [
+      ...(Array.isArray((row as any).siblingSteps) ? (row as any).siblingSteps : []),
+      row.lms,
+      row.injaz,
+      row.embassy,
+    ].filter(Boolean) as any[];
+
   // 1. LMIS Status Inline Save
   const handleSaveLmisStatus = async (row: WorkspaceApplicantRow, newStatus: string) => {
     const isKuwait = (row.destinationCountry || "").toLowerCase().includes("kuwait");
@@ -940,6 +957,21 @@ export function FollowUpWorkspace({
       toast.error(
         `Cannot update LMIS status: Candidate "${row.fullName}" is in the "${row.stageStatus || "Intake"}" stage and has not reached the "Processing (LMIS and Teashir)" stage yet. Clearance steps are only initialized once an applicant is advanced to Processing.`
       );
+      return;
+    }
+
+    const gate = checkClearanceOperationGate({
+      action: newStatus === "ISSUED" ? "complete" : "update",
+      stepType: isKuwait ? "Kuwait LMIS" : "LMIS Clearance",
+      destinationCountry: row.destinationCountry,
+      placement: row.plc,
+      applicant: row.applicant,
+      step: row.lms,
+      allSteps: collectRowSteps(row),
+      authUser,
+    });
+    if (!gate.allowed) {
+      toast.error("Action Blocked", { description: gate.reason });
       return;
     }
 
@@ -1025,6 +1057,24 @@ export function FollowUpWorkspace({
       return;
     }
 
+    const gate = checkClearanceOperationGate({
+      action: newStatus === "Completed" || newStatus === "Complete" ? "complete" : "start",
+      stepType: isKuwait ? "Telesign" : "Taeshir",
+      destinationCountry: row.destinationCountry,
+      placement: row.plc,
+      applicant: row.applicant,
+      step: row.injaz,
+      allSteps: collectRowSteps(row),
+      injazPaymentStatus:
+        (row.injaz as any)?.injaz_payment_status ||
+        (row.injazPayment === "PAID" ? "Paid" : row.injazPayment === "PRINTED" ? "Printed" : "Unpaid"),
+      authUser,
+    });
+    if (!gate.allowed && newStatus !== "Completed" && newStatus !== "Complete") {
+      toast.error("Action Blocked", { description: gate.reason });
+      return;
+    }
+
     const isAlreadyComplete =
       row.teshirStatus?.toLowerCase() === "completed" ||
       row.teshirStatus?.toLowerCase() === "complete" ||
@@ -1037,19 +1087,35 @@ export function FollowUpWorkspace({
     }
 
     if (newStatus === "Completed" || newStatus === "Complete") {
+      // Allow opening the modal for Injaz Payment / details entry if prerequisites like Medical/Kuwait LMIS pass,
+      // but preserve actual injazPaymentStatus without ever coercing Unpaid/Printed to Paid.
+      const startGate = checkClearanceOperationGate({
+        action: "start",
+        stepType: isKuwait ? "Telesign" : "Taeshir",
+        destinationCountry: row.destinationCountry,
+        placement: row.plc,
+        applicant: row.applicant,
+        step: row.injaz,
+        allSteps: collectRowSteps(row),
+        authUser,
+      });
+      if (!startGate.allowed) {
+        toast.error("Action Blocked", { description: startGate.reason });
+        return;
+      }
+
       const validation = checkTaeshirStageRequirements(row);
       setFormTeshirRef(validation.fieldValues.telesignRef || "");
       setFormAppointmentDate(validation.fieldValues.appointmentDate || new Date().toISOString().split("T")[0]);
       setFormInjazAppId(validation.fieldValues.injazApplicationId || "");
-      // When user chooses Completed, default Injaz Payment to Paid if currently Unpaid/Printed
-      setFormInjazPaymentStatus(validation.fieldValues.injazPaymentStatus === "Paid" ? "Paid" : "Paid");
+      setFormInjazPaymentStatus(validation.fieldValues.injazPaymentStatus || "Unpaid");
       setFormTeshirStatus(validation.fieldValues.teshirStatus === "INFORMED" ? "READY TO EMBASSY" : validation.fieldValues.teshirStatus || "READY TO EMBASSY");
       setFormTeshirCompleted(isKuwait ? "Complete" : "Completed");
       setFormTeshirRemark(validation.fieldValues.teshirRemark || "");
       setFormIssueDate((row.injaz as any)?.date_completed || new Date().toISOString().split("T")[0]);
       setFieldErrors({});
 
-      if (validation.isComplete) {
+      if (validation.isComplete && gate.allowed) {
         setStageModalState({
           open: true,
           mode: "confirm",
@@ -1103,17 +1169,55 @@ export function FollowUpWorkspace({
       return;
     }
 
+    const mappedAction =
+      newStatus === "Stamped"
+        ? "stamp"
+        : newStatus === "Submitted"
+        ? "submit"
+        : newStatus === "Rejected"
+        ? "reject"
+        : "start";
+
+    const gate = checkClearanceOperationGate({
+      action: mappedAction,
+      stepType: isKuwait ? "Kuwait Embassy" : "Embassy",
+      destinationCountry: row.destinationCountry,
+      placement: row.plc,
+      applicant: row.applicant,
+      step: row.embassy,
+      allSteps: collectRowSteps(row),
+      wakalaStatus: row.wakalaStatus || (row.embassy as any)?.wakala_status,
+      authUser,
+    });
+
     if (newStatus === "Stamped") {
+      // Allow opening Edit modal if only Wakala/visa fields need completing, EXCEPT block if preceding LMIS/Taeshir/Telesign or Medical gate fails or role unauthorized or not Submitted yet
+      const seqGate = checkClearanceOperationGate({
+        action: "stamp",
+        stepType: isKuwait ? "Kuwait Embassy" : "Embassy",
+        destinationCountry: row.destinationCountry,
+        placement: row.plc,
+        applicant: row.applicant,
+        step: row.embassy,
+        allSteps: collectRowSteps(row),
+        wakalaStatus: "Paid",
+        authUser,
+      });
+      if (!seqGate.allowed) {
+        toast.error("Embassy Action Blocked", { description: seqGate.reason });
+        return;
+      }
+
       const validation = checkEmbassyStageRequirements(row);
       setFormVisaNumber(validation.fieldValues.visaNumber || "");
       setFormIssueDate(validation.fieldValues.visaIssueDate || new Date().toISOString().split("T")[0]);
       setFormSubmissionDate(validation.fieldValues.submissionDate || "");
       setFormVisaValidUntil(validation.fieldValues.visaDeadline || "");
-      setFormWakalaStatus("Paid");
+      setFormWakalaStatus(validation.fieldValues.wakalaStatus || "Pending");
       setFormEmbassyRemark(validation.fieldValues.embassyRemark || "");
       setFieldErrors({});
 
-      if (validation.isComplete) {
+      if (validation.isComplete && gate.allowed) {
         setStageModalState({
           open: true,
           mode: "confirm",
@@ -1136,6 +1240,10 @@ export function FollowUpWorkspace({
     }
 
     if (newStatus === "Submitted") {
+      if (!gate.allowed) {
+        toast.error("Embassy Submission Blocked", { description: gate.reason });
+        return;
+      }
       try {
         await submitEmbassyStepV2(stepName);
         await handleMutationSuccess(`Embassy clearance submitted for ${row.fullName}`);
@@ -1147,6 +1255,10 @@ export function FollowUpWorkspace({
     }
 
     if (newStatus === "Rejected") {
+      if (!gate.allowed) {
+        toast.error("Embassy Rejection Blocked", { description: gate.reason });
+        return;
+      }
       const remark = window.prompt(`Enter mandatory rejection remark for ${row.fullName}:`);
       if (!remark || !remark.trim()) {
         toast.error("Rejection remark is required to reject an Embassy step.");
@@ -1177,18 +1289,38 @@ export function FollowUpWorkspace({
     }
 
     if (newStatus === "Departed") {
+      const rowGender =
+        row.gender || row.applicant?.gender || (row.plc as any)?.applicant_gender || (row.plc as any)?.gender || "";
+      const permGate = checkConfirmDepartureGate({
+        placement: { ...(row.plc || {}), status: row.placementStatus || row.stageStatus },
+        gender: rowGender,
+        ticketNumber: row.ticketNumber,
+        flightDate: row.flightDate || (row.plc as any)?.flight_date,
+        medical2Status: row.medical2Status,
+        authUser,
+      });
+      if (!canEditDeparture) {
+        toast.error("Permission Denied: You do not have permission to update departure status.");
+        return;
+      }
       const validation = checkDepartureStageRequirements(row);
       setFormTicketNumber(validation.fieldValues.ticketNumber || "");
       setFormAirline(validation.fieldValues.airline || "Ethiopian Airlines");
       setFormFlightNumber(validation.fieldValues.flightNumber || "");
       setFormDepartureDate(validation.fieldValues.departureDate || new Date().toISOString().split("T")[0]);
       setFormDepartureTime(validation.fieldValues.departureTime || "10:00");
-      setFormMedical2Status(validation.fieldValues.medical2Status === "UNFIT" ? "UNFIT" : "FIT");
+      setFormMedical2Status(
+        validation.fieldValues.medical2Status === "FIT"
+          ? "FIT"
+          : validation.fieldValues.medical2Status === "UNFIT"
+          ? "UNFIT"
+          : ""
+      );
       setFormDepartureStatus(validation.fieldValues.departureStatus || "Scheduled");
       setFormTicketRemark(validation.fieldValues.ticketRemark || "");
       setFieldErrors({});
 
-      if (validation.isComplete) {
+      if (validation.isComplete && permGate.allowed) {
         setStageModalState({
           open: true,
           mode: "confirm",
@@ -1222,6 +1354,17 @@ export function FollowUpWorkspace({
     setIsSubmittingStageAction(true);
     try {
       if (stage === "LMIS" || stage === "KUWAIT_LMIS") {
+        const lmisGate = checkClearanceOperationGate({
+          action: "complete",
+          stepType: isKuwait ? "Kuwait LMIS" : "LMIS Clearance",
+          destinationCountry: row.destinationCountry,
+          placement: row.plc,
+          applicant: row.applicant,
+          step: row.lms,
+          allSteps: collectRowSteps(row),
+          authUser,
+        });
+        if (!lmisGate.allowed) throw new Error(lmisGate.reason || "LMIS prerequisites unmet.");
         const stepName =
           row.lms?.name ||
           row.clearanceStepName ||
@@ -1240,6 +1383,18 @@ export function FollowUpWorkspace({
         await handleMutationSuccess(`LMIS clearance completed as ISSUED for ${row.fullName}`);
         setStageModalState(null);
       } else if (stage === "TAESHIR" || stage === "TELESIGN") {
+        const teshirGate = checkClearanceOperationGate({
+          action: "complete",
+          stepType: isKuwait ? "Telesign" : "Taeshir",
+          destinationCountry: row.destinationCountry,
+          placement: row.plc,
+          applicant: row.applicant,
+          step: row.injaz,
+          allSteps: collectRowSteps(row),
+          injazPaymentStatus: stageModalState.validation.fieldValues.injazPaymentStatus,
+          authUser,
+        });
+        if (!teshirGate.allowed) throw new Error(teshirGate.reason || "Te'shir prerequisites unmet.");
         const stepName =
           row.injaz?.name ||
           (row as any).siblingSteps?.find(
@@ -1261,6 +1416,18 @@ export function FollowUpWorkspace({
         await handleMutationSuccess(`Te'shir clearance marked as Complete for ${row.fullName}`);
         setStageModalState(null);
       } else if (stage === "EMBASSY" || stage === "KUWAIT_EMBASSY") {
+        const embassyGate = checkClearanceOperationGate({
+          action: "stamp",
+          stepType: isKuwait ? "Kuwait Embassy" : "Embassy",
+          destinationCountry: row.destinationCountry,
+          placement: row.plc,
+          applicant: row.applicant,
+          step: row.embassy,
+          allSteps: collectRowSteps(row),
+          wakalaStatus: stageModalState.validation.fieldValues.wakalaStatus,
+          authUser,
+        });
+        if (!embassyGate.allowed) throw new Error(embassyGate.reason || "Embassy prerequisites unmet.");
         const stepName =
           row.embassy?.name ||
           (row as any).siblingSteps?.find((s: any) => s.step_type?.toLowerCase().includes("embassy"))?.name;
@@ -1272,6 +1439,17 @@ export function FollowUpWorkspace({
         await handleMutationSuccess(`Embassy visa clearance stamped for ${row.fullName}`);
         setStageModalState(null);
       } else if (stage === "DEPARTURE") {
+        const rowGender =
+          row.gender || row.applicant?.gender || (row.plc as any)?.applicant_gender || (row.plc as any)?.gender || "";
+        const depGate = checkConfirmDepartureGate({
+          placement: { ...(row.plc || {}), status: row.placementStatus || row.stageStatus },
+          gender: rowGender,
+          ticketNumber: row.ticketNumber,
+          flightDate: row.flightDate || (row.plc as any)?.flight_date,
+          medical2Status: row.medical2Status,
+          authUser,
+        });
+        if (!depGate.allowed) throw new Error(depGate.reason || "Departure prerequisites unmet.");
         const placementName = row.placementName || row.placementId || row.dsrName;
         if (!placementName) throw new Error("Placement record not found.");
 
@@ -1282,8 +1460,7 @@ export function FollowUpWorkspace({
           flightDate: row.flightDate,
           flightTime: row.flightTime,
           medical2Status: row.medical2Status,
-          ensureMedical2Fit: row.medical2Status !== "UNFIT",
-          allowFallbackTicketNumber: true,
+          gender: rowGender,
         });
         await handleMutationSuccess(`Candidate ${row.fullName} marked as Departed`);
         setStageModalState(null);
@@ -1518,6 +1695,18 @@ export function FollowUpWorkspace({
         stageDetailsSaved = true;
 
         if (andComplete) {
+          const embGate = checkClearanceOperationGate({
+            action: "stamp",
+            stepType: isKuwait ? "Kuwait Embassy" : "Embassy",
+            destinationCountry: row.destinationCountry,
+            placement: row.plc,
+            applicant: row.applicant,
+            step: row.embassy,
+            allSteps: collectRowSteps(row),
+            wakalaStatus: formWakalaStatus,
+            authUser,
+          });
+          if (!embGate.allowed) throw new Error(embGate.reason || "Embassy prerequisites unmet.");
           await stampEmbassyStepV2(stepName, formVisaNumber.trim());
           await handleMutationSuccess(`Embassy visa stamped for ${row.fullName}`);
           setStageModalState(null);
@@ -1529,10 +1718,14 @@ export function FollowUpWorkspace({
         const placementName = row.placementName || row.placementId || row.dsrName;
         if (!placementName) throw new Error("Placement record not found.");
 
+        const rowGender =
+          row.gender || row.applicant?.gender || (row.plc as any)?.applicant_gender || (row.plc as any)?.gender || "";
+        const isMed2Exempt = isMedical2ExemptForGender(rowGender);
+
         if (formTicketNumber.trim() && formDepartureDate) {
           await recordTicketDetailsV2(placementName, formTicketNumber.trim(), formDepartureDate, undefined, formDepartureTime || undefined);
         }
-        if (formMedical2Status) {
+        if (!isMed2Exempt && (formMedical2Status === "FIT" || formMedical2Status === "UNFIT")) {
           await recordPredepartureMedicalResultV2(placementName, formMedical2Status as any);
         }
         const ticketingRemarkParts: string[] = [];
@@ -1545,15 +1738,26 @@ export function FollowUpWorkspace({
         stageDetailsSaved = true;
 
         if (andComplete || formDepartureStatus === "Departed") {
+          const effTicket = formTicketNumber.trim() || row.ticketNumber;
+          const effMed2 = formMedical2Status || row.medical2Status;
+          const effMed2Upper = String(effMed2 || "").toUpperCase().trim();
+          if (!effTicket || effTicket === "—" || effTicket.toUpperCase() === "TKT-PENDING") {
+            throw new Error("Cannot advance to Ticketed: a valid ticket number is required.");
+          }
+          if (effMed2Upper === "UNFIT") {
+            throw new Error("Cannot confirm departure: pre-departure Medical 2 result is UNFIT.");
+          }
+          if (!isMed2Exempt && effMed2Upper !== "FIT") {
+            throw new Error("Cannot confirm departure: pre-departure Medical 2 must be FIT.");
+          }
           await advancePlacementToDepartedV2({
             placementName,
             currentStatus: row.placementStatus || row.plc?.status || row.stageStatus,
-            ticketNumber: formTicketNumber.trim() || row.ticketNumber,
+            ticketNumber: effTicket,
             flightDate: formDepartureDate || row.flightDate,
             flightTime: formDepartureTime || row.flightTime,
-            medical2Status: formMedical2Status || row.medical2Status,
-            ensureMedical2Fit: (formMedical2Status || row.medical2Status) !== "UNFIT",
-            allowFallbackTicketNumber: true,
+            medical2Status: effMed2,
+            gender: rowGender,
           });
           await handleMutationSuccess(`Candidate ${row.fullName} marked as Departed`);
           setStageModalState(null);
@@ -1753,14 +1957,25 @@ export function FollowUpWorkspace({
       width: "85px",
       cell: (row) => {
         const currentVal = row.lmisStatus || "Pending";
-        const isIssued = currentVal === "ISSUED" || currentVal === "Issued" || currentVal === "Complete" || currentVal === "Completed";
+        const isIssued = currentVal === "ISSUED" || currentVal === "Issued";
+        const rowKuwait = isKuwaitCountry(row.destinationCountry);
+        const lmisGate = checkClearanceOperationGate({
+          action: "update",
+          stepType: rowKuwait ? "Kuwait LMIS" : "LMIS Clearance",
+          destinationCountry: row.destinationCountry,
+          placement: row.plc,
+          applicant: row.applicant,
+          step: row.lms,
+          allSteps: collectRowSteps(row),
+          authUser,
+        });
         return (
           <div onClick={(e) => e.stopPropagation()}>
             <ExcelSelect
               value={currentVal}
               options={lmisOptions}
               onSave={(newVal) => handleSaveLmisStatus(row, newVal)}
-              disabled={!canEditLmis || isIssued}
+              disabled={!canEditLmis || isIssued || !lmisGate.allowed}
               ariaLabel="LMIS Working Status"
               className="text-[10px]"
             />
@@ -1800,7 +2015,17 @@ export function FollowUpWorkspace({
               s.step_type?.toLowerCase().includes("injaz")
           )
         );
-        if (!canEditTaeshir || !hasStep) {
+        const teshirStartGate = checkClearanceOperationGate({
+          action: "start",
+          stepType: isKuwait ? "Telesign" : "Taeshir",
+          destinationCountry: row.destinationCountry,
+          placement: row.plc,
+          applicant: row.applicant,
+          step: row.injaz,
+          allSteps: collectRowSteps(row),
+          authUser,
+        });
+        if (!canEditTaeshir || !hasStep || !canUserOperateClearanceStep(authUser, isKuwait ? "Telesign" : "Taeshir", row.destinationCountry).allowed) {
           return getStatusBadge(status);
         }
         return (
@@ -1809,7 +2034,7 @@ export function FollowUpWorkspace({
               value={status === "—" ? "" : status}
               options={options}
               onSave={(newVal) => (newVal ? handleSaveTeshirStatus(row, newVal) : undefined)}
-              disabled={isComplete}
+              disabled={isComplete || !teshirStartGate.allowed}
               ariaLabel="Te'shir / Telesign Status"
               className="text-[10px]"
             />
@@ -1880,7 +2105,20 @@ export function FollowUpWorkspace({
           row.embassy?.name ||
           (row as any).siblingSteps?.some((s: any) => s.step_type?.toLowerCase().includes("embassy"))
         );
-        if (!canEditEmbassy || !hasStep) {
+        const isKuwaitRow = isKuwaitCountry(row.destinationCountry);
+        const embStepType = isKuwaitRow ? "Kuwait Embassy" : "Embassy";
+        const embSeqGate = checkClearanceOperationGate({
+          action: "submit",
+          stepType: embStepType,
+          destinationCountry: row.destinationCountry,
+          placement: row.plc,
+          applicant: row.applicant,
+          step: row.embassy,
+          allSteps: collectRowSteps(row),
+          wakalaStatus: "Paid",
+          authUser,
+        });
+        if (!canEditEmbassy || !hasStep || !canUserOperateClearanceStep(authUser, embStepType, row.destinationCountry).allowed) {
           return getStatusBadge(currentVal);
         }
         return (
@@ -1889,7 +2127,7 @@ export function FollowUpWorkspace({
               value={currentVal}
               options={embassyOptions}
               onSave={(newVal) => handleSaveEmbassyStatus(row, newVal)}
-              disabled={isStamped}
+              disabled={isStamped || isClearanceStepTerminal(row.embassy, embStepType, row.destinationCountry) || !embSeqGate.allowed}
               ariaLabel="Embassy Visa Status"
               className="text-[10px]"
             />
@@ -1905,7 +2143,10 @@ export function FollowUpWorkspace({
       width: "75px",
       cell: (row) => {
         const currentVal = row.departureStatus || "Pending";
-        const isDeparted = currentVal === "Departed" || row.stageStatus === "Departed";
+        const plcStatus = String(row.placementStatus || row.plc?.status || row.stageStatus || "").trim();
+        const isDeparted = currentVal === "Departed" || plcStatus === "Departed";
+        const isCancelled = plcStatus === "Cancelled";
+        const canDepStage = plcStatus === "Ticketed" || plcStatus === "Stamped";
         if (!canEditDeparture) {
           return getStatusBadge(currentVal);
         }
@@ -1915,7 +2156,7 @@ export function FollowUpWorkspace({
               value={currentVal}
               options={departureOptions}
               onSave={(newVal) => handleSaveDepartureStatus(row, newVal)}
-              disabled={isDeparted}
+              disabled={isDeparted || isCancelled || !canDepStage}
               ariaLabel="Departure Status"
               className="text-[10px]"
             />
@@ -2236,7 +2477,7 @@ export function FollowUpWorkspace({
                           All Required Information Is Saved
                         </p>
                         <p className="text-[11px] text-emerald-700 dark:text-emerald-300/90 mt-0.5">
-                          This stage has all verified mandatory information saved on the record. Confirm below to complete the transition to <span className="font-bold underline">{stageModalState.targetStatus}</span> on the backend.
+                          This stage has all verified mandatory information saved on the record. Confirm below to complete the transition to <span className="font-bold underline">{stageModalState.targetStatus}</span>.
                         </p>
                       </div>
                     </div>
@@ -2539,23 +2780,21 @@ export function FollowUpWorkspace({
                             <Label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
                               COC Status <span className="text-rose-500 font-bold">*</span>
                             </Label>
-                            <select
+                            <Select
                               value={toClientCocStatus(formCocStatus) || "Have COC"}
                               onChange={(e) => {
                                 setFormCocStatus(e.target.value);
                                 if (fieldErrors.cocStatus) setFieldErrors((prev) => ({ ...prev, cocStatus: "" }));
                               }}
-                              className={cn(
-                                "w-full h-8 px-2.5 text-xs rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#1a1a22] text-slate-900 dark:text-white font-medium",
-                                fieldErrors.cocStatus && "border-rose-500"
-                              )}
+                              error={Boolean(fieldErrors.cocStatus)}
+                              className="h-8 text-xs font-medium"
                             >
                               {CLIENT_COC_STATUS_OPTIONS.map((opt) => (
                                 <option key={opt} value={opt}>
                                   {opt}
                                 </option>
                               ))}
-                            </select>
+                            </Select>
                             {fieldErrors.cocStatus && (
                               <p className="text-[10px] text-rose-600 dark:text-rose-400 mt-1 font-medium">
                                 {fieldErrors.cocStatus}
@@ -2569,22 +2808,20 @@ export function FollowUpWorkspace({
                               <Label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
                                 Police Ashara Status <span className="text-rose-500 font-bold">*</span>
                               </Label>
-                              <select
+                              <Select
                                 value={formPoliceAsharaStatus}
                                 onChange={(e) => {
                                   setFormPoliceAsharaStatus(e.target.value);
                                   if (fieldErrors.policeAsharaStatus) setFieldErrors((prev) => ({ ...prev, policeAsharaStatus: "" }));
                                 }}
-                                className={cn(
-                                  "w-full h-8 px-2.5 text-xs rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#1a1a22] text-slate-900 dark:text-white font-medium",
-                                  fieldErrors.policeAsharaStatus && "border-rose-500"
-                                )}
+                                error={Boolean(fieldErrors.policeAsharaStatus)}
+                                className="h-8 text-xs font-medium"
                               >
                                 <option value="Completed">Completed</option>
                                 <option value="Scheduled">Scheduled</option>
                                 <option value="Pending">Pending</option>
                                 <option value="Failed">Failed</option>
-                              </select>
+                              </Select>
                               {fieldErrors.policeAsharaStatus && (
                                 <p className="text-[10px] text-rose-600 dark:text-rose-400 mt-1 font-medium">
                                   {fieldErrors.policeAsharaStatus}
@@ -2713,23 +2950,19 @@ export function FollowUpWorkspace({
                             <Label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
                               Injaz Payment Status <span className="text-rose-500 font-bold">*</span>
                             </Label>
-                            <select
+                            <Select
                               value={formInjazPaymentStatus}
                               onChange={(e) => {
                                 setFormInjazPaymentStatus(e.target.value);
                                 if (fieldErrors.injazPaymentStatus) setFieldErrors((prev) => ({ ...prev, injazPaymentStatus: "" }));
                               }}
-                              className={cn(
-                                "w-full h-8 px-2.5 text-xs rounded-md border bg-white dark:bg-[#1a1a22] text-slate-900 dark:text-white font-medium",
-                                fieldErrors.injazPaymentStatus
-                                  ? "border-rose-500 ring-1 ring-rose-500/20"
-                                  : "border-slate-200 dark:border-zinc-800"
-                              )}
+                              error={Boolean(fieldErrors.injazPaymentStatus)}
+                              className="h-8 text-xs font-medium"
                             >
                               <option value="Paid">Paid (Required for Completion)</option>
                               <option value="Printed">Printed</option>
                               <option value="Unpaid">Unpaid</option>
-                            </select>
+                            </Select>
                             {fieldErrors.injazPaymentStatus && (
                               <p className="text-[10px] text-rose-600 dark:text-rose-400 mt-1 font-medium">{fieldErrors.injazPaymentStatus}</p>
                             )}
@@ -2738,31 +2971,31 @@ export function FollowUpWorkspace({
                             <Label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
                               Te&apos;shir Status
                             </Label>
-                            <select
+                            <Select
                               value={formTeshirStatus}
                               onChange={(e) => setFormTeshirStatus(e.target.value)}
-                              className="w-full h-8 px-2.5 text-xs rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#1a1a22] text-slate-900 dark:text-white font-medium"
+                              className="h-8 text-xs font-medium"
                             >
                               {/* The backend's Tesheer statuses. Finishing the stage is "Te'shir Completed" below. */}
                               <option value="" disabled>Not set</option>
                               <option value="INFORMED">INFORMED</option>
                               <option value="RECEIVED">RECEIVED</option>
                               <option value="READY TO EMBASSY">READY TO EMBASSY</option>
-                            </select>
+                            </Select>
                           </div>
                         </div>
                         <div>
                           <Label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
                             Te&apos;shir Completed
                           </Label>
-                          <select
+                          <Select
                             value={formTeshirCompleted}
                             onChange={(e) => setFormTeshirCompleted(e.target.value)}
-                            className="w-full h-8 px-2.5 text-xs rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#1a1a22] text-slate-900 dark:text-white font-medium"
+                            className="h-8 text-xs font-medium"
                           >
                             <option value="In Progress">In Progress</option>
                             <option value="Completed">Completed</option>
-                          </select>
+                          </Select>
                         </div>
                         <div>
                           <Label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
@@ -2804,15 +3037,15 @@ export function FollowUpWorkspace({
                             <Label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
                               Telesign Status
                             </Label>
-                            <select
+                            <Select
                               value={formTeshirStatus}
                               onChange={(e) => setFormTeshirStatus(e.target.value)}
-                              className="w-full h-8 px-2.5 text-xs rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#1a1a22] text-slate-900 dark:text-white font-medium"
+                              className="h-8 text-xs font-medium"
                             >
                               <option value="Pending">Pending</option>
                               <option value="In Progress">In Progress</option>
                               <option value="Completed">Completed</option>
-                            </select>
+                            </Select>
                           </div>
                           <div>
                             <Label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
@@ -2907,20 +3140,18 @@ export function FollowUpWorkspace({
                             <Label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
                               Wakala Payment Status <span className="text-rose-500 font-bold">*</span>
                             </Label>
-                            <select
+                            <Select
                               value={formWakalaStatus}
                               onChange={(e) => {
                                 setFormWakalaStatus(e.target.value);
                                 if (fieldErrors.wakalaStatus) setFieldErrors((prev) => ({ ...prev, wakalaStatus: "" }));
                               }}
-                              className={cn(
-                                "w-full h-8 px-2.5 text-xs rounded-md border bg-white dark:bg-[#1a1a22] text-slate-900 dark:text-white font-medium",
-                                fieldErrors.wakalaStatus ? "border-rose-500 ring-1 ring-rose-500/20" : "border-slate-200 dark:border-zinc-800"
-                              )}
+                              error={Boolean(fieldErrors.wakalaStatus)}
+                              className="h-8 text-xs font-medium"
                             >
                               <option value="Paid">Paid (Required for Completion)</option>
                               <option value="Pending">Pending</option>
-                            </select>
+                            </Select>
                             {fieldErrors.wakalaStatus && (
                               <p className="text-[10px] text-rose-600 dark:text-rose-400 mt-1 font-medium">{fieldErrors.wakalaStatus}</p>
                             )}
@@ -2964,40 +3195,61 @@ export function FollowUpWorkspace({
                         <div className="grid grid-cols-2 gap-2">
                           <div>
                             <Label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
-                              Medical 2 Result <span className="text-rose-500 font-bold">*</span>
-                            </Label>
-                            <select
-                              value={formMedical2Status}
-                              onChange={(e) => {
-                                setFormMedical2Status(e.target.value);
-                                if (fieldErrors.medical2Status) setFieldErrors((prev) => ({ ...prev, medical2Status: "" }));
-                              }}
-                              className={cn(
-                                "w-full h-8 px-2.5 text-xs rounded-md border bg-white dark:bg-[#1a1a22] text-slate-900 dark:text-white font-medium",
-                                fieldErrors.medical2Status ? "border-rose-500 ring-1 ring-rose-500/20" : "border-slate-200 dark:border-zinc-800"
+                              Medical 2 Result{" "}
+                              {isMedical2ExemptForGender(
+                                stageModalState.row?.gender ||
+                                  stageModalState.row?.applicant?.gender ||
+                                  (stageModalState.row?.plc as any)?.applicant_gender ||
+                                  (stageModalState.row?.plc as any)?.gender
+                              ) ? (
+                                <span className="text-emerald-600 font-semibold">(Not Required — Male)</span>
+                              ) : (
+                                <span className="text-rose-500 font-bold">*</span>
                               )}
-                            >
-                              <option value="FIT">FIT (Required for Departure)</option>
-                              <option value="UNFIT">UNFIT</option>
-                              <option value="Pending">Pending</option>
-                            </select>
-                            {fieldErrors.medical2Status && (
-                              <p className="text-[10px] text-rose-600 dark:text-rose-400 mt-1 font-medium">{fieldErrors.medical2Status}</p>
+                            </Label>
+                            {isMedical2ExemptForGender(
+                              stageModalState.row?.gender ||
+                                stageModalState.row?.applicant?.gender ||
+                                (stageModalState.row?.plc as any)?.applicant_gender ||
+                                (stageModalState.row?.plc as any)?.gender
+                            ) ? (
+                              <div className="h-8 px-2.5 flex items-center rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                                Not Required (Male Exempt)
+                              </div>
+                            ) : (
+                              <>
+                                <Select
+                                  value={formMedical2Status}
+                                  onChange={(e) => {
+                                    setFormMedical2Status(e.target.value);
+                                    if (fieldErrors.medical2Status) setFieldErrors((prev) => ({ ...prev, medical2Status: "" }));
+                                  }}
+                                  error={Boolean(fieldErrors.medical2Status)}
+                                  className="h-8 text-xs font-medium"
+                                >
+                                  <option value="FIT">FIT (Required for Departure)</option>
+                                  <option value="UNFIT">UNFIT</option>
+                                  <option value="Pending">Pending</option>
+                                </Select>
+                                {fieldErrors.medical2Status && (
+                                  <p className="text-[10px] text-rose-600 dark:text-rose-400 mt-1 font-medium">{fieldErrors.medical2Status}</p>
+                                )}
+                              </>
                             )}
                           </div>
                           <div>
                             <Label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
                               Departure Status
                             </Label>
-                            <select
+                            <Select
                               value={formDepartureStatus}
                               onChange={(e) => setFormDepartureStatus(e.target.value)}
-                              className="w-full h-8 px-2.5 text-xs rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#1a1a22] text-slate-900 dark:text-white font-medium"
+                              className="h-8 text-xs font-medium"
                             >
                               <option value="Scheduled">Scheduled</option>
                               <option value="Ticketed">Ticketed</option>
                               <option value="Departed">Departed</option>
-                            </select>
+                            </Select>
                           </div>
                         </div>
                         <div className="grid grid-cols-2 gap-2">

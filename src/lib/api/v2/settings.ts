@@ -148,6 +148,12 @@ export interface V2NotificationSettings {
   whatsapp_token_set?: boolean;
   whatsapp_configured?: boolean;
   contract_age_threshold_days?: number;
+  passport_expiry_reminders_enabled?: number | boolean;
+  passport_expiry_reminder_days?: string;
+  passport_expiry_reminder_roles?: string | string[];
+  contract_end_reminders_enabled?: number | boolean;
+  contract_end_reminder_days?: string;
+  contract_end_reminder_roles?: string | string[];
   [key: string]: any;
 }
 
@@ -164,6 +170,12 @@ export async function updateNotificationSettingsV2(payload: {
   whatsapp_phone_number_id?: string;
   whatsapp_access_token?: string;
   contract_age_threshold_days?: number;
+  passport_expiry_reminders_enabled?: 0 | 1 | number | boolean;
+  passport_expiry_reminder_days?: string;
+  passport_expiry_reminder_roles?: string | string[];
+  contract_end_reminders_enabled?: 0 | 1 | number | boolean;
+  contract_end_reminder_days?: string;
+  contract_end_reminder_roles?: string | string[];
 }): Promise<V2NotificationSettings> {
   const result = await requestV2<V2NotificationSettings | { message: V2NotificationSettings }>(
     "/api/method/agency_tracking.api.settings.write?op=update_notification_settings",

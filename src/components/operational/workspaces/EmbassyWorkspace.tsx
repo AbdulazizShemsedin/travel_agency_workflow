@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import {
   Dialog,
@@ -51,7 +52,12 @@ import {
 import { getApplicantV2 } from "@/lib/api/v2/applicants";
 import { updatePlacementParsedFieldsV2 } from "@/lib/api/v2/placements";
 import { useAuth } from "@/components/providers/AuthProvider";
-import { hasAnyV2Role } from "@/lib/auth/v2Roles";
+import { hasAnyV2Role, isRoleReadOnly } from "@/lib/auth/v2Roles";
+import {
+  checkClearanceOperationGate,
+  isClearanceStepTerminal,
+  isKuwaitCountry,
+} from "@/lib/workflow/prerequisites";
 import { sendApplicantToExtension } from "@/lib/extensionBridge";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { downloadInjazDocumentPDF, InjazCandidateData } from "@/lib/pdf/injazDocumentGenerator";
@@ -104,12 +110,46 @@ export function EmbassyWorkspace({
       ["manager", "agency admin"].includes(String(r).trim().toLowerCase())
     );
   const canEdit = can("editEmbassy");
-  // The visa number on the placement is the Injaz paper's; only the parsing staff may change it.
+  // The visa number on the placement is the Injaz paper's; only the parsing staff (non-read-only) may change it.
   const canEditVisaNumber =
     isStrictAdmin ||
-    (authUserV2?.roles || []).some((r: any) =>
-      ["contract parser", "manager", "admin", "system manager"].includes(String(r).trim().toLowerCase())
+    Boolean(
+      authUser &&
+      (authUserV2?.roles || []).some((r: any) => {
+        const norm = String(r).trim().toLowerCase();
+        if (norm.endsWith("(view)")) return false;
+        const base = norm.replace(/\s*\(view\)$/, "").trim();
+        return (
+          ["contract parser", "manager", "admin", "system manager"].includes(base) &&
+          !isRoleReadOnly(authUser, base)
+        );
+      })
     );
+
+  const getEmbassyGate = React.useCallback(
+    (
+      row: WorkspaceApplicantRow,
+      action: "start" | "submit" | "stamp" | "reject" | "edit_embassy_dates",
+      overrideReason?: string,
+      wakalaStatusOverride?: string
+    ) => {
+      const dest = row.destinationCountry || "Saudi Arabia";
+      const canonical = isKuwaitCountry(dest) ? "Kuwait Embassy" : "Embassy";
+      return checkClearanceOperationGate({
+        action,
+        stepType: canonical,
+        destinationCountry: dest,
+        placement: row.plc,
+        applicant: row.applicant,
+        step: row.embassy,
+        allSteps: [row.lms, row.injaz, row.embassy].filter(Boolean) as any[],
+        wakalaStatus: wakalaStatusOverride ?? row.wakalaStatus,
+        overrideReason,
+        authUser,
+      });
+    },
+    [authUser]
+  );
 
 
 
@@ -205,36 +245,39 @@ export function EmbassyWorkspace({
       throw new Error("No active Embassy clearance step found");
     }
 
-    const isRowDeparted =
-      row.placementStatus === "Departed" || row.ticketStatus === "Departed";
-    if (isRowDeparted) {
-      toast.error("Placement is Departed/Cancelled; clearance steps cannot be modified.");
+    const mappedAction =
+      newStatus === "Approved"
+        ? "stamp"
+        : newStatus === "Submitted"
+        ? "submit"
+        : newStatus === "Rejected"
+        ? "reject"
+        : "start";
+
+    const gate = getEmbassyGate(row, mappedAction);
+    if (!gate.allowed) {
+      toast.error("Embassy Action Blocked", { description: gate.reason });
+      throw new Error(gate.reason || "Prerequisites not satisfied");
+    }
+
+    if (newStatus === "Rejected") {
+      // Rejection requires a written remark via the Edit dialog rather than a hardcoded reason
+      setEditingRow(row);
+      setModalStatus("Rejected");
+      toast.info("Enter a rejection remark in the dialog to reject this Embassy step.");
       return;
     }
 
     try {
       if (newStatus === "Approved") {
-        const isSaudi = row.destinationCountry?.toLowerCase().includes("saudi");
-        if (isSaudi && (row.wakalaStatus || "").toLowerCase() !== "paid") {
-          toast.error("Wakala must be Paid before Embassy documents can be Stamped. Open Edit dialog to apply manager override.");
-          return;
-        }
         await stampEmbassyStepV2(stepName, row.visaNumber || undefined);
         toast.success(`Embassy visa stamped for ${row.fullName}!`);
       } else if (newStatus === "Submitted") {
-        const isSaudi = row.destinationCountry?.toLowerCase().includes("saudi");
-        if (isSaudi && (row.wakalaStatus || "").toLowerCase() !== "paid") {
-          toast.error("Wakala must be Paid before Embassy documents can be Submitted.");
-          return;
-        }
         await submitEmbassyStepV2(stepName);
         toast.success(`Embassy documents submitted for ${row.fullName}`);
-      } else if (newStatus === "Rejected") {
-        await rejectEmbassyStepV2(stepName, "Embassy visa rejected");
-        toast.info(`Embassy step marked Rejected for ${row.fullName}`);
       } else if (newStatus === "Pending") {
         await startClearanceStepV2(stepName);
-        toast.info(`Embassy step set to Pending for ${row.fullName}`);
+        toast.info(`Embassy step started for ${row.fullName}`);
       }
       await queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
       onRefresh();
@@ -264,70 +307,48 @@ export function EmbassyWorkspace({
   const modalSaveMutation = useMutation({
     mutationFn: async () => {
       if (!editingRow) return;
+      if (!canEdit) {
+        throw new Error("Permission Denied: You do not have permission to edit Embassy clearance.");
+      }
       const stepName = editingRow.clearanceStepName || editingRow.embassy?.name;
-
       const isRowDeparted =
         editingRow.placementStatus === "Departed" || editingRow.ticketStatus === "Departed";
-      if (isRowDeparted) {
-        throw new Error("Placement is Departed/Cancelled; clearance steps cannot be edited.");
-      }
 
       if (stepName) {
         const stepStatus = editingRow.embassy?.status;
         const isSaudi = editingRow.destinationCountry?.toLowerCase().includes("saudi");
-        const isTaeshirDone =
-          editingRow.injaz?.status === "Completed" ||
-          editingRow.injaz?.status === "Complete" ||
-          editingRow.injaz?.status === "Issued" ||
-          editingRow.injaz?.status === "Approved" ||
-          // An embassy officer is sent only their own step; the backend says whether the step before it is done.
-          Boolean((editingRow.embassy as any)?.previous_step_done);
+        const explicitOverride =
+          isAdmin && confirmUnpaidWakala ? wakalaOverrideReason.trim() : undefined;
 
-        if (modalStatus === "Approved") {
-          if (!isEmbassyTerminal(stepStatus) && isSaudi && !isTaeshirDone) {
-            throw new Error(
-              "Cannot stamp Embassy step: Taeshir clearance must be completed first on the Saudi Arabia corridor."
-            );
+        if (isSaudi && confirmUnpaidWakala && modalWakalaStatus !== "Paid" && !wakalaOverrideReason.trim()) {
+          throw new Error("An explicit written override reason is required when proceeding without Paid Wakala.");
+        }
+
+        if (modalStatus === "Approved" && !isEmbassyTerminal(stepStatus)) {
+          const stampGate = getEmbassyGate(editingRow, "stamp", explicitOverride, modalWakalaStatus);
+          if (!stampGate.allowed) {
+            throw new Error(stampGate.reason || "Cannot stamp Embassy step: prerequisites unmet.");
           }
-          if (isSaudi && modalWakalaStatus !== "Paid") {
-            if (isAdmin && confirmUnpaidWakala) {
-              await stampEmbassyStepV2(
-                stepName,
-                modalStampNumber || editingRow.visaNumber || undefined,
-                wakalaOverrideReason.trim() || "Manager manual override for unpaid Wakala"
-              );
-            } else {
-              throw new Error(
-                "Wakala must be Paid before Embassy documents can be Stamped. Please record Wakala payment or provide an authorized manager override."
-              );
-            }
-          } else {
-            await stampEmbassyStepV2(
-              stepName,
-              modalStampNumber || editingRow.visaNumber || undefined
-            );
-          }
+          await stampEmbassyStepV2(
+            stepName,
+            modalStampNumber || editingRow.visaNumber || undefined,
+            explicitOverride
+          );
         } else if (
           modalStatus === "Submitted" &&
           stepStatus !== "Submitted" &&
           !isEmbassyTerminal(stepStatus)
         ) {
-          if (isSaudi && modalWakalaStatus !== "Paid") {
-            if (isAdmin && confirmUnpaidWakala) {
-              await submitEmbassyStepV2(
-                stepName,
-                wakalaOverrideReason.trim() || "Manager manual override for unpaid Wakala",
-                modalSubmissionDate || undefined
-              );
-            } else {
-              throw new Error(
-                "Wakala must be Paid before Embassy documents can be Submitted. Please record Wakala payment or provide an authorized manager override."
-              );
-            }
-          } else {
-            await submitEmbassyStepV2(stepName, undefined, modalSubmissionDate || undefined);
+          const submitGate = getEmbassyGate(editingRow, "submit", explicitOverride, modalWakalaStatus);
+          if (!submitGate.allowed) {
+            throw new Error(submitGate.reason || "Cannot submit Embassy documents: prerequisites unmet.");
           }
-        } else if (modalStatus === "Rejected") {
+          await submitEmbassyStepV2(stepName, explicitOverride, modalSubmissionDate || undefined);
+        } else if (modalStatus === "Rejected" && !isEmbassyTerminal(stepStatus)) {
+          const rejectGate = getEmbassyGate(editingRow, "reject");
+          if (!rejectGate.allowed) {
+            throw new Error(rejectGate.reason || "Cannot reject Embassy step.");
+          }
           if (!modalRejectionRemark.trim()) {
             throw new Error("Rejection remark is required when rejecting Embassy step.");
           }
@@ -335,12 +356,17 @@ export function EmbassyWorkspace({
         } else if (
           modalStatus === "Pending" &&
           stepStatus === "Pending" &&
-          !isEmbassyTerminal(stepStatus)
+          !isEmbassyTerminal(stepStatus) &&
+          !isRowDeparted
         ) {
+          const startGate = getEmbassyGate(editingRow, "start");
+          if (!startGate.allowed) {
+            throw new Error(startGate.reason || "Cannot start Embassy step.");
+          }
           await startClearanceStepV2(stepName);
         }
 
-        // Correct submission date if step already submitted/stamped/rejected
+        // Correct submission date if step already submitted/stamped/rejected (allowed even on Departed)
         if (
           modalSubmissionDate &&
           (stepStatus === "Submitted" || isEmbassyTerminal(stepStatus)) &&
@@ -353,7 +379,7 @@ export function EmbassyWorkspace({
           }
         }
 
-        // Save visa issue date if provided
+        // Save visa issue date if provided (allowed even on Departed)
         if (modalVisaIssueDate) {
           try {
             await setVisaIssueDateV2(stepName, modalVisaIssueDate);
@@ -362,8 +388,8 @@ export function EmbassyWorkspace({
           }
         }
 
-        // Wakala Status toggle (without fee amount or payment date)
-        if (isSaudi) {
+        // Wakala Status toggle (Saudi only, non-departed)
+        if (isSaudi && !isRowDeparted && !isEmbassyTerminal(stepStatus)) {
           const origWakalaStatus =
             (editingRow.wakalaStatus || "").toLowerCase() === "paid" ? "Paid" : "Pending";
           if (modalWakalaStatus !== origWakalaStatus) {
@@ -378,6 +404,8 @@ export function EmbassyWorkspace({
         // Admin reassign officer
         if (
           isAdmin &&
+          !isRowDeparted &&
+          !isEmbassyTerminal(stepStatus) &&
           modalEmployee &&
           modalEmployee !== (editingRow.embassy?.assigned_officer || editingRow.embassy?.employee)
         ) {
@@ -394,6 +422,7 @@ export function EmbassyWorkspace({
       const embassyStepName = editingRow.embassy?.name || stepName;
       if (
         embassyStepName &&
+        !isRowDeparted &&
         modalStatus !== "Rejected" &&
         modalRejectionRemark.trim() !== (editingRow.embassyRemarks || "").trim()
       ) {
@@ -661,17 +690,21 @@ export function EmbassyWorkspace({
         const currentSt = row.embassyStatus || "Pending";
         const normalizedVal =
           currentSt === "Approved" || currentSt === "Stamped" ? "Approved" : currentSt;
+        const isTerminal = isClearanceStepTerminal(row.embassy, row.embassy?.step_type, row.destinationCountry);
+        const submitGate = getEmbassyGate(row, "submit");
+        const stampGate = getEmbassyGate(row, "stamp");
+        const rejectGate = getEmbassyGate(row, "reject");
 
         return (
           <ExcelSelect
             value={normalizedVal}
             options={[
-              { value: "Pending", label: "Pending" },
-              { value: "Submitted", label: "Submitted" },
-              { value: "Approved", label: "Stamped" },
-              { value: "Rejected", label: "Rejected" },
+              { value: "Pending", label: "Pending", disabled: isTerminal || normalizedVal === "Submitted" },
+              { value: "Submitted", label: submitGate.allowed ? "Submitted" : "Submitted (Blocked)", disabled: !submitGate.allowed },
+              { value: "Approved", label: stampGate.allowed ? "Stamped" : "Stamped (Blocked)", disabled: !stampGate.allowed },
+              { value: "Rejected", label: "Rejected", disabled: !rejectGate.allowed },
             ]}
-            disabled={!canEdit}
+            disabled={!canEdit || isTerminal}
             onSave={(val) => handleUpdateStatus(row, val as any)}
             className={
               normalizedVal === "Approved"
@@ -952,15 +985,17 @@ export function EmbassyWorkspace({
                 <div className="flex items-center justify-between gap-3 pt-1">
                   <div className="w-1/2">
                     <Label className="text-[11px] font-semibold">Wakala Status</Label>
-                    <select
-                      value={modalWakalaStatus}
-                      disabled={!canEdit || isRecordingWakala}
-                      onChange={(e) => setModalWakalaStatus(e.target.value as "Pending" | "Paid")}
-                      className="h-9 w-full mt-1 px-3 text-xs bg-white dark:bg-[#1a1a20] border border-slate-200 dark:border-[#2c2c36] rounded-md font-semibold text-slate-900 dark:text-white disabled:opacity-60"
-                    >
-                      <option value="Pending">Pending (Unpaid)</option>
-                      <option value="Paid">Paid (Authorized)</option>
-                    </select>
+                    <div className="mt-1">
+                      <Select
+                        value={modalWakalaStatus}
+                        disabled={!canEdit || isRecordingWakala}
+                        onChange={(e) => setModalWakalaStatus(e.target.value as "Pending" | "Paid")}
+                        className="h-9 text-xs font-semibold"
+                      >
+                        <option value="Pending">Pending (Unpaid)</option>
+                        <option value="Paid">Paid (Authorized)</option>
+                      </Select>
+                    </div>
                   </div>
 
                   {canEdit && (
@@ -1059,17 +1094,19 @@ export function EmbassyWorkspace({
                 <Label className="text-[11px] font-semibold text-slate-700 dark:text-zinc-300">
                   Embassy Clearance Status
                 </Label>
-                <select
-                  value={modalStatus}
-                  disabled={!canEdit || modalSaveMutation.isPending}
-                  onChange={(e) => setModalStatus(e.target.value as any)}
-                  className="h-9 w-full mt-1 px-3 text-xs bg-white dark:bg-[#1a1a20] border border-slate-200 dark:border-[#2c2c36] rounded-md font-semibold text-slate-900 dark:text-white"
-                >
-                  <option value="Pending">Pending (Awaiting Submission)</option>
-                  <option value="Submitted">Submitted (At Embassy)</option>
-                  <option value="Approved">Approved (Visa Stamped)</option>
-                  <option value="Rejected">Rejected</option>
-                </select>
+                <div className="mt-1">
+                  <Select
+                    value={modalStatus}
+                    disabled={!canEdit || modalSaveMutation.isPending}
+                    onChange={(e) => setModalStatus(e.target.value as any)}
+                    className="h-9 text-xs font-semibold"
+                  >
+                    <option value="Pending">Pending (Awaiting Submission)</option>
+                    <option value="Submitted">Submitted (At Embassy)</option>
+                    <option value="Approved">Approved (Visa Stamped)</option>
+                    <option value="Rejected">Rejected</option>
+                  </Select>
+                </div>
               </div>
 
               <div>
@@ -1149,19 +1186,21 @@ export function EmbassyWorkspace({
                   <Label className="text-[11px] font-semibold text-slate-700 dark:text-zinc-300">
                     Assigned Embassy Officer (Admin Only)
                   </Label>
-                  <select
-                    value={modalEmployee}
-                    disabled={!canEdit || modalSaveMutation.isPending}
-                    onChange={(e) => setModalEmployee(e.target.value)}
-                    className="h-9 w-full mt-1 px-3 text-xs bg-white dark:bg-[#1a1a20] border border-slate-200 dark:border-[#2c2c36] rounded-md text-slate-800 dark:text-zinc-200 font-medium"
-                  >
-                    <option value="">-- Select Handler Employee --</option>
-                    {employees.map((emp) => (
-                      <option key={emp.name} value={emp.name}>
-                        {emp.full_name ? `${emp.full_name} (${emp.name})` : emp.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="mt-1">
+                    <Select
+                      value={modalEmployee}
+                      disabled={!canEdit || modalSaveMutation.isPending}
+                      onChange={(e) => setModalEmployee(e.target.value)}
+                      className="h-9 text-xs font-medium"
+                    >
+                      <option value="">-- Select Handler Employee --</option>
+                      {employees.map((emp) => (
+                        <option key={emp.name} value={emp.name}>
+                          {emp.full_name ? `${emp.full_name} (${emp.name})` : emp.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
                 </div>
               )}
             </div>
@@ -1219,7 +1258,7 @@ export function EmbassyWorkspace({
             <Button
               type="button"
               size="sm"
-              disabled={modalSaveMutation.isPending}
+              disabled={modalSaveMutation.isPending || !canEdit}
               onClick={() => modalSaveMutation.mutate()}
               className="text-xs font-semibold bg-emerald-800 hover:bg-emerald-900 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white"
             >
@@ -1247,15 +1286,15 @@ export function EmbassyWorkspace({
               <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-300 mb-1">
                 Target Status
               </label>
-              <select
+              <Select
                 value={reopenTargetStatus}
                 onChange={(e) => setReopenTargetStatus(e.target.value as any)}
-                className="h-9 w-full px-3 text-xs bg-white dark:bg-[#1a1a20] border border-slate-200 dark:border-[#2c2c36] rounded-md font-semibold text-slate-900 dark:text-white"
+                className="h-9 text-xs font-semibold"
               >
                 <option value="In Progress">In Progress (Default)</option>
                 <option value="Pending">Pending</option>
                 <option value="Submitted">Submitted (At Embassy)</option>
-              </select>
+              </Select>
             </div>
 
             <div>

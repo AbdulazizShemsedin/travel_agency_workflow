@@ -33,6 +33,7 @@ import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -698,16 +699,16 @@ export function ManageCountryBanModal({
                   <Label className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
                     Blocked Action to Unlock <span className="text-rose-500">*</span>
                   </Label>
-                  <select
+                  <Select
                     value={blockedAction}
                     onChange={(e) => setBlockedAction(e.target.value as any)}
-                    className="w-full h-8 px-2.5 text-xs rounded-md border border-slate-200 dark:border-[#26262e] bg-white dark:bg-[#121217] text-slate-800 dark:text-zinc-200"
+                    className="h-8 text-xs"
                   >
                     <option value="Register">Register (Draft → Registered)</option>
                     <option value="Generate CV">Generate CV</option>
                     <option value="Restart">Restart (Cancelled / Returned → Draft)</option>
                     <option value="Change Destination">Change Destination</option>
-                  </select>
+                  </Select>
                 </div>
               )}
 

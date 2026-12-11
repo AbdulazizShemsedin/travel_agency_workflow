@@ -288,13 +288,6 @@ export const baseApplicantSchema = z.object({
   college_certificate: optionalString,
   original_id_scan: optionalString,
 
-  // Video & Intro Attachments
-  experience_video: optionalString,
-  video_url: optionalString,
-  intro_video: optionalString,
-  video: optionalString,
-  video_key: optionalString,
-
   // Second Contact Person (Delala / Broker)
   second_contact_name: optionalString,
   second_contact_phone: optionalString,

@@ -277,7 +277,7 @@ describe("Registration Medical FIT Recognition Before Selected -> Processing", (
 
     assert.equal(contractorDoc.includes(".isUnfit"), false);
     assert.ok(contractorDoc.includes("Covered by registration medical"));
-    assert.ok(contractorDoc.includes("parseContractFileV2(fileId, destinationCountry)"));
+    assert.ok(contractorDoc.includes("parseContractFileV2("));
     assert.ok(detailPage.includes("Advance to Processing"));
     assert.ok(detailPage.includes("advancePlacementToProcessingWithMedicalSyncV2"));
     assert.ok(followUp.includes("advancePlacementToProcessingWithMedicalSyncV2("));

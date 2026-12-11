@@ -22,7 +22,6 @@ export interface V2CurrentUserResponse {
   full_name: string;
   roles: string[];
   read_only_roles?: string[];
-  contractor?: string | null;
   is_internal_staff?: boolean;
 }
 
@@ -116,8 +115,7 @@ export async function getCurrentUserV2(): Promise<V2AuthUser | null> {
     full_name: data.full_name || data.user,
     roles: normalizedRoles,
     read_only_roles: Array.isArray(data.read_only_roles) ? data.read_only_roles : [],
-    contractor: data.contractor || null,
-    is_internal_staff: typeof data.is_internal_staff === "boolean" ? data.is_internal_staff : undefined,
+    is_internal_staff: typeof data.is_internal_staff === "boolean" ? data.is_internal_staff : true,
   };
 }
 

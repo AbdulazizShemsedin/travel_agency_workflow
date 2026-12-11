@@ -14,10 +14,12 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { listContractorsV2, V2ContractorRecord } from "@/lib/api/v2/contractors";
-import { selectCandidateDirectlyV2, syncSelectionQueryCaches } from "@/lib/api/v2/portal";
+import { selectCandidateDirectlyV2, syncSelectionQueryCaches } from "@/lib/api/v2/placements";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { useAuth } from "@/components/providers/AuthProvider";
+import { checkStandardSelectionGate } from "@/lib/workflow/prerequisites";
 
 export interface SelectForAgencyModalProps {
   isOpen: boolean;
@@ -30,6 +32,11 @@ export interface SelectForAgencyModalProps {
     target_job?: string;
     job_applied?: string;
     medical_status?: string;
+    entry_track?: string;
+    applicant_type?: string;
+    status?: string;
+    applicant_state?: string;
+    active_placement?: string;
   } | null;
   onSuccess?: () => void;
 }
@@ -89,6 +96,17 @@ export function SelectForAgencyModal({
       if (!applicant?.name) {
         throw new Error("No applicant selected.");
       }
+      const selectionGate = checkStandardSelectionGate({
+        applicant: {
+          ...applicant,
+          status: applicant.status || applicant.applicant_state || "CV Generated",
+          applicant_state: applicant.applicant_state || applicant.status || "CV Generated",
+        },
+        authUser,
+      });
+      if (!selectionGate.allowed) {
+        throw new Error(selectionGate.reason || "Candidate is not eligible for Standard selection.");
+      }
       if (!selectedContractor) {
         throw new Error("Please select an agency.");
       }
@@ -125,6 +143,14 @@ export function SelectForAgencyModal({
 
   if (!isOpen || !applicant) return null;
 
+  const selectionGate = checkStandardSelectionGate({
+    applicant: {
+      ...applicant,
+      status: applicant.status || applicant.applicant_state || "CV Generated",
+      applicant_state: applicant.applicant_state || applicant.status || "CV Generated",
+    },
+    authUser,
+  });
   const isUnfit = applicant.medical_status === "UNFIT";
 
   return (
@@ -154,14 +180,14 @@ export function SelectForAgencyModal({
             </div>
           </div>
 
-          {/* Medical Unfit Alert */}
-          {isUnfit && (
+          {/* Medical / Workflow Blocker Alert */}
+          {(isUnfit || !selectionGate.allowed) && (
             <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300 text-xs flex items-start gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
               <div>
-                <p className="font-semibold">Candidate is Medically UNFIT</p>
+                <p className="font-semibold">{isUnfit ? "Candidate is Medically UNFIT" : "Selection Prerequisites Unmet"}</p>
                 <p className="text-[11px] mt-0.5">
-                  This candidate failed medical examination. Selecting them for an agency is not permitted by health regulations.
+                  {selectionGate.reason || "Selecting this candidate for an agency is not permitted."}
                 </p>
               </div>
             </div>
@@ -182,11 +208,11 @@ export function SelectForAgencyModal({
                 No active agencies found{destinationCountry ? ` for ${destinationCountry}` : ""}.
               </div>
             ) : (
-              <select
+              <Select
                 id="agency-select"
                 value={selectedContractor}
-                onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setSelectedContractor(e.target.value)}
-                className="w-full text-xs font-medium rounded-lg border border-slate-200 dark:border-[#272730] bg-white dark:bg-[#141418] px-3 py-2 text-slate-800 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                onChange={(e) => setSelectedContractor(e.target.value)}
+                className="text-xs font-medium focus:ring-blue-500/20 focus:border-blue-500"
               >
                 <option value="">Select an agency...</option>
                 {activeAgencies.map((agency) => (
@@ -194,7 +220,7 @@ export function SelectForAgencyModal({
                     {agency.company_name || agency.contractor_name || agency.name} ({agency.country || "Overseas"})
                   </option>
                 ))}
-              </select>
+              </Select>
             )}
             <p className="text-[11px] text-slate-400 dark:text-zinc-500">
               Agency will receive full exclusivity on this candidate immediately.
@@ -219,6 +245,7 @@ export function SelectForAgencyModal({
             disabled={
               !selectedContractor ||
               isUnfit ||
+              !selectionGate.allowed ||
               selectMutation.isPending ||
               !isManagerOrAdmin
             }

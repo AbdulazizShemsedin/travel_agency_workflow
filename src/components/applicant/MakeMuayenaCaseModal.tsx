@@ -25,6 +25,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { Select } from "@/components/ui/select";
 import { uploadFileV2 } from "@/lib/api/v2";
 import { listContractorsV2, V2ContractorRecord } from "@/lib/api/v2/contractors";
 import {
@@ -32,6 +33,8 @@ import {
   updatePlacementParsedFieldsV2,
 } from "@/lib/api/v2/placements";
 import { formatApiError } from "@/lib/utils/error-formatter";
+import { useAuth } from "@/components/providers/AuthProvider";
+import { checkMuayenaPlacementGate } from "@/lib/workflow/prerequisites";
 
 export interface MakeMuayenaCaseModalProps {
   isOpen: boolean;
@@ -53,6 +56,7 @@ export function MakeMuayenaCaseModal({
   applicant,
   onSuccess,
 }: MakeMuayenaCaseModalProps) {
+  const { authUser } = useAuth();
   const [selectedAgency, setSelectedAgency] = React.useState<string>("");
   const [contractFile, setContractFile] = React.useState<File | null>(null);
   const [uploadedFileUrl, setUploadedFileUrl] = React.useState<string>("");
@@ -105,6 +109,14 @@ export function MakeMuayenaCaseModal({
     const file = e.target.files?.[0];
     if (!file) return;
 
+    if (file.name.toLowerCase().trim().endsWith(".xls")) {
+      const msg = "Old .xls files are not supported — please save it as .xlsx and upload again.";
+      setErrorMsg(msg);
+      toast.error(msg);
+      e.target.value = "";
+      return;
+    }
+
     if (file.size > 20 * 1024 * 1024) {
       toast.error("File is too large. Please select a document under 20 MB.");
       return;
@@ -137,6 +149,25 @@ export function MakeMuayenaCaseModal({
   // Submit Make Case (Muayena)
   const handleMakeCase = async () => {
     if (!applicant) return;
+    const selectedAgencyObj = contractors.find((c: any) => c.name === selectedAgency.trim());
+    const isSpreadsheetUpload = Boolean(contractFile?.name?.toLowerCase().trim().endsWith(".xlsx"));
+    const muayenaGate = checkMuayenaPlacementGate({
+      applicant: {
+        ...applicant,
+        muayena_agency: selectedAgency.trim() || applicant.muayena_agency,
+        entry_track: applicant.entry_track || applicant.applicant_type || "Muayena",
+        status: applicant.status || applicant.applicant_state || "Registered",
+      },
+      agencyCountry: selectedAgencyObj?.country,
+      isSpreadsheetUpload,
+      authUser,
+    });
+    if (!muayenaGate.allowed) {
+      const msg = muayenaGate.reason || "Prerequisites for Muayena case creation are unmet.";
+      setErrorMsg(msg);
+      toast.error(msg);
+      return;
+    }
     setIsSubmitting(true);
     setErrorMsg(null);
 
@@ -269,14 +300,19 @@ export function MakeMuayenaCaseModal({
             <div className="space-y-1.5">
               <Label htmlFor="muayena_agency_picker" className="text-xs font-bold text-slate-800 dark:text-zinc-200 flex items-center gap-1.5">
                 <Building2 className="h-4 w-4 text-emerald-700" />
-                Allocated Partner Agency ({destCountry}) <span className="text-rose-500">*</span>
+                Allocated Partner Agency ({destCountry}){" "}
+                {contractFile?.name?.toLowerCase().trim().endsWith(".xlsx") ? (
+                  <span className="text-[10px] font-normal text-slate-400">(Optional for .xlsx)</span>
+                ) : (
+                  <span className="text-rose-500">*</span>
+                )}
               </Label>
-              <select
+              <Select
                 id="muayena_agency_picker"
                 value={selectedAgency}
                 onChange={(e) => setSelectedAgency(e.target.value)}
                 disabled={isSubmitting || isLoadingAgencies}
-                className="select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200"
+                className="h-9 text-xs"
               >
                 <option value="">Select Agency...</option>
                 {contractors.map((c: V2ContractorRecord) => (
@@ -284,7 +320,7 @@ export function MakeMuayenaCaseModal({
                     {c.company_name || c.name} {c.country ? `(${c.country})` : ""}
                   </option>
                 ))}
-              </select>
+              </Select>
               <p className="text-[11px] text-slate-500 dark:text-zinc-400">
                 Prefilled with the worker&apos;s registered agency. You may switch to another partner agency in {destCountry} if reallocating.
               </p>
@@ -300,7 +336,7 @@ export function MakeMuayenaCaseModal({
                 <input
                   type="file"
                   id="muayena_contract_file"
-                  accept=".pdf,.docx,.doc,.odt,.rtf,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,image/jpeg,image/png,image/webp"
+                  accept=".pdf,.docx,.odt,.rtf,.txt,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/jpeg,image/png,image/webp"
                   onChange={handleFileChange}
                   disabled={isUploadingFile || isSubmitting}
                   className="hidden"
@@ -324,7 +360,7 @@ export function MakeMuayenaCaseModal({
                           {contractFile.name}
                         </p>
                         <p className="text-[10px] text-emerald-700 dark:text-emerald-400 font-semibold mt-0.5">
-                          ✓ File ready for OCR extraction ({Math.round(contractFile.size / 1024)} KB)
+                          ✓ File ready for extraction ({Math.round(contractFile.size / 1024)} KB)
                         </p>
                       </div>
                       <span className="text-[11px] text-slate-500 hover:underline">
@@ -338,7 +374,7 @@ export function MakeMuayenaCaseModal({
                         Click to select contract document
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                        PDF, Word (.docx, .doc), or image up to 20 MB (Direct Cloud Storage)
+                        PDF, Word (.docx, .odt), Excel (.xlsx), or image up to 20 MB
                       </p>
                     </>
                   )}

@@ -1,0 +1,611 @@
+"use client";
+
+import * as React from "react";
+import Link from "next/link";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import {
+  FileSpreadsheet,
+  Upload,
+  CheckCircle2,
+  AlertTriangle,
+  XCircle,
+  Building2,
+  Users,
+  Loader2,
+  RefreshCw,
+  ArrowRight,
+  Info,
+  ShieldAlert,
+} from "lucide-react";
+import { Card, CardContent } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import {
+  importMusanedReportV2,
+  uploadMultipartFileV2,
+  V2MusanedImportResponse,
+  V2MusanedImportRow,
+} from "@/lib/api/v2/documents";
+import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
+
+function formatUpdateEntries(record?: Record<string, unknown> | null): [string, string][] {
+  if (!record || typeof record !== "object") return [];
+  return Object.entries(record)
+    .filter(([, val]) => val !== undefined && val !== null && String(val).trim() !== "")
+    .map(([k, val]) => [k, String(val)]);
+}
+
+function getRowStatusBadge(status?: string) {
+  const s = String(status || "").toLowerCase().trim();
+  if (s === "matched") {
+    return (
+      <Badge className="bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 text-[10px]">
+        matched
+      </Badge>
+    );
+  }
+  if (s === "not_found") {
+    return (
+      <Badge variant="outline" className="border-amber-300 text-amber-800 dark:text-amber-300 text-[10px]">
+        not found
+      </Badge>
+    );
+  }
+  if (s === "ambiguous") {
+    return (
+      <Badge variant="outline" className="border-orange-300 text-orange-800 dark:text-orange-300 text-[10px]">
+        ambiguous
+      </Badge>
+    );
+  }
+  if (s === "duplicate" || s === "invalid") {
+    return (
+      <Badge variant="outline" className="border-rose-300 text-rose-800 dark:text-rose-300 text-[10px]">
+        {s}
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="outline" className="text-[10px]">
+      {status || "unknown"}
+    </Badge>
+  );
+}
+
+function getAgencyStateBadge(state?: string) {
+  const s = String(state || "").toLowerCase().trim();
+  if (s === "created") {
+    return (
+      <Badge className="bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 text-[9.5px]">
+        created
+      </Badge>
+    );
+  }
+  if (s === "would_create") {
+    return (
+      <Badge className="bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-300 text-[9.5px]">
+        will register
+      </Badge>
+    );
+  }
+  if (s === "not_registered") {
+    return (
+      <Badge variant="outline" className="border-amber-300 text-amber-800 dark:text-amber-300 text-[9.5px]">
+        not registered (no permission)
+      </Badge>
+    );
+  }
+  if (s === "existing") {
+    return (
+      <Badge variant="outline" className="text-slate-600 dark:text-zinc-300 text-[9.5px]">
+        existing
+      </Badge>
+    );
+  }
+  return null;
+}
+
+export function MusanedExtractorWorkspace() {
+  const queryClient = useQueryClient();
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const confirmLockRef = React.useRef(false);
+
+  const [step, setStep] = React.useState<"upload" | "review" | "results">("upload");
+  const [isPreviewing, setIsPreviewing] = React.useState(false);
+  const [isConfirming, setIsConfirming] = React.useState(false);
+  const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+
+  const [selectedFileName, setSelectedFileName] = React.useState<string>("");
+  const [uploadedFileUrl, setUploadedFileUrl] = React.useState<string>("");
+  const [previewResponse, setPreviewResponse] = React.useState<V2MusanedImportResponse | null>(null);
+  const [finalResponse, setFinalResponse] = React.useState<V2MusanedImportResponse | null>(null);
+  const [rowStatusFilter, setRowStatusFilter] = React.useState<string>("all");
+
+  const resetWorkflow = React.useCallback(() => {
+    confirmLockRef.current = false;
+    setStep("upload");
+    setErrorMessage(null);
+    setSelectedFileName("");
+    setUploadedFileUrl("");
+    setPreviewResponse(null);
+    setFinalResponse(null);
+    setRowStatusFilter("all");
+  }, []);
+
+  const processSelectedFile = async (file: File) => {
+    const lowerName = file.name.toLowerCase().trim();
+    if (lowerName.endsWith(".xls")) {
+      const msg = "Old .xls Excel files are not supported. Please save it as .xlsx and upload again.";
+      setErrorMessage(msg);
+      toast.error("Unsupported Excel Format (.xls)", { description: msg });
+      return;
+    }
+    if (!lowerName.endsWith(".xlsx")) {
+      const msg = "Please select a valid Musaned .xlsx workbook.";
+      setErrorMessage(msg);
+      toast.error("Invalid File Type", { description: msg });
+      return;
+    }
+
+    setErrorMessage(null);
+    setIsPreviewing(true);
+    setSelectedFileName(file.name);
+
+    try {
+      const uploadRes = await uploadMultipartFileV2(file, true);
+      const fileUrl = String(uploadRes.file_url || uploadRes.file_id || uploadRes.id || "").trim();
+      if (!fileUrl) {
+        throw new Error("File upload succeeded but did not return a valid file URL.");
+      }
+
+      const dryRunResult = await importMusanedReportV2(fileUrl, { dryRun: true });
+      setUploadedFileUrl(fileUrl);
+      setPreviewResponse(dryRunResult);
+      setFinalResponse(null);
+      setRowStatusFilter("all");
+      setStep("review");
+
+      const matched = dryRunResult.summary?.matched ?? 0;
+      const total = dryRunResult.summary?.rows ?? dryRunResult.rows?.length ?? 0;
+      toast.success("Musaned Report Preview Ready", {
+        description: `Scanned ${total} row(s): ${matched} matched candidate(s). Review before confirming.`,
+      });
+    } catch (err: unknown) {
+      const msg = formatCleanErrorMessage(err) || "Unable to inspect the uploaded Musaned .xlsx report.";
+      setErrorMessage(msg);
+      toast.error("Musaned Preview Failed", { description: msg });
+    } finally {
+      setIsPreviewing(false);
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    await processSelectedFile(file);
+  };
+
+  const handleConfirmImport = async () => {
+    if (!uploadedFileUrl || isConfirming || confirmLockRef.current) return;
+    confirmLockRef.current = true;
+    setIsConfirming(true);
+    setErrorMessage(null);
+
+    try {
+      const result = await importMusanedReportV2(uploadedFileUrl);
+      setFinalResponse(result);
+      setStep("results");
+
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["applicants"] }),
+        queryClient.invalidateQueries({ queryKey: ["applicants-placement-join"] }),
+        queryClient.invalidateQueries({ queryKey: ["placements"] }),
+        queryClient.invalidateQueries({ queryKey: ["applicant-placements"] }),
+        queryClient.invalidateQueries({ queryKey: ["contractors"] }),
+        queryClient.invalidateQueries({ queryKey: ["contractors_v2_page"] }),
+        queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] }),
+      ]);
+
+      const matched = result.summary?.matched ?? 0;
+      const createdAgencies = result.summary?.agencies_created?.length ?? 0;
+      toast.success("Musaned Import Applied", {
+        description: `${matched} matched row(s) processed${createdAgencies ? ` and ${createdAgencies} new agency record(s) created` : ""}.`,
+      });
+    } catch (err: unknown) {
+      const msg = formatCleanErrorMessage(err) || "Failed to apply Musaned import.";
+      setErrorMessage(msg);
+      toast.error("Musaned Import Failed", { description: msg });
+    } finally {
+      setIsConfirming(false);
+      confirmLockRef.current = false;
+    }
+  };
+
+  const activeResponse = step === "results" ? finalResponse : previewResponse;
+  const rows: V2MusanedImportRow[] = Array.isArray(activeResponse?.rows) ? activeResponse.rows : [];
+  const filteredRows = React.useMemo(() => {
+    if (rowStatusFilter === "all") return rows;
+    return rows.filter((r) => String(r.status || "").toLowerCase().trim() === rowStatusFilter);
+  }, [rows, rowStatusFilter]);
+
+  const summary = activeResponse?.summary || {};
+  const unmappedColumns = Array.isArray(activeResponse?.unmapped_columns)
+    ? activeResponse.unmapped_columns.filter(Boolean)
+    : [];
+  const agenciesCreated = Array.isArray(summary.agencies_created) ? summary.agencies_created : [];
+  const agenciesNotRegistered = Array.isArray(summary.agencies_not_registered)
+    ? summary.agencies_not_registered
+    : [];
+
+  return (
+    <Card className="border-slate-200/80 dark:border-[#222228] bg-white dark:bg-[#121216] shadow-xs">
+      <CardContent className="p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-[#202028] pb-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400">
+              <FileSpreadsheet className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Bulk Multi-Applicant Musaned Report Import (.xlsx)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400">
+                Upload a Musaned employment requests report (.xlsx), preview matched candidates and agencies via dry run, and confirm import.
+              </p>
+            </div>
+          </div>
+
+          {selectedFileName && (
+            <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-zinc-400 font-mono">
+              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" />
+              <span>{selectedFileName}</span>
+            </div>
+          )}
+        </div>
+
+        {step === "upload" && (
+          <div className="space-y-4">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+
+            <div
+              onClick={() => !isPreviewing && fileInputRef.current?.click()}
+              className="cursor-pointer rounded-xl border-2 border-dashed border-emerald-400/60 dark:border-emerald-700/60 bg-emerald-50/40 dark:bg-emerald-950/15 hover:bg-emerald-50/80 dark:hover:bg-emerald-950/25 transition p-10 text-center space-y-3"
+            >
+              {isPreviewing ? (
+                <div className="flex flex-col items-center gap-2">
+                  <Loader2 className="h-8 w-8 animate-spin text-emerald-700" />
+                  <p className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
+                    Uploading workbook and generating dry-run preview...
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300">
+                    <Upload className="h-6 w-6" />
+                  </div>
+                  <div>
+                    <p className="text-sm font-bold text-slate-900 dark:text-white">
+                      Upload Musaned Excel Report (.xlsx)
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
+                      Only modern <code>.xlsx</code> workbooks are supported. Old <code>.xls</code> files must be saved as <code>.xlsx</code> first.
+                    </p>
+                  </div>
+                  <Button type="button" size="sm" className="bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold">
+                    Choose .xlsx Workbook
+                  </Button>
+                </>
+              )}
+            </div>
+
+            {errorMessage && (
+              <div className="rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-800 dark:text-rose-300 flex items-start gap-2">
+                <XCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>{errorMessage}</span>
+              </div>
+            )}
+
+            <div className="rounded-lg border border-slate-200 dark:border-[#26262d] bg-slate-50 dark:bg-[#16161c] p-3.5 text-xs text-slate-600 dark:text-zinc-400 space-y-1.5">
+              <p className="font-semibold text-slate-800 dark:text-zinc-200 flex items-center gap-1.5">
+                <Info className="h-4 w-4 text-emerald-700" />
+                Import Rules
+              </p>
+              <ul className="list-disc pl-5 space-y-1 text-[11px]">
+                <li>Rows match candidates by passport number. Empty fields are filled; existing conflicting values are never overwritten and are shown as conflicts.</li>
+                <li>Missing partner agencies from the PRO column are auto-registered for authorized roles (Admin / Manager / edit-agency roles), or flagged as <code>not_registered</code> otherwise.</li>
+                <li>Departed/cancelled placements and non-Saudi cases are left untouched; no new placements are created for unmatched candidates.</li>
+              </ul>
+            </div>
+          </div>
+        )}
+
+        {(step === "review" || step === "results") && activeResponse && (
+          <div className="space-y-4">
+            {/* Top Status & Action Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-[#26262d] bg-slate-50 dark:bg-[#16161c] px-3 py-2 text-xs">
+              <div className="flex items-center gap-2 flex-wrap">
+                <FileSpreadsheet className="h-4 w-4 text-emerald-700" />
+                <span className="font-bold text-slate-900 dark:text-white">{selectedFileName || "Musaned Report"}</span>
+                {activeResponse.format && (
+                  <Badge variant="outline" className="text-[10px] uppercase">
+                    {activeResponse.format}
+                  </Badge>
+                )}
+                <Badge
+                  className={
+                    step === "results"
+                      ? "bg-emerald-700 text-white text-[10px]"
+                      : "bg-blue-700 text-white text-[10px]"
+                  }
+                >
+                  {step === "results" ? "Imported" : "Dry-Run Preview"}
+                </Badge>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={resetWorkflow} className="h-7.5 text-[11px]">
+                  <RefreshCw className="mr-1 h-3 w-3" />
+                  Upload Another File
+                </Button>
+                {step === "review" && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={isConfirming}
+                    onClick={handleConfirmImport}
+                    className="h-7.5 text-xs bg-emerald-800 hover:bg-emerald-900 text-white font-semibold"
+                  >
+                    {isConfirming ? (
+                      <>
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Importing...
+                      </>
+                    ) : (
+                      <>
+                        Confirm &amp; Import Report <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+                      </>
+                    )}
+                  </Button>
+                )}
+                {step === "results" && (
+                  <Link href="/applicants">
+                    <Button type="button" size="sm" className="h-7.5 text-xs bg-emerald-800 hover:bg-emerald-900 text-white font-semibold">
+                      Go to Applicants
+                    </Button>
+                  </Link>
+                )}
+              </div>
+            </div>
+
+            {errorMessage && (
+              <div className="rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-800 dark:text-rose-300 flex items-start gap-2">
+                <XCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>{errorMessage}</span>
+              </div>
+            )}
+
+            {/* Summary KPI Cards */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+              <div className="p-3 rounded-lg border border-slate-200 dark:border-[#24242c] bg-slate-50/70 dark:bg-[#16161c]">
+                <div className="text-[10px] uppercase font-bold text-slate-500">Total Rows</div>
+                <div className="text-lg font-bold font-mono text-slate-900 dark:text-white mt-0.5">
+                  {summary.rows ?? rows.length}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/20">
+                <div className="text-[10px] uppercase font-bold text-emerald-700 dark:text-emerald-400">Matched</div>
+                <div className="text-lg font-bold font-mono text-emerald-900 dark:text-emerald-200 mt-0.5">
+                  {summary.matched ?? 0}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/20">
+                <div className="text-[10px] uppercase font-bold text-amber-700 dark:text-amber-400">Not Found</div>
+                <div className="text-lg font-bold font-mono text-amber-900 dark:text-amber-200 mt-0.5">
+                  {summary.not_found ?? 0}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg border border-orange-200 dark:border-orange-900/60 bg-orange-50/60 dark:bg-orange-950/20">
+                <div className="text-[10px] uppercase font-bold text-orange-700 dark:text-orange-400">Ambiguous</div>
+                <div className="text-lg font-bold font-mono text-orange-900 dark:text-orange-200 mt-0.5">
+                  {summary.ambiguous ?? 0}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/20">
+                <div className="text-[10px] uppercase font-bold text-rose-700 dark:text-rose-400">Duplicate / Invalid</div>
+                <div className="text-lg font-bold font-mono text-rose-900 dark:text-rose-200 mt-0.5">
+                  {(summary.duplicate ?? 0) + (summary.invalid ?? 0)}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/60 dark:bg-blue-950/20">
+                <div className="text-[10px] uppercase font-bold text-blue-700 dark:text-blue-400">Agencies Created</div>
+                <div className="text-lg font-bold font-mono text-blue-900 dark:text-blue-200 mt-0.5">
+                  {agenciesCreated.length}
+                </div>
+              </div>
+            </div>
+
+            {/* Agency Registration & Unmapped Columns Notices */}
+            {(agenciesCreated.length > 0 || agenciesNotRegistered.length > 0 || unmappedColumns.length > 0) && (
+              <div className="space-y-2 text-xs">
+                {agenciesCreated.length > 0 && (
+                  <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/20 p-3 flex items-start gap-2">
+                    <Building2 className="h-4 w-4 text-emerald-700 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-bold text-emerald-900 dark:text-emerald-200">
+                        {step === "review" ? "Agencies that will be registered:" : "New agencies registered:"}{" "}
+                      </span>
+                      <span className="text-emerald-800 dark:text-emerald-300">
+                        {agenciesCreated.join(", ")}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {agenciesNotRegistered.length > 0 && (
+                  <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 p-3 flex items-start gap-2">
+                    <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-bold text-amber-900 dark:text-amber-200">
+                        Agencies not registered (insufficient permission):{" "}
+                      </span>
+                      <span className="text-amber-800 dark:text-amber-300">
+                        {agenciesNotRegistered.join(", ")}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {unmappedColumns.length > 0 && (
+                  <div className="rounded-lg border border-slate-200 dark:border-[#26262d] bg-slate-50 dark:bg-[#16161c] p-3 flex items-start gap-2">
+                    <Info className="h-4 w-4 text-slate-500 shrink-0 mt-0.5" />
+                    <div className="text-[11px] text-slate-600 dark:text-zinc-300">
+                      <span className="font-semibold">Unused workbook columns (ignored by importer): </span>
+                      {unmappedColumns.join(", ")}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Status Filter Strip */}
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                <Users className="h-3.5 w-3.5 text-slate-500 mr-1" />
+                {[
+                  { id: "all", label: `All (${rows.length})` },
+                  { id: "matched", label: `Matched (${summary.matched ?? 0})` },
+                  { id: "not_found", label: `Not Found (${summary.not_found ?? 0})` },
+                  { id: "ambiguous", label: `Ambiguous (${summary.ambiguous ?? 0})` },
+                  { id: "duplicate", label: `Duplicate (${summary.duplicate ?? 0})` },
+                  { id: "invalid", label: `Invalid (${summary.invalid ?? 0})` },
+                ].map((pill) => (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setRowStatusFilter(pill.id)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
+                      rowStatusFilter === pill.id
+                        ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
+                        : "bg-slate-100 text-slate-600 dark:bg-[#1b1b22] dark:text-zinc-400 hover:bg-slate-200"
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Rows Preview / Result Table */}
+            <div className="rounded-xl border border-slate-200 dark:border-[#24242c] overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead className="bg-slate-50 dark:bg-[#16161c] border-b border-slate-200 dark:border-[#24242c] text-[10.5px] uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                  <tr>
+                    <th className="px-3 py-2.5">Line</th>
+                    <th className="px-3 py-2.5">Passport &amp; File Name</th>
+                    <th className="px-3 py-2.5">Match</th>
+                    <th className="px-3 py-2.5">Agency (PRO)</th>
+                    <th className="px-3 py-2.5">Fields Filled</th>
+                    <th className="px-3 py-2.5">Conflicts &amp; Warnings</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-[#202028]">
+                  {filteredRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                        No rows match the selected filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredRows.map((row, idx) => {
+                      const appUpdates = formatUpdateEntries(row.applicant_updates);
+                      const plcUpdates = formatUpdateEntries(row.placement_updates);
+                      const conflicts = Array.isArray(row.conflicts) ? row.conflicts : [];
+                      const warnings = Array.isArray(row.warnings) ? row.warnings : [];
+
+                      return (
+                        <tr key={`${row.line ?? idx}-${row.passport_number || idx}`} className="align-top hover:bg-slate-50/70 dark:hover:bg-[#16161e]/60">
+                          <td className="px-3 py-2.5 font-mono text-slate-500 whitespace-nowrap">
+                            {row.line ?? idx + 1}
+                          </td>
+                          <td className="px-3 py-2.5 space-y-0.5 min-w-[180px]">
+                            <div className="font-mono font-bold text-slate-900 dark:text-white">
+                              {row.passport_number || "No Passport"}
+                            </div>
+                            <div className="text-[11px] font-medium text-slate-700 dark:text-zinc-300">
+                              {row.candidate_name || "—"}
+                            </div>
+                            {(row.full_name || row.applicant) && (
+                              <div className="text-[10.5px] text-emerald-700 dark:text-emerald-400">
+                                Matched: {row.full_name || row.applicant}
+                                {row.placement ? ` • ${row.placement}` : ""}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 whitespace-nowrap">
+                            {getRowStatusBadge(row.status)}
+                          </td>
+                          <td className="px-3 py-2.5 space-y-1 min-w-[160px]">
+                            <div className="font-medium text-slate-800 dark:text-zinc-200">
+                              {row.agency?.name || row.agency?.contractor || "—"}
+                            </div>
+                            {getAgencyStateBadge(row.agency?.state)}
+                          </td>
+                          <td className="px-3 py-2.5 space-y-1 min-w-[210px]">
+                            {appUpdates.length === 0 && plcUpdates.length === 0 ? (
+                              <span className="text-[11px] text-slate-400">No empty fields to fill</span>
+                            ) : (
+                              <div className="space-y-1 text-[11px]">
+                                {appUpdates.map(([k, v]) => (
+                                  <div key={`app-${k}`} className="font-mono">
+                                    <span className="text-slate-500">Applicant.{k}:</span>{" "}
+                                    <span className="text-emerald-700 dark:text-emerald-400 font-semibold">{v}</span>
+                                  </div>
+                                ))}
+                                {plcUpdates.map(([k, v]) => (
+                                  <div key={`plc-${k}`} className="font-mono">
+                                    <span className="text-slate-500">Placement.{k}:</span>{" "}
+                                    <span className="text-blue-700 dark:text-blue-400 font-semibold">{v}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 space-y-1 min-w-[220px]">
+                            {conflicts.map((c, cIdx) => (
+                              <div key={cIdx} className="rounded bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 px-2 py-1 text-[10.5px] text-amber-900 dark:text-amber-300">
+                                <span className="font-bold">Conflict ({c.doctype}.{c.field}):</span>{" "}
+                                kept <code>{String(c.current ?? "—")}</code> vs file <code>{String(c.in_file ?? "—")}</code>
+                              </div>
+                            ))}
+                            {warnings.map((w, wIdx) => (
+                              <div key={wIdx} className="rounded bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 px-2 py-1 text-[10.5px] text-rose-800 dark:text-rose-300 flex items-start gap-1">
+                                <AlertTriangle className="h-3 w-3 shrink-0 mt-0.5" />
+                                <span>{w}</span>
+                              </div>
+                            ))}
+                            {conflicts.length === 0 && warnings.length === 0 && (
+                              <span className="text-[11px] text-slate-400 inline-flex items-center gap-1">
+                                <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                                Clean
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

@@ -40,6 +40,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { Select } from "@/components/ui/select";
 
 export interface AssignEmployeeModalProps {
   isOpen: boolean;
@@ -389,12 +390,12 @@ export function AssignEmployeeModal({
                 </p>
 
                 <div>
-                  <select
+                  <Select
                     aria-label={`Select staff for ${stage.title}`}
                     value={currentVal}
                     onChange={(e) => handleStageChange(stage.key, e.target.value)}
                     disabled={isEmployeesLoading || saveMutation.isPending}
-                    className="w-full h-9 px-3 text-xs rounded-xl border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#141419] text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-emerald-600 focus:border-transparent transition"
+                    className="h-9 text-xs rounded-xl font-medium"
                   >
                     <option value="">-- Choose Assigned Staff --</option>
                     {employees.map((emp) => {
@@ -414,7 +415,7 @@ export function AssignEmployeeModal({
                         </option>
                       );
                     })}
-                  </select>
+                  </Select>
                 </div>
               </div>
             );

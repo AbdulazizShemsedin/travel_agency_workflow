@@ -43,6 +43,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
@@ -846,38 +847,38 @@ export default function PastRecordsPage() {
                     <Label className="text-xs font-semibold">
                       Gender <span className="text-rose-500">*</span>
                     </Label>
-                    <select
+                    <Select
                       value={workerGender}
                       onChange={(e) => setWorkerGender(e.target.value as any)}
-                      className="w-full h-8 text-xs border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded-md px-2 font-medium"
+                      className="h-8 text-xs font-medium"
                     >
                       <option value="Female">Female</option>
                       <option value="Male">Male</option>
-                    </select>
+                    </Select>
                   </div>
 
                   <div className="space-y-1">
                     <Label className="text-xs font-semibold">
                       Entry Track <span className="text-rose-500">*</span>
                     </Label>
-                    <select
+                    <Select
                       value={entryTrack}
                       onChange={(e) => setEntryTrack(e.target.value as any)}
-                      className="w-full h-8 text-xs border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded-md px-2 font-medium"
+                      className="h-8 text-xs font-medium"
                     >
                       <option value="Standard">Standard</option>
                       <option value="Muayena">Muayena</option>
-                    </select>
+                    </Select>
                   </div>
 
                   <div className="space-y-1">
                     <Label className="text-xs font-semibold">
                       Destination Country <span className="text-rose-500">*</span>
                     </Label>
-                    <select
+                    <Select
                       value={destCountry}
                       onChange={(e) => setDestCountry(e.target.value)}
-                      className="w-full h-8 text-xs border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded-md px-2 font-medium"
+                      className="h-8 text-xs font-medium"
                     >
                       {formConfig?.corridors?.map((c) => (
                         <option key={c.destination_country} value={c.destination_country}>
@@ -892,7 +893,7 @@ export default function PastRecordsPage() {
                           <option value="Jordan">Jordan</option>
                         </>
                       )}
-                    </select>
+                    </Select>
                   </div>
 
                   <div className="space-y-1">
@@ -1083,11 +1084,11 @@ export default function PastRecordsPage() {
                       <Label className="text-xs font-semibold text-amber-900 dark:text-amber-200">
                         Foreign Agency / Contractor <span className="text-rose-500">*</span>
                       </Label>
-                      <select
+                      <Select
                         required
                         value={contractor}
                         onChange={(e) => setContractor(e.target.value)}
-                        className="w-full h-8 text-xs border border-amber-300 dark:border-amber-800 bg-white dark:bg-zinc-900 rounded-md px-2 font-semibold"
+                        className="h-8 text-xs border-amber-300 dark:border-amber-800 font-semibold"
                       >
                         <option value="">Select an agency...</option>
                         {formConfig?.agencies?.map((ag) => (
@@ -1095,7 +1096,7 @@ export default function PastRecordsPage() {
                             {ag.contractor_name || ag.name} ({ag.country || destCountry})
                           </option>
                         ))}
-                      </select>
+                      </Select>
                     </div>
 
                     <div className="space-y-1">
@@ -1150,15 +1151,15 @@ export default function PastRecordsPage() {
 
                     <div className="space-y-1">
                       <Label className="text-xs font-semibold">Medical 1 Result</Label>
-                      <select
+                      <Select
                         value={medicalResult}
                         onChange={(e) => setMedicalResult(e.target.value)}
-                        className="w-full h-8 text-xs border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded-md px-2 font-medium"
+                        className="h-8 text-xs font-medium"
                       >
                         <option value="FIT">FIT</option>
                         <option value="UNFIT">UNFIT</option>
                         <option value="Pending">Pending</option>
-                      </select>
+                      </Select>
                     </div>
 
                     <div className="space-y-1">
@@ -1205,15 +1206,15 @@ export default function PastRecordsPage() {
 
                         <div className="space-y-1">
                           <Label className="text-xs font-semibold">Medical 2 Result</Label>
-                          <select
+                          <Select
                             value={medical2Result}
                             onChange={(e) => setMedical2Result(e.target.value)}
-                            className="w-full h-8 text-xs border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded-md px-2 font-medium"
+                            className="h-8 text-xs font-medium"
                           >
                             <option value="FIT">FIT</option>
                             <option value="UNFIT">UNFIT</option>
                             <option value="Pending">Pending</option>
-                          </select>
+                          </Select>
                         </div>
                       </>
                     )}
@@ -1251,7 +1252,7 @@ export default function PastRecordsPage() {
                               <td className="py-2 px-3 font-mono text-slate-400">{idx + 1}</td>
                               <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">{st.step_type}</td>
                               <td className="py-2 px-3">
-                                <select
+                                <Select
                                   value={st.status}
                                   onChange={(e) => {
                                     const nextStatus = e.target.value;
@@ -1259,12 +1260,12 @@ export default function PastRecordsPage() {
                                       prev.map((item, i) => (i === idx ? { ...item, status: nextStatus } : item))
                                     );
                                   }}
-                                  className="h-7 text-xs border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded px-1.5"
+                                  className="h-7 text-xs px-2"
                                 >
                                   <option value="Completed">Completed</option>
                                   <option value="In Progress">In Progress</option>
                                   <option value="Pending">Pending</option>
-                                </select>
+                                </Select>
                               </td>
                               <td className="py-2 px-3">
                                 <Input
@@ -1336,10 +1337,10 @@ export default function PastRecordsPage() {
                       {fees.map((fee, idx) => (
                         <div key={idx} className="flex flex-wrap items-center gap-2 p-2 bg-slate-50 dark:bg-zinc-800/40 rounded-lg border border-slate-200 dark:border-zinc-700">
                           <div className="w-40">
-                            <select
+                            <Select
                               value={fee.fee_type}
                               onChange={(e) => handleUpdateFeeRow(idx, { fee_type: e.target.value })}
-                              className="w-full h-7 text-xs border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded px-1.5"
+                              className="h-7 text-xs px-2"
                             >
                               {formConfig?.fee_types?.map((ft) => (
                                 <option key={ft} value={ft}>
@@ -1353,7 +1354,7 @@ export default function PastRecordsPage() {
                                   <option value="Agency Service Fee">Agency Service Fee</option>
                                 </>
                               )}
-                            </select>
+                            </Select>
                           </div>
 
                           <div className="w-28">
@@ -1367,15 +1368,15 @@ export default function PastRecordsPage() {
                           </div>
 
                           <div className="w-20">
-                            <select
+                            <Select
                               value={fee.currency}
                               onChange={(e) => handleUpdateFeeRow(idx, { currency: e.target.value })}
-                              className="w-full h-7 text-xs border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded px-1.5"
+                              className="h-7 text-xs px-2"
                             >
                               <option value="ETB">ETB</option>
                               <option value="SAR">SAR</option>
                               <option value="USD">USD</option>
-                            </select>
+                            </Select>
                           </div>
 
                           <div className="w-32">
@@ -1449,17 +1450,17 @@ export default function PastRecordsPage() {
                         <Label className="text-xs font-semibold">
                           Currency <span className="text-rose-500">*</span>
                         </Label>
-                        <select
+                        <Select
                           value={commissionCurrency}
                           onChange={(e) => setCommissionCurrency(e.target.value)}
-                          className="w-full h-8 text-xs border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded-md px-2 font-medium"
+                          className="h-8 text-xs font-medium"
                         >
                           <option value="SAR">SAR</option>
                           <option value="KWD">KWD</option>
                           <option value="USD">USD</option>
                           <option value="AED">AED</option>
                           <option value="QAR">QAR</option>
-                        </select>
+                        </Select>
                       </div>
 
                       <div className="space-y-1">

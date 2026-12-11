@@ -105,10 +105,10 @@ export function TourConclusionModal({
 
           <div className="p-3.5 rounded-xl border border-slate-200 dark:border-[#22222a] bg-slate-50/80 dark:bg-[#15151c] text-xs text-slate-600 dark:text-zinc-300">
             <p className="font-semibold text-slate-900 dark:text-white mb-1">
-              Production Truth & Non-Mock Architecture:
+              Live Production System:
             </p>
             <p className="text-[11px] text-slate-500 dark:text-zinc-400 leading-relaxed">
-              Every workflow presented is 100% integrated with the live Railway Frappe backend, enforcing the 8-stage state machine, corridor clearance rules, native session-cookie RBAC, and double-entry financial ledgers.
+              Every workflow presented reflects your live agency operations—enforcing workflow stage rules, destination clearance steps, role permissions, and financial ledgers.
             </p>
           </div>
         </div>

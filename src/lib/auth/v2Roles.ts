@@ -12,7 +12,6 @@ export const V2_CUSTOM_ROLES = [
   "Ticketer",
   "Complaint Manager",
   "Finance Manager",
-  "Foreign Agency",
   "Communication Manager",
   "Contract Parser",
   "Saudi LMIS",
@@ -33,7 +32,6 @@ export interface V2AuthUser {
   full_name?: string;
   roles: string[];
   read_only_roles?: string[];
-  contractor?: any;
   is_internal_staff?: boolean;
 }
 
@@ -69,16 +67,10 @@ const ADMIN_OVERRIDE_ROLES = new Set([
 
 /**
  * Checks if user has a specific V2 role (case-insensitive match or Admin override).
- * Note: Foreign Agency is an external contractor identity that cannot be spoofed by Admin.
  */
 export function hasV2Role(user: V2AuthUser | null | undefined, targetRole: V2CustomRole | string): boolean {
   if (!user || !Array.isArray(user.roles)) return false;
   const cleanTarget = targetRole.trim().toLowerCase().replace(" (view)", "");
-
-  // Foreign Agency cannot be spoofed by administrative role expansion
-  if (cleanTarget === "foreign agency") {
-    return user.roles.some((r) => String(r).trim().toLowerCase() === "foreign agency");
-  }
 
   const usernameLower = (user.user || "").toLowerCase().trim();
   if (usernameLower === "administrator") {
@@ -117,25 +109,4 @@ export function isStaffSelectionUser(user: V2AuthUser | null | undefined): boole
   if (!Array.isArray(user.roles)) return false;
   const normRoles = user.roles.map((r) => (typeof r === "string" ? r : "").trim().toLowerCase().replace(" (view)", ""));
   return normRoles.some((r) => STAFF_SELECTION_ROLES.has(r));
-}
-
-/**
- * Checks if user is a pure external Foreign Agency (holds 'Foreign Agency'
- * and does NOT hold Manager, Admin, System Manager, or Administrator).
- */
-export function isPureForeignAgency(user: V2AuthUser | null | undefined): boolean {
-  if (!user || !Array.isArray(user.roles)) return false;
-  const username = (user.user || user.email || "").toLowerCase().trim();
-  if (username === "administrator") return false;
-  const normRoles = user.roles.map((r) => (typeof r === "string" ? r : "").trim().toLowerCase().replace(" (view)", ""));
-  const hasForeignRole = normRoles.includes("foreign agency");
-  const hasStaffRole = normRoles.some((r) => STAFF_SELECTION_ROLES.has(r));
-  return hasForeignRole && !hasStaffRole;
-}
-
-/**
- * Checks if user is exclusively an external partner agency.
- */
-export function isV2ForeignAgency(user: V2AuthUser | null | undefined): boolean {
-  return isPureForeignAgency(user);
 }

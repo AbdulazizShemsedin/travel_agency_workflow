@@ -34,6 +34,7 @@ import { useAuth } from "@/components/providers/AuthProvider";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Select } from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -414,21 +415,23 @@ export function ClearanceGridWorkspace({
 
           <div className="flex items-center gap-1.5">
             <Filter className="h-3.5 w-3.5 text-slate-400" />
-            <select
-              value={statusFilter}
-              onChange={(e) => {
-                setStatusFilter(e.target.value);
-                setPage(0);
-              }}
-              className="h-8 px-2.5 text-xs rounded-md border border-slate-200 dark:border-[#26262e] bg-white dark:bg-[#121217] text-slate-700 dark:text-zinc-200"
-            >
-              <option value="All">All Statuses</option>
-              <option value="Pending">Pending</option>
-              <option value="In Progress">In Progress</option>
-              <option value="Submitted">Submitted</option>
-              <option value="Complete">Complete / Issued / Stamped</option>
-              <option value="Rejected">Rejected</option>
-            </select>
+            <div className="min-w-[175px]">
+              <Select
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setPage(0);
+                }}
+                className="h-8 text-xs"
+              >
+                <option value="All">All Statuses</option>
+                <option value="Pending">Pending</option>
+                <option value="In Progress">In Progress</option>
+                <option value="Submitted">Submitted</option>
+                <option value="Complete">Complete / Issued / Stamped</option>
+                <option value="Rejected">Rejected</option>
+              </Select>
+            </div>
           </div>
         </div>
 
@@ -632,19 +635,16 @@ export function ClearanceGridWorkspace({
                         return (
                           <td key={fieldKey || col.label} className="py-1 px-2 whitespace-nowrap">
                             <div className="relative min-w-[120px]">
-                              <select
+                              <Select
                                 value={currentValue || ""}
                                 disabled={isLockedLmis}
                                 onChange={(e) =>
                                   handleCellChange(row.name, fieldKey, e.target.value)
                                 }
+                                error={Boolean(cellError)}
                                 className={cn(
-                                  "h-7 w-full text-xs rounded border px-2 py-0.5 bg-white dark:bg-[#121217] font-semibold text-slate-900 dark:text-zinc-100",
-                                  isStaged
-                                    ? "border-emerald-600 ring-1 ring-emerald-500/20"
-                                    : "border-slate-200 dark:border-[#2a2a35]",
-                                  cellError && "border-rose-500 ring-1 ring-rose-500/30",
-                                  isLockedLmis && "opacity-60 cursor-not-allowed bg-slate-50 dark:bg-zinc-900"
+                                  "h-7 text-xs font-semibold",
+                                  isStaged && "border-emerald-600 ring-1 ring-emerald-500/20"
                                 )}
                               >
                                 {currentValue && !col.options.includes(currentValue) && (
@@ -655,7 +655,7 @@ export function ClearanceGridWorkspace({
                                     {opt}
                                   </option>
                                 ))}
-                              </select>
+                              </Select>
                               {cellError && (
                                 <span className="text-[10px] text-rose-600 font-medium block mt-0.5">
                                   {cellError}
@@ -683,17 +683,15 @@ export function ClearanceGridWorkspace({
 
                         return (
                           <td key={fieldKey || col.label} className="py-1 px-2 whitespace-nowrap">
-                            <select
+                            <Select
                               value={currentValue || "Pending"}
                               onChange={(e) =>
                                 handleCellChange(row.name, fieldKey, e.target.value)
                               }
+                              error={Boolean(cellError)}
                               className={cn(
-                                "h-7 w-full text-xs rounded border px-2 py-0.5 bg-white dark:bg-[#121217] font-medium",
-                                isStaged
-                                  ? "border-emerald-600 ring-1 ring-emerald-500/20"
-                                  : "border-slate-200 dark:border-[#2a2a35]",
-                                cellError && "border-rose-500"
+                                "h-7 text-xs font-medium",
+                                isStaged && "border-emerald-600 ring-1 ring-emerald-500/20"
                               )}
                             >
                               {options.map((opt) => (
@@ -701,7 +699,7 @@ export function ClearanceGridWorkspace({
                                   {opt}
                                 </option>
                               ))}
-                            </select>
+                            </Select>
                             {cellError && (
                               <span className="text-[10px] text-rose-600 font-medium block mt-0.5">
                                 {cellError}
@@ -840,17 +838,19 @@ export function ClearanceGridWorkspace({
               <label className="text-[11px] font-semibold text-slate-700 dark:text-zinc-300">
                 Target Status *
               </label>
-              <select
-                value={reopenTargetStatus}
-                onChange={(e) => setReopenTargetStatus(e.target.value)}
-                className="w-full h-8 px-2 mt-1 text-xs rounded border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#15151c]"
-              >
-                <option value="In Progress">In Progress</option>
-                <option value="Pending">Pending</option>
-                {selectedStepType.includes("Embassy") && (
-                  <option value="Submitted">Submitted</option>
-                )}
-              </select>
+              <div className="mt-1">
+                <Select
+                  value={reopenTargetStatus}
+                  onChange={(e) => setReopenTargetStatus(e.target.value)}
+                  className="h-8 text-xs"
+                >
+                  <option value="In Progress">In Progress</option>
+                  <option value="Pending">Pending</option>
+                  {selectedStepType.includes("Embassy") && (
+                    <option value="Submitted">Submitted</option>
+                  )}
+                </Select>
+              </div>
             </div>
 
             <div>

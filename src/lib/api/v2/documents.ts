@@ -59,10 +59,71 @@ export interface V2ParsedPassportData {
   [key: string]: any;
 }
 
+export interface V2MusanedAgencyMatchInfo {
+  name?: string;
+  contractor?: string;
+  state?: "existing" | "created" | "would_create" | "not_registered" | string;
+  [key: string]: any;
+}
+
+export interface V2MusanedConflictItem {
+  doctype?: string;
+  field?: string;
+  current?: unknown;
+  in_file?: unknown;
+  [key: string]: any;
+}
+
+export interface V2MusanedImportRow {
+  line?: number;
+  passport_number?: string;
+  candidate_name?: string;
+  status?: "matched" | "not_found" | "ambiguous" | "duplicate" | "invalid" | string;
+  applicant?: string;
+  full_name?: string;
+  placement?: string;
+  agency?: V2MusanedAgencyMatchInfo;
+  applicant_updates?: Record<string, unknown>;
+  placement_updates?: Record<string, unknown>;
+  conflicts?: V2MusanedConflictItem[];
+  warnings?: string[];
+  [key: string]: any;
+}
+
+export interface V2MusanedImportSummary {
+  rows?: number;
+  matched?: number;
+  not_found?: number;
+  ambiguous?: number;
+  duplicate?: number;
+  invalid?: number;
+  agencies_created?: string[];
+  agencies_not_registered?: string[];
+  [key: string]: any;
+}
+
+export interface V2MusanedImportResponse {
+  dry_run?: boolean;
+  format?: string;
+  file_url?: string;
+  unmapped_columns?: string[];
+  summary?: V2MusanedImportSummary;
+  rows?: V2MusanedImportRow[];
+  [key: string]: any;
+}
+
 export interface V2ParsedContractData {
   status?: string;
   message?: string;
   extraction?: V2ContractExtractionMetadata;
+  format?: string;
+  rows?: V2MusanedImportRow[];
+  unmapped_columns?: string[];
+  candidate_name?: string;
+  passport_number?: string;
+  agency_name?: string;
+  applicant_fields?: Record<string, any>;
+  matched_musaned_row?: V2MusanedImportRow | null;
   contract_number?: string;
   contract_signed_date?: string;
   contract_date?: string;
@@ -187,6 +248,37 @@ export function cleanFileId(idOrUrl?: string | null): string {
 }
 
 /**
+ * Returns true when `value` is a Frappe file path or URL (e.g. `/private/files/...`)
+ * rather than a native `file_...` ID.
+ */
+export function isFilePathOrUrl(value?: string | null): boolean {
+  const s = String(value || "").trim();
+  if (!s) return false;
+  return (
+    s.startsWith("/") ||
+    s.startsWith("http://") ||
+    s.startsWith("https://") ||
+    s.startsWith("files/") ||
+    s.startsWith("private/files/")
+  );
+}
+
+/**
+ * Maps a file reference into `{ file_url }` for Frappe `upload_file` paths or
+ * `{ file_id }` for native `Uploaded File` IDs.
+ */
+export function buildFileRefArgs(
+  fileIdOrUrl?: string | null
+): { file_id: string } | { file_url: string } | Record<string, never> {
+  const clean = cleanFileId(fileIdOrUrl);
+  if (!clean) return {};
+  if (isFilePathOrUrl(clean)) {
+    return { file_url: clean };
+  }
+  return { file_id: clean };
+}
+
+/**
  * Looks up metadata (name, size, content_type) for files by their technical IDs.
  * Accepts at most 200 IDs per request.
  * Backend Endpoint: GET agency_tracking.api.file.read?op=get_file_info&file_ids=...
@@ -267,14 +359,15 @@ export async function uploadFileV2(
         }
       );
       const finishPayload = (finishRes && "message" in finishRes && finishRes.message) ? finishRes.message : finishRes;
-      const backendId = String(finishPayload?.id || finishPayload?.file_id || fileId || "").trim();
+      const backendId = String(finishPayload?.id || finishPayload?.file_id || finishPayload?.file_url || fileId || "").trim();
       const effectiveId = backendId;
-      const fileName = finishPayload?.name || file.name;
+      const fileUrl = String(finishPayload?.file_url || effectiveId || "").trim();
+      const fileName = finishPayload?.name || finishPayload?.file_name || file.name;
 
       return {
         id: effectiveId,
         file_id: effectiveId,
-        file_url: effectiveId,
+        file_url: fileUrl,
         file_name: fileName,
         name: fileName,
         size: finishPayload?.size ?? file.size,
@@ -287,15 +380,16 @@ export async function uploadFileV2(
     const msgLower = msg.toLowerCase();
     const status = err?.statusCode ?? err?.status;
 
-    // Never fall back to multipart /v1/files when the backend instructs using dedicated video upload
-    // or rejects for business/validation/permission rules unrelated to unconfigured direct storage.
-    const isVideoEndpointRequired = msgLower.includes("start_video_upload");
+    // Never fall back to multipart upload when rejected for business/validation/permission rules
+    // unrelated to unconfigured direct storage.
     const isR2NotConfigured =
-      !isVideoEndpointRequired &&
-      ((status === 417 &&
+      (status === 417 &&
         (msgLower.includes("not configured") || msgLower.includes("r2") || msgLower.includes("storage"))) ||
-        msg.includes("Cloudflare R2 is not configured"));
-    const isMethodMissing = status === 404 || msg.includes("upload_guard");
+      msg.includes("Cloudflare R2 is not configured");
+    const isMethodMissing =
+      status === 404 ||
+      msg.includes("upload_guard") ||
+      msgLower.includes("unknown op");
 
     if (isR2NotConfigured || isMethodMissing) {
       if (file.size <= 4.5 * 1024 * 1024) {
@@ -312,7 +406,61 @@ export async function uploadFileV2(
     }
   }
 
-  // Fallback path: standard multipart upload_file
+  // Fallback 1: agency_tracking.api.file.write?op=upload_file (creates Uploaded File + file_id when supported)
+  try {
+    const wrappedFormData = new FormData();
+    wrappedFormData.append("op", "upload_file");
+    wrappedFormData.append("file", file);
+    wrappedFormData.append("is_private", isPrivate ? "1" : "0");
+    if (doctype && docname && typeof docname === "string" && docname.trim()) {
+      wrappedFormData.append("doctype", doctype.trim());
+      wrappedFormData.append("docname", docname.trim());
+    }
+
+    const wrappedRes = await requestV2<any>(
+      "/api/method/agency_tracking.api.file.write?op=upload_file",
+      {
+        method: "POST",
+        body: wrappedFormData,
+        isMultipart: true,
+      }
+    );
+    const wrappedPayload =
+      wrappedRes && "message" in wrappedRes && wrappedRes.message ? wrappedRes.message : wrappedRes;
+    const wrappedId = String(
+      wrappedPayload?.id || wrappedPayload?.file_id || wrappedPayload?.file_url || ""
+    ).trim();
+    const wrappedUrl = String(
+      wrappedPayload?.file_url || wrappedPayload?.url || wrappedId || ""
+    ).trim();
+    if (wrappedId || wrappedUrl) {
+      const wrappedName = wrappedPayload?.file_name || wrappedPayload?.name || file.name;
+      return {
+        id: wrappedId || wrappedUrl,
+        file_id: wrappedId || wrappedUrl,
+        file_url: wrappedUrl,
+        file_name: wrappedName,
+        name: wrappedName,
+        size: wrappedPayload?.size ?? file.size,
+        content_type: wrappedPayload?.content_type || file.type,
+        is_private: wrappedPayload?.is_private ?? isPrivate,
+      };
+    }
+  } catch (wrappedErr: any) {
+    const wMsg = String(wrappedErr?.message || "").toLowerCase();
+    const wStatus = wrappedErr?.statusCode ?? wrappedErr?.status;
+    const canFallbackToRawFrappe =
+      wStatus === 404 ||
+      wStatus === 405 ||
+      wMsg.includes("unknown op") ||
+      (wStatus === 417 &&
+        (wMsg.includes("not configured") || wMsg.includes("r2") || wMsg.includes("storage")));
+    if (!canFallbackToRawFrappe) {
+      throw wrappedErr;
+    }
+  }
+
+  // Fallback 2: standard Frappe multipart /api/method/upload_file (returns File with file_url)
   const formData = new FormData();
   formData.append("file", file);
   formData.append("is_private", isPrivate ? "1" : "0");
@@ -325,17 +473,18 @@ export async function uploadFileV2(
     method: "POST",
     body: formData,
     isMultipart: true,
+    legacy: true,
   });
 
   const payload = (rawRes && "message" in rawRes && rawRes.message) ? rawRes.message : rawRes;
-  const backendId = String(payload?.id || payload?.file_id || "").trim();
-  const effectiveId = backendId;
-  const fileName = payload?.name || file.name;
+  const resolvedUrl = String(payload?.file_url || payload?.url || payload?.id || payload?.file_id || "").trim();
+  const effectiveId = String(payload?.id || payload?.file_id || payload?.file_url || "").trim();
+  const fileName = payload?.file_name || payload?.name || file.name;
 
   return {
     id: effectiveId,
     file_id: effectiveId,
-    file_url: effectiveId,
+    file_url: resolvedUrl,
     file_name: fileName,
     name: fileName,
     size: payload?.size ?? file.size,
@@ -345,12 +494,88 @@ export async function uploadFileV2(
 }
 
 /**
+ * Standard Frappe multipart upload (`upload_file`) returning `file_url` (e.g. `/private/files/x.xlsx`).
+ * Falls back to `uploadFileV2` for large files exceeding the 4.5 MB proxy limit.
+ */
+export async function uploadMultipartFileV2(
+  file: File,
+  isPrivate: boolean = true,
+  doctype?: string,
+  docname?: string
+): Promise<V2FileUploadResponse> {
+  if (file.size <= 4.5 * 1024 * 1024) {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("is_private", isPrivate ? "1" : "0");
+    if (doctype && docname && typeof docname === "string" && docname.trim()) {
+      formData.append("doctype", doctype.trim());
+      formData.append("docname", docname.trim());
+    }
+
+    const rawRes = await requestV2<any>("/api/method/upload_file", {
+      method: "POST",
+      body: formData,
+      isMultipart: true,
+      legacy: true,
+    });
+    const payload = (rawRes && "message" in rawRes && rawRes.message) ? rawRes.message : rawRes;
+    const resolvedUrl = String(payload?.file_url || payload?.url || payload?.id || payload?.file_id || "").trim();
+    const effectiveId = String(payload?.id || payload?.file_id || resolvedUrl).trim();
+    const fileName = payload?.file_name || payload?.name || file.name;
+
+    return {
+      id: effectiveId,
+      file_id: effectiveId,
+      file_url: resolvedUrl,
+      file_name: fileName,
+      name: fileName,
+      size: payload?.size ?? file.size,
+      content_type: payload?.content_type || file.type,
+      is_private: payload?.is_private ?? isPrivate,
+    };
+  }
+
+  return uploadFileV2(file, isPrivate, doctype, docname);
+}
+
+/**
+ * Backend-driven Musaned "employment requests report" Excel import (.xlsx).
+ * Calls `POST /api/method/agency_tracking.api.document.write?op=import_musaned_report`.
+ * Pass `dryRun: true` for preview (`dry_run: 1`), then omit `dry_run` to confirm import.
+ */
+export async function importMusanedReportV2(
+  fileUrl: string,
+  options: { dryRun?: boolean } = {}
+): Promise<V2MusanedImportResponse> {
+  const cleanUrl = String(fileUrl || "").trim();
+  if (!cleanUrl) {
+    throw new ApiV2Error("A valid uploaded .xlsx file URL is required for Musaned import.", 400);
+  }
+  const res = await requestV2<any>(
+    "/api/method/agency_tracking.api.document.write?op=import_musaned_report",
+    {
+      method: "POST",
+      legacy: true,
+      body: {
+        op: "import_musaned_report",
+        file_url: cleanUrl,
+        ...(options.dryRun ? { dry_run: 1 } : {}),
+      },
+    }
+  );
+  return (res && typeof res === "object" && "message" in res && res.message && typeof res.message === "object"
+    ? res.message
+    : res) as V2MusanedImportResponse;
+}
+
+/**
  * Extracts ICAO 9303 MRZ fields and visual zone details (including place_of_birth)
  * from a passport scan file using async enqueue + poll with synchronous fallback.
  * Sends the file_id.
  */
 export async function parsePassportFileV2(fileIdOrUrl: string): Promise<V2ParsedPassportData> {
   const fileId = cleanFileId(fileIdOrUrl);
+  const fileArgs = buildFileRefArgs(fileId);
   let rawData: any = null;
 
   try {
@@ -361,7 +586,7 @@ export async function parsePassportFileV2(fileIdOrUrl: string): Promise<V2Parsed
         method: "POST",
         body: {
           op: "enqueue_parse_passport_file",
-          file_id: fileId,
+          ...fileArgs,
         },
       }
     );
@@ -395,8 +620,10 @@ export async function parsePassportFileV2(fileIdOrUrl: string): Promise<V2Parsed
       }
     }
   } catch (err: any) {
-    // If it was a real parsing failure from the worker, propagate it
-    if (err instanceof ApiV2Error && err.statusCode === 417) {
+    const errMsgLower = String(err?.message || "").toLowerCase();
+    const isFileRefRejection = errMsgLower.includes("valid uploaded file");
+    // Propagate real OCR/worker 417 failures directly; allow sync fallback if enqueue rejected the file ref shape
+    if (err instanceof ApiV2Error && err.statusCode === 417 && !isFileRefRejection) {
       throw err;
     }
     // Otherwise fallback to synchronous parse_passport_file
@@ -411,7 +638,7 @@ export async function parsePassportFileV2(fileIdOrUrl: string): Promise<V2Parsed
         method: "POST",
         body: {
           op: "parse_passport_file",
-          file_id: fileId,
+          ...fileArgs,
         },
       }
     );
@@ -450,9 +677,11 @@ export async function parsePassportFileV2(fileIdOrUrl: string): Promise<V2Parsed
  */
 export async function parseContractFileV2(
   fileIdOrUrl: string,
-  destinationCountry?: "Saudi Arabia" | "Kuwait" | string
+  destinationCountry?: "Saudi Arabia" | "Kuwait" | string,
+  targetPassport?: string
 ): Promise<V2ParsedContractData> {
   const fileId = cleanFileId(fileIdOrUrl);
+  const fileArgs = buildFileRefArgs(fileId);
   let rawResult: any = null;
 
   try {
@@ -463,7 +692,7 @@ export async function parseContractFileV2(
         method: "POST",
         body: {
           op: "enqueue_parse_contract_file",
-          file_id: fileId,
+          ...fileArgs,
           ...(destinationCountry ? { destination_country: destinationCountry } : {}),
         },
       }
@@ -499,7 +728,8 @@ export async function parseContractFileV2(
       rawResult = enqueueRes;
     }
   } catch (err: any) {
-    if (err instanceof ApiV2Error && err.statusCode === 417) {
+    const isFileRefRejection = String(err?.message || "").toLowerCase().includes("valid uploaded file");
+    if (err instanceof ApiV2Error && err.statusCode === 417 && !isFileRefRejection) {
       throw err;
     }
     // Fallback to synchronous parse_contract_file
@@ -513,7 +743,7 @@ export async function parseContractFileV2(
         method: "POST",
         body: {
           op: "parse_contract_file",
-          file_id: fileId,
+          ...fileArgs,
           ...(destinationCountry ? { destination_country: destinationCountry } : {}),
         },
       }
@@ -545,35 +775,65 @@ export async function parseContractFileV2(
     }
   }
 
+  const isMusanedFormat = String(data.format || "").toLowerCase() === "musaned";
+  const musanedRows: V2MusanedImportRow[] | undefined = Array.isArray(data.rows) ? data.rows : undefined;
+  let matchedMusanedRow: V2MusanedImportRow | null = null;
+  if (isMusanedFormat && musanedRows && musanedRows.length > 0) {
+    const cleanTargetPassport = String(targetPassport || "").trim().toUpperCase();
+    if (cleanTargetPassport) {
+      matchedMusanedRow =
+        musanedRows.find(
+          (r) => String(r?.passport_number || "").trim().toUpperCase() === cleanTargetPassport
+        ) || null;
+    } else if (musanedRows.length === 1) {
+      matchedMusanedRow = musanedRows[0];
+    }
+  }
+
+  // Merge matched row fields when parsing a multi-row Musaned .xlsx for a specific candidate passport
+  const effectiveData: Record<string, any> =
+    matchedMusanedRow && (musanedRows?.length || 0) > 1
+      ? {
+          ...data,
+          ...matchedMusanedRow,
+          ...(matchedMusanedRow.placement_updates || {}),
+          candidate_name: matchedMusanedRow.candidate_name || matchedMusanedRow.full_name || data.candidate_name,
+          passport_number: matchedMusanedRow.passport_number || data.passport_number,
+          agency_name: matchedMusanedRow.agency?.contractor || matchedMusanedRow.agency?.name || matchedMusanedRow.agency_name || data.agency_name,
+          applicant_fields: matchedMusanedRow.applicant_updates || matchedMusanedRow.applicant_fields || data.applicant_fields,
+        }
+      : data;
+
   const extraction: V2ContractExtractionMetadata | undefined =
-    data.extraction ||
+    effectiveData.extraction ||
     rawResult?.extraction ||
     rawResult?.message?.extraction ||
     rawResult?.result?.extraction;
 
-  const contractSignedDate = data.contract_signed_date || data.contract_date || data.signed_date || data.date || "";
-  const contractNumber = data.contract_number || data.contract_no || "";
-  const visaNumber = data.visa_number || data.visa_no || "";
-  const employerName = data.employer_name || data.sponsor_name || data.employer || "";
-  const employerId = data.employer_national_id || data.sponsor_id || data.employer_id || data.national_id || "";
-  const employerAddress = data.employer_address || data.sponsor_address || data.address || "";
-  const saudiAgencyName = data.saudi_agency_name || data.agency_name || data.contractor_name || data.saudi_agency || "";
-  const saudiAgencyLicense = data.saudi_agency_license || data.agency_license || "";
-  const kuwaitAgencyName = data.kuwait_agency_name || data.agency_name || data.contractor_name || data.kuwait_agency || "";
-  const kuwaitAgencyLicense = data.kuwait_agency_license || data.agency_license || "";
-  const salary = data.salary_amount ?? data.contract_salary_amount ?? data.salary ?? "";
-  let salaryCurrency = data.salary_currency || data.contract_salary_currency || data.currency || "";
+  const contractSignedDate = effectiveData.contract_signed_date || effectiveData.contract_date || effectiveData.signed_date || effectiveData.date || "";
+  const contractNumber = effectiveData.contract_number || effectiveData.contract_no || effectiveData.musaned_contract_number || "";
+  const visaNumber = effectiveData.visa_number || effectiveData.visa_no || "";
+  const employerName = effectiveData.employer_name || effectiveData.sponsor_name || effectiveData.employer || "";
+  const employerId = effectiveData.employer_national_id || effectiveData.sponsor_id || effectiveData.employer_id || effectiveData.national_id || "";
+  const employerAddress = effectiveData.employer_address || effectiveData.sponsor_address || effectiveData.address || "";
+  const saudiAgencyName = effectiveData.saudi_agency_name || effectiveData.agency_name || effectiveData.contractor_name || effectiveData.saudi_agency || "";
+  const saudiAgencyLicense = effectiveData.saudi_agency_license || effectiveData.agency_license || "";
+  const kuwaitAgencyName = effectiveData.kuwait_agency_name || effectiveData.agency_name || effectiveData.contractor_name || effectiveData.kuwait_agency || "";
+  const kuwaitAgencyLicense = effectiveData.kuwait_agency_license || effectiveData.agency_license || "";
+  const salary = effectiveData.salary_amount ?? effectiveData.contract_salary_amount ?? effectiveData.salary ?? "";
+  let salaryCurrency = effectiveData.salary_currency || effectiveData.contract_salary_currency || effectiveData.currency || "";
   if (String(salaryCurrency).toUpperCase() === "KD") {
     salaryCurrency = "KWD";
   }
-  const workSite = data.employment_site || data.work_site || data.site || "";
-  const duration = data.contract_duration || data.duration || data.contract_period || "";
+  const workSite = effectiveData.employment_site || effectiveData.work_site || effectiveData.site || "";
+  const duration = effectiveData.contract_duration || effectiveData.duration || effectiveData.contract_period || "";
 
   return {
     status: extraction?.status || (typeof rawResult?.message === "string" ? rawResult.message : "success"),
     message: extraction?.message || (typeof rawResult?.message === "string" ? rawResult.message : "Contract document parsed successfully"),
     extraction,
-    ...data,
+    matched_musaned_row: matchedMusanedRow,
+    ...effectiveData,
     contract_signed_date: contractSignedDate,
     contract_date: contractSignedDate,
     contract_number: contractNumber,
@@ -607,6 +867,7 @@ export async function parseContractFileV2(
  */
 export async function parseVisaFileV2(fileIdOrUrl: string): Promise<V2ParsedVisaData> {
   const fileId = cleanFileId(fileIdOrUrl);
+  const fileArgs = buildFileRefArgs(fileId);
   let rawResult: any = null;
 
   try {
@@ -617,7 +878,7 @@ export async function parseVisaFileV2(fileIdOrUrl: string): Promise<V2ParsedVisa
         method: "POST",
         body: {
           op: "enqueue_parse_visa_file",
-          file_id: fileId,
+          ...fileArgs,
         },
       }
     );
@@ -652,7 +913,8 @@ export async function parseVisaFileV2(fileIdOrUrl: string): Promise<V2ParsedVisa
       rawResult = enqueueRes;
     }
   } catch (err: any) {
-    if (err instanceof ApiV2Error && err.statusCode === 417) {
+    const isFileRefRejection = String(err?.message || "").toLowerCase().includes("valid uploaded file");
+    if (err instanceof ApiV2Error && err.statusCode === 417 && !isFileRefRejection) {
       throw err;
     }
     // Fallback to synchronous parse_visa_file
@@ -666,7 +928,7 @@ export async function parseVisaFileV2(fileIdOrUrl: string): Promise<V2ParsedVisa
         method: "POST",
         body: {
           op: "parse_visa_file",
-          file_id: fileId,
+          ...fileArgs,
         },
       }
     );

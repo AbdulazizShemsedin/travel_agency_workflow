@@ -7,7 +7,6 @@ import {
   hasAllRoles,
   extractRoleName,
   isRoleReadOnly as isPermRoleReadOnly,
-  isPureForeignAgency,
   ROUTE_PERMISSION_MAP,
   V2_CANONICAL_ROLES,
   PermissionAction,
@@ -36,7 +35,7 @@ describe("Comprehensive RBAC, Multi-Role & Read-Only Audit Test Suite", () => {
   // 1. AUTHORITATIVE ROLE INVENTORY & CANONICAL ROLES AUDIT
   // =========================================================================
   describe("1. Canonical Role Inventory Verification", () => {
-    test("Canonical roles list contains all 20 recognized business and clearance roles", () => {
+    test("Canonical roles list contains all 17 recognized internal business and clearance roles", () => {
       const expectedRoles = [
         "Admin",
         "Manager",
@@ -45,7 +44,6 @@ describe("Comprehensive RBAC, Multi-Role & Read-Only Audit Test Suite", () => {
         "Ticketer",
         "Complaint Manager",
         "Finance Manager",
-        "Foreign Agency",
         "Communication Manager",
         "Contract Parser",
         "Saudi LMIS",
@@ -126,17 +124,15 @@ describe("Comprehensive RBAC, Multi-Role & Read-Only Audit Test Suite", () => {
       assert.equal(can(admin, "manageTicketing"), true);
       assert.equal(can(admin, "manageComplaints"), true);
       assert.equal(can(admin, "manageContractors"), true);
-      assert.equal(can(admin, "manageSelectionRequests"), true);
       assert.equal(can(admin, "editLms"), true);
       assert.equal(can(admin, "editInjaz"), true);
       assert.equal(can(admin, "editEmbassy"), true);
     });
 
-    test("Registrar can view/register applicants and manage selection requests, but cannot touch finance or clearance", () => {
+    test("Registrar can view/register applicants, but cannot touch finance or clearance", () => {
       const registrar = makeUser(["Registrar"]);
       assert.equal(can(registrar, "viewApplicants"), true);
       assert.equal(can(registrar, "registerApplicant"), true);
-      assert.equal(can(registrar, "manageSelectionRequests"), true);
 
       // Negative authorization checks
       assert.equal(can(registrar, "manageFinance"), false);
@@ -225,11 +221,10 @@ describe("Comprehensive RBAC, Multi-Role & Read-Only Audit Test Suite", () => {
   // 4. READ-ONLY ROLE GATING (VIEW ROLES CANNOT MUTATE)
   // =========================================================================
   describe("4. Read-Only Roles Cannot Mutate State", () => {
-    test("Registrar (View) can view applicants but cannot register applicants or manage selection requests", () => {
+    test("Registrar (View) can view applicants but cannot register applicants", () => {
       const viewRegistrar = makeUser(["Registrar"], ["Registrar"]);
       assert.equal(can(viewRegistrar, "viewApplicants"), true);
       assert.equal(can(viewRegistrar, "registerApplicant"), false);
-      assert.equal(can(viewRegistrar, "manageSelectionRequests"), false);
     });
 
     test("Finance Manager (View) can view finance/commission but cannot mutate transactions or batches", () => {
@@ -276,7 +271,6 @@ describe("Comprehensive RBAC, Multi-Role & Read-Only Audit Test Suite", () => {
       // Writable domain: Registrar mutations MUST succeed
       assert.equal(can(mixedUser, "viewApplicants"), true);
       assert.equal(can(mixedUser, "registerApplicant"), true);
-      assert.equal(can(mixedUser, "manageSelectionRequests"), true);
 
       // Read-only domain: Finance view MUST succeed, but Finance mutations MUST FAIL
       assert.equal(can(mixedUser, "viewFinance"), true);
@@ -313,7 +307,6 @@ describe("Comprehensive RBAC, Multi-Role & Read-Only Audit Test Suite", () => {
       const dualWritable = makeUser(["Registrar", "Clearance Officer"], []);
       // Union of both roles:
       assert.equal(can(dualWritable, "registerApplicant"), true);
-      assert.equal(can(dualWritable, "manageSelectionRequests"), true);
       assert.equal(can(dualWritable, "manageClearances"), true);
       assert.equal(can(dualWritable, "editLms"), true);
       assert.equal(can(dualWritable, "editInjaz"), true);
@@ -338,40 +331,20 @@ describe("Comprehensive RBAC, Multi-Role & Read-Only Audit Test Suite", () => {
   // =========================================================================
   // 6. FOREIGN AGENCY LOCK & IDENTITY INTEGRITY
   // =========================================================================
-  describe("6. Foreign Agency Role Isolation & Identity Verification", () => {
-    test("hasRole('Foreign Agency') requires exact role assignment and CANNOT be spoofed by Admin", () => {
+  describe("6. Internal-Only Role Model Verification", () => {
+    test("Deprecated Foreign Agency role is not part of canonical RBAC permissions", () => {
       const admin = makeUser(["Admin"]);
-      assert.equal(hasRole(admin, "Foreign Agency"), false);
-      assert.equal(hasV2Role(admin, "Foreign Agency"), false);
+      assert.equal(hasRole(admin, "Admin"), true);
+      assert.equal(hasV2Role(admin, "Admin"), true);
 
-      const agency = makeUser(["Foreign Agency"]);
-      assert.equal(hasRole(agency, "Foreign Agency"), true);
-      assert.equal(hasV2Role(agency, "Foreign Agency"), true);
-    });
-
-    test("isPureForeignAgency correctly distinguishes external agencies from internal users", () => {
-      const agency = makeUser(["Foreign Agency"]);
-      assert.equal(isPureForeignAgency(agency), true);
-
-      const internalUser = makeUser(["Registrar"]);
-      assert.equal(isPureForeignAgency(internalUser), false);
-
-      const admin = makeUser(["Admin"]);
-      assert.equal(isPureForeignAgency(admin), false);
-    });
-
-    test("Foreign Agency is barred from all internal workflows", () => {
-      const agency = makeUser(["Foreign Agency"]);
-      assert.equal(can(agency, "viewApplicants"), false);
-      assert.equal(can(agency, "registerApplicant"), false);
-      assert.equal(can(agency, "manageFinance"), false);
-      assert.equal(can(agency, "manageCommission"), false);
-      assert.equal(can(agency, "editLms"), false);
-      assert.equal(can(agency, "manageTicketing"), false);
-      assert.equal(can(agency, "viewReports"), false);
-
-      // Agency only has portal access
-      assert.equal(can(agency, "accessAgentPortal"), true);
+      const unknownAgency = makeUser(["Foreign Agency"]);
+      assert.equal(can(unknownAgency, "viewApplicants"), false);
+      assert.equal(can(unknownAgency, "registerApplicant"), false);
+      assert.equal(can(unknownAgency, "manageFinance"), false);
+      assert.equal(can(unknownAgency, "manageCommission"), false);
+      assert.equal(can(unknownAgency, "editLms"), false);
+      assert.equal(can(unknownAgency, "manageTicketing"), false);
+      assert.equal(can(unknownAgency, "viewReports"), false);
     });
   });
 
@@ -385,7 +358,7 @@ describe("Comprehensive RBAC, Multi-Role & Read-Only Audit Test Suite", () => {
       assert.equal(ROUTE_PERMISSION_MAP["/complaints"], "viewComplaints");
       assert.equal(ROUTE_PERMISSION_MAP["/reports"], "viewReports");
       assert.equal(ROUTE_PERMISSION_MAP["/applicants"], "viewApplicants");
-      assert.equal(ROUTE_PERMISSION_MAP["/agent"], "accessAgentPortal");
+      assert.equal(ROUTE_PERMISSION_MAP["/agent"], undefined);
     });
 
     test("Read-only users can navigate to view-protected routes without getting redirected", () => {

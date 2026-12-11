@@ -90,10 +90,4 @@ export const DEMO_USERS: Record<string, DemoUserProfile> = {
     roles: ["Complaint Manager"],
     department: "Post-Arrival & Warranty Desk",
   },
-  foreign_agency: {
-    email: "recruitment@alriyadh-manpower.sa",
-    full_name: "Tariq Al-Mansoor (Al-Riyadh Manpower)",
-    roles: ["Foreign Agency"],
-    department: "Overseas Partner",
-  },
 };

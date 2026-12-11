@@ -9,7 +9,7 @@ import { uploadFileV2, parsePassportFileV2 } from "@/lib/api/v2";
 import { listApplicantsV2, checkApplicantUniquenessV2 } from "@/lib/api/v2/applicants";
 import { listContractorsV2 } from "@/lib/api/v2/contractors";
 import { parseMRZText } from "@/lib/utils/mrzScanner";
-import { PLACE_OF_BIRTH_OPTIONS } from "@/components/agent/CandidateFilters";
+import { PLACE_OF_BIRTH_OPTIONS } from "@/lib/applicant/otherFields";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -1032,14 +1032,11 @@ export function Step1PersonalInfo({ form, locked = false, editingApplicantName }
                         Select destination partner agency in {currentDestCountry}.
                       </p>
                     </div>
-                    <select
+                    <Select
                       id="muayena_agency"
                       {...register("muayena_agency")}
                       disabled={locked}
-                      className={cn(
-                        "w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
-                        errors.muayena_agency ? "border-rose-500 ring-1 ring-rose-500" : ""
-                      )}
+                      error={Boolean(errors.muayena_agency)}
                     >
                       <option value="">Select Agency ({currentDestCountry})...</option>
                       {contractors.map((c) => (
@@ -1047,7 +1044,7 @@ export function Step1PersonalInfo({ form, locked = false, editingApplicantName }
                           {c.company_name || c.name} {c.country ? `(${c.country})` : ""}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                     {errors.muayena_agency && (
                       <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">{errors.muayena_agency.message}</p>
                     )}

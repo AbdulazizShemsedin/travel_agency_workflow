@@ -41,7 +41,12 @@ import {
   listCountryBansV2,
   V2CountryBanRecord,
 } from "@/lib/api/v2/applicants";
-import { isPureForeignAgency } from "@/lib/auth/permissions";
+import {
+  checkApplicantRegistrationGate,
+  checkCancelCaseGate,
+  checkCvGenerationGate,
+  checkStandardSelectionGate,
+} from "@/lib/workflow/prerequisites";
 import { V2ApplicantDetails, listApplicantsV2, listPlacementsV2, listMyClearanceStepsV2, registerApplicantV2 } from "@/lib/api/v2";
 import {
   cancelApplicantV2,
@@ -94,7 +99,7 @@ function resolveApplicantStage(app: any, plc: any): string {
   if (ownStatus === "Cancelled") return "Cancelled";
   if (plc && plc.status) {
     if (String(plc.status) === "Cancelled") return "Cancelled";
-    if (["Requested", "Selected", "Processing", "Stamped", "Ticketed", "Departed"].includes(String(plc.status))) {
+    if (["Selected", "Processing", "Stamped", "Ticketed", "Departed"].includes(String(plc.status))) {
       return String(plc.status);
     }
   }
@@ -115,12 +120,6 @@ function getStageBadgeVariant(stage: string): {
         variant: "neutral",
         dotColor: "bg-teal-600",
         className: "bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800",
-      };
-    case "Requested":
-      return {
-        variant: "warning",
-        dotColor: "bg-amber-500",
-        className: "bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800",
       };
     case "Selected":
       return { variant: "info", dotColor: "bg-blue-600" };
@@ -264,6 +263,7 @@ export function ApplicantTable() {
   const [isTicketingModalOpen, setIsTicketingModalOpen] = React.useState(false);
   const [ticketingTargetPlacement, setTicketingTargetPlacement] = React.useState<any>(null);
   const [ticketingTargetApplicantName, setTicketingTargetApplicantName] = React.useState<string>("");
+  const [ticketingTargetApplicantGender, setTicketingTargetApplicantGender] = React.useState<string>("");
   const [ticketingInitialTab, setTicketingInitialTab] = React.useState<"ticket" | "reschedule" | "medical2">("ticket");
 
   // ── Muayena Placement Modal State ─────────────────────────────────────────
@@ -285,8 +285,6 @@ export function ApplicantTable() {
   }, [authUser]);
 
   // ── Country Ban Permissions & Active Bans ──────────────────────────────────
-  const isAgency = React.useMemo(() => isPureForeignAgency(authUser), [authUser]);
-
   const isManagerOrAdmin = React.useMemo<boolean>(() => {
     const emailOrName = (authUser?.email || authUser?.full_name || "").toLowerCase().trim();
     if (emailOrName === "administrator") return true;
@@ -305,19 +303,17 @@ export function ApplicantTable() {
   }, [authUser, roles, can]);
 
   const canSetBan = React.useMemo<boolean>(() => {
-    if (isAgency) return false;
     if (isManagerOrAdmin) return true;
     if (!Array.isArray(roles)) return false;
     return roles.some((r) => {
       const norm = String(r).trim().toLowerCase();
       return norm === "registrar" || norm === "complaint manager" || norm === "complaints manager";
     });
-  }, [isAgency, isManagerOrAdmin, roles]);
+  }, [isManagerOrAdmin, roles]);
 
   const { data: activeBans = [], refetch: refetchActiveBans } = useQuery<V2CountryBanRecord[]>({
     queryKey: ["v2_active_country_bans"],
     queryFn: () => listCountryBansV2(undefined, 1),
-    enabled: !isAgency,
     staleTime: 30000,
   });
 
@@ -440,6 +436,14 @@ export function ApplicantTable() {
   const [registeringApplicant, setRegisteringApplicant] = React.useState<string | null>(null);
   const registerApplicantMutation = useMutation({
     mutationFn: async (applicantName: string) => {
+      const targetApp = (applicants || []).find((a: any) => a.name === applicantName);
+      const gate = checkApplicantRegistrationGate({
+        applicant: targetApp || { status: "Draft" },
+        authUser,
+      });
+      if (!gate.allowed) {
+        throw new Error(gate.reason || "Cannot register applicant.");
+      }
       setRegisteringApplicant(applicantName);
       return registerApplicantV2(applicantName);
     },
@@ -545,7 +549,19 @@ export function ApplicantTable() {
   const cancelMutation = useMutation({
     mutationFn: async () => {
       if (!cancelTargetApplicant) throw new Error("No applicant selected");
-      return cancelApplicantV2(cancelTargetApplicant.name, cancelRemarks || "Administrative cancellation");
+      const activePlc = (cancelTargetApplicant as any)._activePlacementName
+        ? placementByName.get(String((cancelTargetApplicant as any)._activePlacementName).toLowerCase().trim())
+        : null;
+      const gate = checkCancelCaseGate({
+        applicantStatus: cancelTargetApplicant.applicant_state || cancelTargetApplicant.status,
+        placementStatus: activePlc?.status,
+        reason: cancelRemarks,
+        authUser,
+      });
+      if (!gate.allowed) {
+        throw new Error(gate.reason || "Cannot cancel applicant process.");
+      }
+      return cancelApplicantV2(cancelTargetApplicant.name, cancelRemarks.trim());
     },
     onSuccess: (data) => {
       setIsCancelModalOpen(false);
@@ -896,7 +912,6 @@ export function ApplicantTable() {
       Draft: 0,
       Registered: 0,
       "CV Generated": 0,
-      Requested: 0,
       Selected: 0,
       Processing: 0,
       Stamped: 0,
@@ -1086,7 +1101,6 @@ export function ApplicantTable() {
                 ...(selectedTrack !== "Muayena"
                   ? [
                       { value: "CV Generated", label: `CV Generated (${stageCounts["CV Generated"]})` },
-                      { value: "Requested", label: `Requested (${stageCounts.Requested || 0})` },
                       { value: "Selected", label: `Selected (${stageCounts.Selected})` },
                     ]
                   : []),
@@ -1140,6 +1154,22 @@ export function ApplicantTable() {
               aria-label="Filter by Destination Country"
             />
           </div>
+
+          {!isStaffReadOnly &&
+            (can("registerApplicant") || can("manageClearances") || can("manageUsers")) && (
+              <Link href="/applicants/musaned">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-9.5 px-3 rounded-lg border-emerald-700/50 dark:border-emerald-600/60 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-xs font-semibold gap-1.5 cursor-pointer"
+                  title="Open bulk multi-applicant Musaned Excel upload & extraction"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
+                  <span>Musaned Doc</span>
+                </Button>
+              </Link>
+            )}
         </div>
       </div>
 
@@ -1306,7 +1336,7 @@ export function ApplicantTable() {
                       : "text-slate-400";
 
                   // Country Ban resolution
-                  const activeBan = !isAgency ? activeBansMap.get(applicant.name.toLowerCase().trim()) : null;
+                  const activeBan = activeBansMap.get(applicant.name.toLowerCase().trim()) || null;
                   const isBanned = Boolean(activeBan);
 
                   return (
@@ -1362,7 +1392,7 @@ export function ApplicantTable() {
                                 M
                               </span>
                             )}
-                            {!isAgency && isBanned && (
+                            {isBanned && (
                               <span
                                 className="px-1.5 py-0.2 rounded text-[8.5px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300 border border-rose-300 dark:border-rose-800 shrink-0 flex items-center gap-0.5"
                                 title={`Active Country Ban for ${activeBan?.country || "restricted destination"}`}
@@ -1495,13 +1525,16 @@ export function ApplicantTable() {
                         {/* Wrap, never clip: with justify-end a clipped row hid its first buttons under the date cell. */}
                         <div className="flex flex-wrap items-center justify-end gap-1">
                           {/* Stage: Draft — Register Applicant */}
-                          {stage === "Draft" && (
+                          {stage === "Draft" && can("registerApplicant") && (
                             <button
                               type="button"
-                              disabled={registerApplicantMutation.isPending && registeringApplicant === applicant.name}
+                              disabled={
+                                (registerApplicantMutation.isPending && registeringApplicant === applicant.name) ||
+                                !checkApplicantRegistrationGate({ applicant, authUser }).allowed
+                              }
                               onClick={() => registerApplicantMutation.mutate(applicant.name)}
                               className="hidden 2xl:inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold text-emerald-950 dark:text-emerald-200 bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950/80 dark:hover:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 transition cursor-pointer shadow-2xs disabled:opacity-60 disabled:cursor-not-allowed"
-                              title="Register this applicant"
+                              title={checkApplicantRegistrationGate({ applicant, authUser }).reason || "Register this applicant"}
                             >
                               {registerApplicantMutation.isPending && registeringApplicant === applicant.name ? (
                                 <Loader2 className="h-2.5 w-2.5 animate-spin text-emerald-700" />
@@ -1510,24 +1543,6 @@ export function ApplicantTable() {
                               )}
                               <span>Register</span>
                             </button>
-                          )}
-
-                          {/* Muayena Track — Upload Contract / Doc */}
-                          {Boolean(
-                            (applicant.entry_track === "Muayena" || applicant.applicant_type === "Muayena" || Boolean((applicant as any).is_muayena)) &&
-                            !(applicant as any)._activePlacementName &&
-                            canCreateMuayena &&
-                            (stage === "Draft" || stage === "Registered")
-                          ) && (
-                            <Link
-                              href={`/applicants/${encodeURIComponent(applicant.name)}/contractor-doc`}
-                              onClick={(e) => e.stopPropagation()}
-                              className="hidden 2xl:inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold text-amber-950 dark:text-amber-200 bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/80 dark:hover:bg-amber-900 border border-amber-300 dark:border-amber-700 transition cursor-pointer shadow-2xs"
-                              title="Upload bilateral contract for Muayena candidate"
-                            >
-                              <FileText className="h-2.5 w-2.5 text-amber-700 dark:text-amber-400" />
-                              <span>Doc</span>
-                            </Link>
                           )}
 
                           {/* Generate CV — shown for Registered stage while CV not yet generated (Standard track only; Muayena skips CV) */}
@@ -1585,8 +1600,9 @@ export function ApplicantTable() {
                             </Link>
                           )}
 
-                          {/* View Contract / Contract Doc — directly on table for stages Selected and onwards */}
-                          {["Selected", "Processing", "Stamped", "Ticketed", "Departed"].includes(stage) && (
+                          {/* View Existing Contract / Kuwait eVisa — view-only link when placement doc exists; upload stays in placement/detail workflows */}
+                          {["Selected", "Processing", "Stamped", "Ticketed", "Departed"].includes(stage) &&
+                            (hasContract || hasKuwaitVisa) && (
                             <Link
                               href={`/applicants/${encodeURIComponent(applicant.name)}/contractor-doc`}
                               onClick={(e) => e.stopPropagation()}
@@ -1594,18 +1610,16 @@ export function ApplicantTable() {
                               title={
                                 hasContract
                                   ? "View signed bilateral employment contract"
-                                  : hasKuwaitVisa
-                                    ? "View Kuwait eVisa & placement documents"
-                                    : "Generate/Upload bilateral contract"
+                                  : "View Kuwait eVisa & placement documents"
                               }
                             >
                               <FileText className="h-2.5 w-2.5 text-amber-700 dark:text-amber-400" />
-                              <span>{hasContract ? "Contract" : hasKuwaitVisa ? "eVisa" : "Doc"}</span>
+                              <span>{hasContract ? "Contract" : "eVisa"}</span>
                             </Link>
                           )}
 
                           {/* Record Medical — Selected stage, opens inline modal only if no valid FIT/UNFIT result covers Selected stage */}
-                          {stage === "Selected" && (applicant as any)._activePlacementName && !isMedicalFit && medicalStatus !== "UNFIT" && (
+                          {stage === "Selected" && (applicant as any)._activePlacementName && can("manageMedical") && !isMedicalFit && medicalStatus !== "UNFIT" && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1655,7 +1669,7 @@ export function ApplicantTable() {
                           )}
 
                           {/* Stage: Stamped — Record Flight Ticket */}
-                          {stage === "Stamped" && (applicant as any)._activePlacementName && (
+                          {stage === "Stamped" && (applicant as any)._activePlacementName && (can("manageTicketing") || can("createTicket")) && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1665,6 +1679,7 @@ export function ApplicantTable() {
                                   : null;
                                 setTicketingTargetPlacement(plc || null);
                                 setTicketingTargetApplicantName(applicant.full_name || applicant.name);
+setTicketingTargetApplicantGender(applicant.gender || "");
                                 setTicketingInitialTab("ticket");
                                 setIsTicketingModalOpen(true);
                               }}
@@ -1677,7 +1692,7 @@ export function ApplicantTable() {
                           )}
 
                           {/* Stage 8: Ticketed — Reschedule Flight */}
-                          {stage === "Ticketed" && (applicant as any)._activePlacementName && (
+                          {stage === "Ticketed" && (applicant as any)._activePlacementName && (can("manageTicketing") || can("createTicket")) && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1687,6 +1702,7 @@ export function ApplicantTable() {
                                   : null;
                                 setTicketingTargetPlacement(plc || null);
                                 setTicketingTargetApplicantName(applicant.full_name || applicant.name);
+setTicketingTargetApplicantGender(applicant.gender || "");
                                 setTicketingInitialTab("reschedule");
                                 setIsTicketingModalOpen(true);
                               }}
@@ -1699,7 +1715,7 @@ export function ApplicantTable() {
                           )}
 
                           {/* Stage 8: Ticketed — Medical 2 & Depart */}
-                          {stage === "Ticketed" && (applicant as any)._activePlacementName && (
+                          {stage === "Ticketed" && (applicant as any)._activePlacementName && (can("manageTicketing") || can("createDeparture") || can("manageMedical")) && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1708,6 +1724,7 @@ export function ApplicantTable() {
                                   : null;
                                 setTicketingTargetPlacement(plc || null);
                                 setTicketingTargetApplicantName(applicant.full_name || applicant.name);
+setTicketingTargetApplicantGender(applicant.gender || "");
                                 setTicketingInitialTab("medical2");
                                 setIsTicketingModalOpen(true);
                               }}
@@ -1720,7 +1737,7 @@ export function ApplicantTable() {
                           )}
 
                           {/* Stage: Departed with International return — Send Again */}
-                          {stage === "Departed" && (applicant as any).flight_outcome === "International return" && (
+                          {stage === "Departed" && (applicant as any).flight_outcome === "International return" && can("registerApplicant") && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1738,7 +1755,7 @@ export function ApplicantTable() {
                           )}
 
                           {/* Dedicated Country Ban Action (When Banned) */}
-                          {!isAgency && isBanned && (
+                          {isBanned && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1785,15 +1802,19 @@ export function ApplicantTable() {
                                 )}
 
                                 {/* Register Applicant (Draft stage) */}
-                                {stage === "Draft" && (
+                                {stage === "Draft" && can("registerApplicant") && (
                                   <button
                                     type="button"
-                                    disabled={registerApplicantMutation.isPending && registeringApplicant === applicant.name}
+                                    disabled={
+                                      (registerApplicantMutation.isPending && registeringApplicant === applicant.name) ||
+                                      !checkApplicantRegistrationGate({ applicant, authUser }).allowed
+                                    }
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       registerApplicantMutation.mutate(applicant.name);
                                     }}
-                                    className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition disabled:opacity-60 cursor-pointer"
+                                    className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition disabled:opacity-60 cursor-pointer disabled:cursor-not-allowed"
+                                    title={checkApplicantRegistrationGate({ applicant, authUser }).reason || "Register applicant"}
                                   >
                                     {registerApplicantMutation.isPending && registeringApplicant === applicant.name ? (
                                       <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
@@ -1837,8 +1858,13 @@ export function ApplicantTable() {
                                   </button>
                                 )}
 
-                                {/* View CV & Optional Download CV */}
-                                {(cvGeneratedSet.has(applicant.name) || !["Draft", "Registered", "Cancelled"].includes(stage) || applicant.cv_attachment || applicant.cv_file) && (
+                                {/* View CV & Optional Download CV (Standard track only) */}
+                                {(cvGeneratedSet.has(applicant.name) || !["Draft", "Registered", "Cancelled"].includes(stage) || applicant.cv_attachment || applicant.cv_file) &&
+                                  !(
+                                    applicant.entry_track === "Muayena" ||
+                                    applicant.applicant_type === "Muayena" ||
+                                    Boolean((applicant as any).is_muayena)
+                                  ) && (
                                   <>
                                     <Link
                                       href={`/applicants/${encodeURIComponent(applicant.name)}/cv`}
@@ -1866,19 +1892,20 @@ export function ApplicantTable() {
                                   </>
                                 )}
 
-                                {/* View Contract / Contract Doc */}
-                                {["Selected", "Processing", "Stamped", "Ticketed", "Departed"].includes(stage) && (
+                                {/* View Existing Contract / Kuwait eVisa (only when placement doc already exists; never obsolete Contract Doc) */}
+                                {["Selected", "Processing", "Stamped", "Ticketed", "Departed"].includes(stage) &&
+                                  (hasContract || hasKuwaitVisa) && (
                                   <Link
                                     href={`/applicants/${encodeURIComponent(applicant.name)}/contractor-doc`}
                                     className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-slate-700 dark:text-zinc-200 hover:bg-amber-50 hover:text-amber-700 dark:hover:bg-amber-950/40 dark:hover:text-amber-300 transition"
                                   >
                                     <FileText className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-                                    <span>{hasContract ? "View Contract" : hasKuwaitVisa ? "View eVisa" : "Contract Doc"}</span>
+                                    <span>{hasContract ? "View Contract" : "View eVisa"}</span>
                                   </Link>
                                 )}
 
                                 {/* Record / Update Medical (Selected stage) */}
-                                {stage === "Selected" && (applicant as any)._activePlacementName && (
+                                {stage === "Selected" && (applicant as any)._activePlacementName && can("manageMedical") && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -1926,7 +1953,7 @@ export function ApplicantTable() {
                                 )}
 
                                 {/* Record Flight Ticket (Stamped stage) */}
-                                {stage === "Stamped" && (applicant as any)._activePlacementName && (
+                                {stage === "Stamped" && (applicant as any)._activePlacementName && (can("manageTicketing") || can("createTicket")) && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -1936,6 +1963,7 @@ export function ApplicantTable() {
                                         : null;
                                       setTicketingTargetPlacement(plc || null);
                                       setTicketingTargetApplicantName(applicant.full_name || applicant.name);
+setTicketingTargetApplicantGender(applicant.gender || "");
                                       setTicketingInitialTab("ticket");
                                       setIsTicketingModalOpen(true);
                                     }}
@@ -1946,8 +1974,8 @@ export function ApplicantTable() {
                                   </button>
                                 )}
 
-                                {/* Assign Staff */}
-                                {can("manageUsers") && (
+                                {/* Assign Staff (hidden on Draft rows) */}
+                                {can("manageUsers") && stage !== "Draft" && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -1961,21 +1989,20 @@ export function ApplicantTable() {
                                   </button>
                                 )}
 
-                                {/* Select for an Agency (0.-23: Staff direct selection with no request step) */}
+                                {/* Select for an Agency (Staff direct selection requires CV Generated on Standard track) */}
                                 {Boolean(
                                   roles.some((r) =>
                                     ["Admin", "Manager", "System Manager", "Administrator"].includes(r)
                                   ) &&
-                                  !(
-                                    applicant.entry_track === "Muayena" ||
-                                    applicant.applicant_type === "Muayena" ||
-                                    Boolean((applicant as any).is_muayena)
-                                  ) &&
-                                  !(applicant as any)._activePlacementName &&
-                                  stage !== "Cancelled" &&
-                                  (stage === "CV Generated" ||
-                                    stage === "Waiting to be Selected" ||
-                                    stage === "Registered")
+                                  checkStandardSelectionGate({
+                                    applicant: {
+                                      ...applicant,
+                                      status: stage,
+                                      applicant_state: stage,
+                                      active_placement: (applicant as any)._activePlacementName || applicant.active_placement,
+                                    },
+                                    authUser,
+                                  }).allowed
                                 ) && (
                                   <button
                                     type="button"
@@ -1991,23 +2018,8 @@ export function ApplicantTable() {
                                   </button>
                                 )}
 
-                                {/* Muayena Track — Upload Contract */}
-                                {Boolean(
-                                  (applicant.entry_track === "Muayena" || applicant.applicant_type === "Muayena" || Boolean((applicant as any).is_muayena)) &&
-                                  !(applicant as any)._activePlacementName &&
-                                  canCreateMuayena
-                                ) && (
-                                  <Link
-                                    href={`/applicants/${encodeURIComponent(applicant.name)}/contractor-doc`}
-                                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 transition"
-                                  >
-                                    <FileText className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-                                    <span>Upload Contract (Muayena)</span>
-                                  </Link>
-                                )}
-
                                 {/* Reschedule Flight */}
-                                {stage === "Ticketed" && (applicant as any)._activePlacementName && (
+                                {stage === "Ticketed" && (applicant as any)._activePlacementName && (can("manageTicketing") || can("createTicket")) && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -2017,6 +2029,7 @@ export function ApplicantTable() {
                                         : null;
                                       setTicketingTargetPlacement(plc || null);
                                       setTicketingTargetApplicantName(applicant.full_name || applicant.name);
+setTicketingTargetApplicantGender(applicant.gender || "");
                                       setTicketingInitialTab("reschedule");
                                       setIsTicketingModalOpen(true);
                                     }}
@@ -2028,7 +2041,7 @@ export function ApplicantTable() {
                                 )}
 
                                 {/* Verify Medical 2 & Depart */}
-                                {stage === "Ticketed" && (applicant as any)._activePlacementName && (
+                                {stage === "Ticketed" && (applicant as any)._activePlacementName && (can("manageTicketing") || can("createDeparture") || can("manageMedical")) && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -2038,6 +2051,7 @@ export function ApplicantTable() {
                                         : null;
                                       setTicketingTargetPlacement(plc || null);
                                       setTicketingTargetApplicantName(applicant.full_name || applicant.name);
+setTicketingTargetApplicantGender(applicant.gender || "");
                                       setTicketingInitialTab("medical2");
                                       setIsTicketingModalOpen(true);
                                     }}
@@ -2071,7 +2085,7 @@ export function ApplicantTable() {
                                 </button>
 
                                 {/* Dedicated Country Ban Action */}
-                                {!isAgency && (
+                                {(
                                   isBanned ? (
                                     <button
                                       type="button"
@@ -2109,21 +2123,39 @@ export function ApplicantTable() {
 
                                 {/* Cancel Process / Restore Applicant / Restart */}
                                 {applicant.applicant_state === "Cancelled" || stage === "Cancelled" ? (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setRestoreTargetApplicant(applicant);
-                                        setRestoreReason("");
-                                        setRestoreErrorNotice(null);
-                                        setIsRestoreModalOpen(true);
-                                      }}
-                                      className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition cursor-pointer"
-                                    >
-                                      <History className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                                      <span>Restore Previous Process</span>
-                                    </button>
+                                  can("registerApplicant") ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setRestoreTargetApplicant(applicant);
+                                          setRestoreReason("");
+                                          setRestoreErrorNotice(null);
+                                          setIsRestoreModalOpen(true);
+                                        }}
+                                        className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition cursor-pointer"
+                                      >
+                                        <History className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                                        <span>Restore Previous Process</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setRestartTargetApplicant(applicant);
+                                          setRestartTargetStatus("Draft");
+                                          setIsRestartModalOpen(true);
+                                        }}
+                                        className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                                      >
+                                        <RefreshCw className="h-3.5 w-3.5 text-slate-500" />
+                                        <span>Restart as New Attempt</span>
+                                      </button>
+                                    </>
+                                  ) : null
+                                ) : stage === "Departed" && (applicant as any).flight_outcome === "International return" ? (
+                                  can("registerApplicant") ? (
                                     <button
                                       type="button"
                                       onClick={(e) => {
@@ -2132,27 +2164,17 @@ export function ApplicantTable() {
                                         setRestartTargetStatus("Draft");
                                         setIsRestartModalOpen(true);
                                       }}
-                                      className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                                      className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition"
                                     >
-                                      <RefreshCw className="h-3.5 w-3.5 text-slate-500" />
-                                      <span>Restart as New Attempt</span>
+                                      <RefreshCw className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                                      <span>Send Again (Restart)</span>
                                     </button>
-                                  </>
-                                ) : stage === "Departed" && (applicant as any).flight_outcome === "International return" ? (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setRestartTargetApplicant(applicant);
-                                      setRestartTargetStatus("Draft");
-                                      setIsRestartModalOpen(true);
-                                    }}
-                                    className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition"
-                                  >
-                                    <RefreshCw className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                                    <span>Send Again (Restart)</span>
-                                  </button>
-                                ) : (
+                                  ) : null
+                                ) : checkCancelCaseGate({
+                                    applicantStatus: applicant.applicant_state || applicant.status || stage,
+                                    placementStatus: plcRecord?.status || (stage === "Departed" ? "Departed" : undefined),
+                                    authUser,
+                                  }).allowed ? (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -2166,7 +2188,7 @@ export function ApplicantTable() {
                                     <Ban className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
                                     <span>Cancel Process</span>
                                   </button>
-                                )}
+                                ) : null}
                               </div>
                             </PopoverContent>
                           </Popover>
@@ -2385,6 +2407,7 @@ export function ApplicantTable() {
         onClose={() => setIsTicketingModalOpen(false)}
         placement={ticketingTargetPlacement}
         applicantName={ticketingTargetApplicantName}
+        applicantGender={ticketingTargetApplicantGender}
         initialTab={ticketingInitialTab}
         onSuccess={() => {
           queryClient.invalidateQueries({ queryKey: ["applicants"] });
@@ -2428,7 +2451,7 @@ export function ApplicantTable() {
             <Button
               size="sm"
               className="bg-rose-600 hover:bg-rose-700 text-white"
-              disabled={cancelMutation.isPending}
+              disabled={cancelMutation.isPending || !cancelRemarks.trim()}
               onClick={() => cancelMutation.mutate()}
             >
               {cancelMutation.isPending ? (
@@ -2513,7 +2536,7 @@ export function ApplicantTable() {
             <div className="rounded-xl border border-amber-300 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
               <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
               <div className="space-y-2 flex-1 min-w-0">
-                <p className="font-bold">Backend Service Notice</p>
+                <p className="font-bold">Service Notice</p>
                 <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
                   {restoreErrorNotice}
                 </p>

@@ -51,6 +51,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { useAuth } from "@/components/providers/AuthProvider";
 import {
@@ -742,7 +743,6 @@ export default function ReportsPage() {
       { stage: "Draft", count: af.Draft || 0 },
       { stage: "Registered", count: af.Registered || 0 },
       { stage: "CV Generated", count: af["CV Generated"] || 0 },
-      { stage: "Requested", count: pf.Requested || 0 },
       { stage: "Selected", count: pf.Selected || 0 },
       { stage: "LMIS", count: lmisCount },
       { stage: "Taeshir", count: taeshirCount },
@@ -1069,29 +1069,33 @@ export default function ReportsPage() {
                 {/* Basis */}
                 <div className="flex items-center gap-1.5">
                   <span className="font-semibold text-slate-600 dark:text-zinc-400">Basis:</span>
-                  <select
-                    value={workersBasis}
-                    onChange={(e) => setWorkersBasis(e.target.value as any)}
-                    className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#2e2e38] bg-transparent text-xs text-slate-900 dark:text-white"
-                  >
-                    <option value="Departed" className="dark:bg-[#121217]">Departed (by departure date)</option>
-                    <option value="Registered" className="dark:bg-[#121217]">Registered (first registration)</option>
-                    <option value="Labour ID Issued" className="dark:bg-[#121217]">Labour ID Issued (LMIS step completed)</option>
-                  </select>
+                  <div className="min-w-[200px]">
+                    <Select
+                      value={workersBasis}
+                      onChange={(e) => setWorkersBasis(e.target.value as any)}
+                      className="h-8 text-xs bg-transparent"
+                    >
+                      <option value="Departed">Departed (by departure date)</option>
+                      <option value="Registered">Registered (first registration)</option>
+                      <option value="Labour ID Issued">Labour ID Issued (LMIS step completed)</option>
+                    </Select>
+                  </div>
                 </div>
 
                 {/* Period Mode Selector */}
                 <div className="flex items-center gap-1.5">
                   <span className="font-semibold text-slate-600 dark:text-zinc-400">Period:</span>
-                  <select
-                    value={workersPeriodMode}
-                    onChange={(e) => setWorkersPeriodMode(e.target.value as any)}
-                    className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#2e2e38] bg-transparent text-xs text-slate-900 dark:text-white font-medium"
-                  >
-                    <option value="year" className="dark:bg-[#121217]">By Calendar Year</option>
-                    <option value="custom" className="dark:bg-[#121217]">Custom Date Range</option>
-                    <option value="all" className="dark:bg-[#121217]">All Time (Up to Today)</option>
-                  </select>
+                  <div className="min-w-[170px]">
+                    <Select
+                      value={workersPeriodMode}
+                      onChange={(e) => setWorkersPeriodMode(e.target.value as any)}
+                      className="h-8 text-xs font-medium bg-transparent"
+                    >
+                      <option value="year">By Calendar Year</option>
+                      <option value="custom">Custom Date Range</option>
+                      <option value="all">All Time (Up to Today)</option>
+                    </Select>
+                  </div>
                 </div>
 
                 {workersPeriodMode === "year" && (
@@ -1099,15 +1103,17 @@ export default function ReportsPage() {
                     {/* Year Type */}
                     <div className="flex items-center gap-1.5">
                       <span className="font-semibold text-slate-600 dark:text-zinc-400">Calendar:</span>
-                      <select
-                        value={workersYearType}
-                        onChange={(e) => handleWorkersYearTypeChange(e.target.value as any)}
-                        className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#2e2e38] bg-transparent text-xs text-slate-900 dark:text-white"
-                      >
-                        <option value="Ethiopian Fiscal" className="dark:bg-[#121217]">Ethiopian Fiscal (8 Jul - 7 Jul)</option>
-                        <option value="Gregorian" className="dark:bg-[#121217]">Gregorian (Jan - Dec)</option>
-                        <option value="Ethiopian" className="dark:bg-[#121217]">Ethiopian (11 Sep - 10 Sep)</option>
-                      </select>
+                      <div className="min-w-[210px]">
+                        <Select
+                          value={workersYearType}
+                          onChange={(e) => handleWorkersYearTypeChange(e.target.value as any)}
+                          className="h-8 text-xs bg-transparent"
+                        >
+                          <option value="Ethiopian Fiscal">Ethiopian Fiscal (8 Jul - 7 Jul)</option>
+                          <option value="Gregorian">Gregorian (Jan - Dec)</option>
+                          <option value="Ethiopian">Ethiopian (11 Sep - 10 Sep)</option>
+                        </Select>
+                      </div>
                     </div>
 
                     {/* Year Input */}

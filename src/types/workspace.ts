@@ -64,6 +64,7 @@ export interface WorkspaceApplicantRow {
   dsrName?: string;
   destinationCountry: string;
   fullName: string;
+  gender?: string;
   passportNumber: string;
   phone?: string;
   medicalStatus?: string;

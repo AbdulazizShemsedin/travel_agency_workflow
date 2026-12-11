@@ -72,6 +72,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { PremiumDropzone } from "@/components/ui/PremiumDropzone";
 import { LoadError } from "@/components/ui/LoadError";
@@ -1019,11 +1020,11 @@ export default function ExpensesIncomePage() {
                           <Label htmlFor="statement_account_currency" className="text-xs font-semibold">
                             Account Currency <span className="text-rose-500">*</span>
                           </Label>
-                          <select
+                          <Select
                             id="statement_account_currency"
                             value={statementCurrency}
                             onChange={(e) => setStatementCurrency(e.target.value as V2SupportedCurrency)}
-                            className="w-full sm:w-44 h-7.5 px-2 rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-transparent text-xs"
+                            className="sm:w-44 h-7.5 px-2 text-xs bg-transparent"
                           >
                             <option value="ETB">ETB (Ethiopian Birr)</option>
                             <option value="USD">USD (US Dollar)</option>
@@ -1031,7 +1032,7 @@ export default function ExpensesIncomePage() {
                             <option value="AED">AED (UAE Dirham)</option>
                             <option value="KWD">KWD (Kuwaiti Dinar)</option>
                             <option value="QAR">QAR (Qatari Riyal)</option>
-                          </select>
+                          </Select>
                         </div>
 
                         <Button
@@ -1109,12 +1110,12 @@ export default function ExpensesIncomePage() {
                             {unmatchedPickerLines.length} unmatched
                           </span>
                         </div>
-                        <select
+                        <Select
                           id="line_id"
                           value={manualLineName}
                           onChange={(e) => setManualLineName(e.target.value)}
                           required
-                          className="w-full h-7.5 px-2 rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-transparent text-xs"
+                          className="h-7.5 px-2 text-xs bg-transparent"
                         >
                           <option value="">-- Choose Unmatched Bank Line --</option>
                           {unmatchedPickerLines.map((l) => (
@@ -1122,19 +1123,19 @@ export default function ExpensesIncomePage() {
                               {l.statement_date ? new Date(l.statement_date).toLocaleDateString() : "No Date"} · Ref: {l.reference || "None"} · {Number(l.amount).toLocaleString()} {l.currency}
                             </option>
                           ))}
-                        </select>
+                        </Select>
                       </div>
 
                       <div className="space-y-1">
                         <Label htmlFor="batch_id" className="text-xs font-semibold">
                           Target Commission Batch <span className="text-rose-500">*</span>
                         </Label>
-                        <select
+                        <Select
                           id="batch_id"
                           value={manualBatchName}
                           onChange={(e) => setManualBatchName(e.target.value)}
                           required
-                          className="w-full h-7.5 px-2 rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-transparent text-xs"
+                          className="h-7.5 px-2 text-xs bg-transparent"
                         >
                           <option value="">-- Select Target Batch --</option>
                           {availableBatches.map((b) => (
@@ -1142,7 +1143,7 @@ export default function ExpensesIncomePage() {
                               {b.title || `${b.contractor_name || b.contractor} (${b.creation ? new Date(b.creation).toLocaleDateString() : ""})`} • {Number(b.total_amount_original ?? b.total_amount ?? 0).toLocaleString()} {b.currency} [{b.status}]
                             </option>
                           ))}
-                        </select>
+                        </Select>
                       </div>
 
                       <p className="text-[10px] text-slate-400 leading-relaxed">
@@ -1348,22 +1349,24 @@ export default function ExpensesIncomePage() {
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <select
-                        value={selectedBatchId}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setSelectedBatchId(val);
-                          if (val) handleLoadBatch(val);
-                        }}
-                        className="h-7.5 px-2 rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-transparent text-xs font-mono min-w-[240px] max-w-md"
-                      >
-                        <option value="">-- Select Active Batch --</option>
-                        {availableBatches.map((b) => (
-                          <option key={b.name} value={b.name}>
-                            {b.name} • {b.contractor_name || b.contractor} ({b.creation ? new Date(b.creation).toLocaleDateString() : ""}) - {Number(b.total_amount_original ?? b.total_amount ?? 0).toLocaleString()} {b.currency} [{b.status}]
-                          </option>
-                        ))}
-                      </select>
+                      <div className="min-w-[240px] max-w-md flex-1">
+                        <Select
+                          value={selectedBatchId}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSelectedBatchId(val);
+                            if (val) handleLoadBatch(val);
+                          }}
+                          className="h-7.5 px-2 text-xs font-mono bg-transparent"
+                        >
+                          <option value="">-- Select Active Batch --</option>
+                          {availableBatches.map((b) => (
+                            <option key={b.name} value={b.name}>
+                              {b.name} • {b.contractor_name || b.contractor} ({b.creation ? new Date(b.creation).toLocaleDateString() : ""}) - {Number(b.total_amount_original ?? b.total_amount ?? 0).toLocaleString()} {b.currency} [{b.status}]
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
                       {isLoadingBatch && (
                         <Loader2 className="h-4 w-4 animate-spin text-emerald-600" />
                       )}
@@ -1540,11 +1543,11 @@ export default function ExpensesIncomePage() {
                             <Label htmlFor="settlement_currency" className="text-xs font-semibold">
                               Currency
                             </Label>
-                            <select
+                            <Select
                               id="settlement_currency"
                               value={settlementCurrency}
                               onChange={(e) => setSettlementCurrency(e.target.value as V2SupportedCurrency)}
-                              className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-transparent text-xs"
+                              className="h-8 px-2 text-xs bg-transparent"
                             >
                               <option value="ETB">ETB (Ethiopian Birr)</option>
                               <option value="SAR">SAR (Saudi Riyal)</option>
@@ -1552,7 +1555,7 @@ export default function ExpensesIncomePage() {
                               <option value="KWD">KWD (Kuwaiti Dinar)</option>
                               <option value="AED">AED (UAE Dirham)</option>
                               <option value="QAR">QAR (Qatari Riyal)</option>
-                            </select>
+                            </Select>
                             <span className="text-[10px] text-slate-400">Ledger posting currency</span>
                           </div>
 
@@ -1685,7 +1688,7 @@ export default function ExpensesIncomePage() {
                 <Label htmlFor="txn_type" className="text-xs font-semibold">
                   Transaction Type <span className="text-rose-500">*</span>
                 </Label>
-                <select
+                <Select
                   id="txn_type"
                   value={formData.transaction_type}
                   onChange={(e) =>
@@ -1694,11 +1697,11 @@ export default function ExpensesIncomePage() {
                       transaction_type: e.target.value as "Income" | "Expense",
                     })
                   }
-                  className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-[#2d2d38] bg-transparent text-xs"
+                  className="h-8 px-2 text-xs bg-transparent"
                 >
                   <option value="Income">Income (Deposit, Fee, Reimbursement)</option>
                   <option value="Expense">Expense (Medical, Visa, Ticket, Logistics)</option>
-                </select>
+                </Select>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1721,19 +1724,19 @@ export default function ExpensesIncomePage() {
                   <Label htmlFor="currency" className="text-xs font-semibold">
                     Currency
                   </Label>
-                  <select
+                  <Select
                     id="currency"
                     value={formData.currency}
                     onChange={(e) =>
                       setFormData({ ...formData, currency: e.target.value as V2SupportedCurrency })
                     }
-                    className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-[#2d2d38] bg-transparent text-xs"
+                    className="h-8 px-2 text-xs bg-transparent"
                   >
                     <option value="ETB">ETB (Ethiopian Birr)</option>
                     <option value="SAR">SAR (Saudi Riyal)</option>
                     <option value="KWD">KWD (Kuwaiti Dinar)</option>
                     <option value="USD">USD (US Dollar)</option>
-                  </select>
+                  </Select>
                 </div>
               </div>
 

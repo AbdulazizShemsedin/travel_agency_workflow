@@ -9,7 +9,6 @@ export interface AuthUser {
   read_only_roles?: string[];
   enabled?: boolean;
   is_internal_staff?: boolean;
-  contractor?: any | null;
 }
 
 export async function loginUser(
@@ -55,64 +54,12 @@ export async function fetchCurrentUserContext(options?: {
     }
 
     const rawRoles = Array.isArray(user.roles) ? user.roles : [];
-    const isForeignAgency = rawRoles.some((r) => {
-      const norm = (typeof r === "string" ? r : "").toLowerCase().trim().replace(/\s*\(view\)$/i, "");
-      return norm === "foreign agency" || norm === "foreign agent";
-    });
-    const internalStaffRoles = [
-      "system manager",
-      "administrator",
-      "admin",
-      "manager",
-      "registrar",
-      "clearance officer",
-      "finance manager",
-      "complaint manager",
-      "ticketer",
-      "communication manager",
-      "contract parser",
-      "saudi lmis",
-      "saudi taeshir",
-      "saudi embassy",
-      "kuwait lmis",
-      "kuwait telesign",
-      "kuwait embassy",
-      "cv",
-      "medical officer",
-    ];
-
-    const usernameLower = (user.user || "").toLowerCase().trim();
-    const hasInternalStaffRole =
-      usernameLower === "administrator" ||
-      rawRoles.some((r) => {
-        const norm = (typeof r === "string" ? r : "").toLowerCase().trim().replace(/\s*\(view\)$/i, "");
-        return internalStaffRoles.includes(norm);
-      });
-
-    const isInternalStaff =
-      hasInternalStaffRole ||
-      (typeof user.is_internal_staff === "boolean"
-        ? user.is_internal_staff
-        : !isForeignAgency);
-
-    // Use server-provided contractor context directly from auth_api.get_current_user
-    const serverContractor = user.contractor;
-    let contractorObj: any = null;
-    if (serverContractor) {
-      contractorObj = typeof serverContractor === "object"
-        ? serverContractor
-        : { name: serverContractor, contractor_name: serverContractor };
-    } else if (isForeignAgency && !hasInternalStaffRole) {
-      contractorObj = { name: user.user, contractor_name: user.full_name || user.user };
-    }
-
     return {
       email: user.user,
       full_name: user.full_name || user.user,
       roles: rawRoles,
       read_only_roles: Array.isArray(user.read_only_roles) ? user.read_only_roles : [],
-      is_internal_staff: isInternalStaff,
-      contractor: contractorObj,
+      is_internal_staff: true,
       enabled: true,
     };
   } catch (err) {

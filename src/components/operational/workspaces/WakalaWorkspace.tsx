@@ -27,6 +27,7 @@ import {
 } from "../OperationalDrawer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/select";
 import { triggerWakalaReminderV2 } from "@/lib/api/v2/notifications";
 import {
   reassignClearanceStepV2,
@@ -54,20 +55,17 @@ export function WakalaWorkspace({
   onCorridorChange,
 }: WakalaWorkspaceProps) {
   const queryClient = useQueryClient();
-  const { authUser, roles } = useAuth();
+  const { authUser, roles, can } = useAuth();
 
   const authUserV2 = authUser ? { user: authUser.email, full_name: authUser.full_name || authUser.email, roles: Array.isArray(authUser.roles) ? authUser.roles : [] } : null;
-  const isStrictAdmin = Boolean(
+  const isAdmin = can("manageUsers") || Boolean(
     (authUser?.email || "").toLowerCase() === "administrator" ||
-    (authUser?.email || "").toLowerCase() === "admin" ||
-    (roles || []).some((r: any) => ["admin", "administrator", "system manager"].includes(String(r).trim().toLowerCase())) ||
-    (authUserV2?.roles || []).some((r: any) => ["admin", "administrator", "system manager"].includes(String(r).trim().toLowerCase()))
+    (roles || []).some((r: any) => ["admin", "administrator", "system manager", "manager"].includes(String(r).trim().toLowerCase()))
   );
-  const isAdmin = isStrictAdmin || (authUserV2?.roles || []).some((r: any) => ["manager", "agency admin"].includes(String(r).trim().toLowerCase()));
-  const isEmbassyOfficer = hasAnyV2Role(authUserV2, ["Saudi Embassy", "Kuwait Embassy", "Clearance Officer", "Embassy Officer"] as any) || (authUserV2?.roles || []).some((r) => String(r).toLowerCase().includes("embassy") || String(r).toLowerCase().includes("clearance"));
+  const isStrictAdmin = hasAnyV2Role(authUserV2, ["Administrator", "System Manager", "Admin"]);
   const [employee, setEmployee] = React.useState("");
   const isAssignedOfficer = (authUser?.email || "").toLowerCase() === (employee || "").toLowerCase() || (authUser?.full_name || "").toLowerCase() === (employee || "").toLowerCase();
-  const canEdit = isAdmin || isEmbassyOfficer || isAssignedOfficer;
+  const canEdit = isAdmin || can("editWakala") || isAssignedOfficer;
 
   const [selectedRow, setSelectedRow] = React.useState<WorkspaceApplicantRow | null>(null);
 
@@ -563,15 +561,15 @@ export function WakalaWorkspace({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
             <DrawerField label="Wakala Fee Status" isReadOnly={false}>
-              <select
+              <Select
                 value={status}
                 disabled={!canEdit || mutation.isPending || isRecordingWakala}
                 onChange={(e) => setStatus(e.target.value as any)}
-                className="h-9 w-full px-3 text-xs bg-white dark:bg-[#1a1a20] border border-slate-200 dark:border-[#2c2c36] rounded-md font-semibold text-slate-900 dark:text-white disabled:opacity-60"
+                className="h-9 font-semibold"
               >
                 <option value="Pending">Pending (Unpaid)</option>
                 <option value="Completed">Paid (Authorized)</option>
-              </select>
+              </Select>
             </DrawerField>
 
             <DrawerField label="Musaned Reference №" isReadOnly={false}>
@@ -590,11 +588,11 @@ export function WakalaWorkspace({
           {isStrictAdmin && (
             <div className="pt-2">
               <DrawerField label="Assigned Wakala Officer (Admin Only)" isReadOnly={false}>
-                <select
+                <Select
                   value={employee}
                   disabled={!canEdit || mutation.isPending}
                   onChange={(e) => setEmployee(e.target.value)}
-                  className="h-9 w-full px-3 text-xs bg-white dark:bg-[#1a1a20] border border-slate-200 dark:border-[#2c2c36] rounded-md text-slate-800 dark:text-zinc-200 font-medium"
+                  className="h-9 font-medium"
                 >
                   <option value="">-- Select Handler Employee --</option>
                   {employees.map((emp) => (
@@ -602,7 +600,7 @@ export function WakalaWorkspace({
                       {emp.full_name ? `${emp.full_name} (${emp.name})` : emp.name}
                     </option>
                   ))}
-                </select>
+                </Select>
               </DrawerField>
             </div>
           )}

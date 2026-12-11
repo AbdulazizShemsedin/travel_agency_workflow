@@ -5,18 +5,17 @@ import { useRouter, usePathname } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { loginUser, logoutUser, getLoggedUser, fetchCurrentUserContext, AuthUser } from "@/lib/api/auth";
 import { ApiV2Error } from "@/lib/api/v2/client";
-import { hasRole, hasAnyRole, hasAllRoles, can, PermissionAction, ROUTE_PERMISSION_MAP, isPureForeignAgency } from "@/lib/auth/permissions";
+import { hasRole, hasAnyRole, hasAllRoles, can, PermissionAction, ROUTE_PERMISSION_MAP } from "@/lib/auth/permissions";
 import { isDemoMode } from "@/lib/config/env";
 import { DEMO_USERS, DemoUserProfile } from "@/lib/demo/users";
-import { AgencyContextResponse } from "@/types/applicant";
 import { toast } from "sonner";
+import { resetSessionToastDeduplication, unsubscribeBrowserPushSafely } from "@/lib/notifications/presentation";
 
 interface AuthContextType {
   user: string | null;
   authUser: AuthUser | null;
   roles: string[];
   read_only_roles: string[];
-  agencyContext: AgencyContextResponse | null;
   isLoading: boolean;
   login: (email: string, pass: string) => Promise<AuthUser | null>;
   logout: () => Promise<void>;
@@ -35,7 +34,6 @@ const AuthContext = React.createContext<AuthContextType>({
   authUser: null,
   roles: [],
   read_only_roles: [],
-  agencyContext: null,
   isLoading: true,
   login: async () => null,
   logout: async () => {},
@@ -51,7 +49,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
   const [user, setUser] = React.useState<string | null>(null);
   const [authUser, setAuthUser] = React.useState<AuthUser | null>(null);
-  const [agencyContext, setAgencyContext] = React.useState<AgencyContextResponse | null>(null);
   const [isLoading, setIsLoading] = React.useState<boolean>(true);
   const [demoUserKey, setDemoUserKey] = React.useState<string>("admin");
   const router = useRouter();
@@ -65,24 +62,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       email: profile.email,
       full_name: profile.full_name,
       roles: profile.roles,
-      is_internal_staff: !profile.roles.includes("Foreign Agency"),
-      contractor: profile.roles.includes("Foreign Agency") ? "CON-001" : undefined,
+      is_internal_staff: true,
     });
-    if (profile.roles.includes("Foreign Agency")) {
-      setAgencyContext({
-        user: profile.email,
-        full_name: profile.full_name,
-        roles: profile.roles,
-        is_internal_staff: false,
-        contractor: {
-          name: "CON-001",
-          company_name: profile.full_name,
-          country: profile.email.includes("kuwait") ? "Kuwait" : "Saudi Arabia",
-        },
-      });
-    } else {
-      setAgencyContext(null);
-    }
   }, []);
 
   const loadUserContext = React.useCallback(async () => {
@@ -91,23 +72,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (fullContext && fullContext.email && fullContext.email !== "Guest") {
         setUser(fullContext.email);
         setAuthUser(fullContext);
-        if (fullContext.contractor) {
-          setAgencyContext({
-            user: fullContext.email,
-            full_name: fullContext.full_name || fullContext.email,
-            roles: fullContext.roles,
-            is_internal_staff: fullContext.is_internal_staff ?? false,
-            contractor: fullContext.contractor,
-          });
-        } else {
-          setAgencyContext(null);
-        }
       } else if (isDemoMode()) {
         switchDemoUser("admin");
       } else {
         setUser(null);
         setAuthUser(null);
-        setAgencyContext(null);
       }
       return fullContext;
     } catch {
@@ -116,7 +85,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else {
         setUser(null);
         setAuthUser(null);
-        setAgencyContext(null);
       }
       return null;
     } finally {
@@ -127,11 +95,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     loadUserContext();
   }, [loadUserContext]);
-
-  const isForeignAgencySession = (u: AuthUser | null | undefined): boolean => {
-    if (!u) return false;
-    return isPureForeignAgency(u) || (u.is_internal_staff === false && Boolean(u.contractor));
-  };
 
   const login = async (email: string, pass: string) => {
     setIsLoading(true);
@@ -155,23 +118,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       setUser(userContext.email);
       setAuthUser(userContext);
-      if (userContext.contractor) {
-        setAgencyContext({
-          user: userContext.email,
-          full_name: userContext.full_name || userContext.email,
-          roles: userContext.roles,
-          is_internal_staff: userContext.is_internal_staff ?? false,
-          contractor: userContext.contractor,
-        });
-      } else {
-        setAgencyContext(null);
-      }
-      // Redirect based on authoritative role and portal context
-      if (isForeignAgencySession(userContext)) {
-        router.replace("/agent");
-      } else {
-        router.replace("/dashboard");
-      }
+      router.replace("/dashboard");
       return userContext;
     } finally {
       setIsLoading(false);
@@ -182,11 +129,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!authUser && pathname !== "/login" && !pathname.startsWith("/login")) {
         router.push("/login");
       } else if (authUser && (pathname === "/login" || pathname?.startsWith("/login"))) {
-        if (isForeignAgencySession(authUser)) {
-          router.replace("/agent");
-        } else {
-          router.replace("/dashboard");
-        }
+        router.replace("/dashboard");
       }
     }
   }, [isLoading, authUser, pathname, router]);
@@ -194,8 +137,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // RBAC Route Guard: block access to pages the user's role doesn't permit
   React.useEffect(() => {
     if (isLoading || !authUser || !pathname) return;
-    // Skip login, agent portal, and settings routes (always accessible)
-    if (pathname === "/login" || pathname.startsWith("/login") || pathname.startsWith("/agent") || pathname === "/settings") return;
+    // Skip login and settings routes (always accessible)
+    if (pathname === "/login" || pathname.startsWith("/login") || pathname === "/settings") return;
 
     // Find the matching route permission
     // Check exact match first, then prefix match for dynamic routes like /applicants/[id]
@@ -216,8 +159,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         description: "You do not have permission to access this section. Contact your administrator if you believe this is an error.",
         duration: 5000,
       });
-      const fallback = isPureForeignAgency(authUser) ? "/agent" : "/dashboard";
-      router.replace(fallback);
+      router.replace("/dashboard");
     }
   }, [isLoading, authUser, pathname, router]);
 
@@ -225,11 +167,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = async () => {
     setIsLoading(true);
+    const currentUserKey = user;
     try {
+      await Promise.race([
+        unsubscribeBrowserPushSafely(),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
+      resetSessionToastDeduplication(currentUserKey || undefined);
       await logoutUser();
       setUser(null);
       setAuthUser(null);
-      setAgencyContext(null);
       queryClient.clear();
       router.push("/login");
     } finally {
@@ -306,7 +253,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         authUser,
         roles: authUser?.roles || EMPTY_ROLES,
         read_only_roles: authUser?.read_only_roles || EMPTY_ROLES,
-        agencyContext,
         isLoading,
         login,
         logout,

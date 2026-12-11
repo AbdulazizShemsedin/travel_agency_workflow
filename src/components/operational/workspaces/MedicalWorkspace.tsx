@@ -33,6 +33,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -43,6 +44,7 @@ import {
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/components/providers/AuthProvider";
+import { isMedical2ExemptForGender } from "@/lib/workflow/prerequisites";
 
 interface MedicalWorkspaceProps {
   corridorFilter?: string;
@@ -58,6 +60,7 @@ interface MergedMedicalRecord {
   agencyName: string;
   targetJob: string;
   placementStatus: string;
+  gender?: string;
   // Medical 1 (Stage 1 / Selected)
   medicalSelectedStatus?: string;
   medicalSelectedExamDate?: string;
@@ -139,7 +142,7 @@ export function MedicalWorkspace({
 
     const records: MergedMedicalRecord[] = [];
     for (const plc of placements) {
-      if (plc.status === "Cancelled" || plc.status === "Requested") continue;
+      if (plc.status === "Cancelled") continue;
 
       const app = plc.applicant ? appMap.get(plc.applicant.toLowerCase().trim()) : undefined;
       const fullName = (
@@ -172,6 +175,7 @@ export function MedicalWorkspace({
         agencyName,
         targetJob,
         placementStatus: plc.status,
+        gender: app?.gender || (plc as any)?.applicant_gender || (plc as any)?.gender || undefined,
         medicalSelectedStatus: (plc.medical_selected_status || "").toUpperCase().trim() || undefined,
         medicalSelectedExamDate: plc.medical_selected_examination_date || undefined,
         medicalSelectedExpiryDate: plc.medical_selected_expiry_date || undefined,
@@ -408,16 +412,18 @@ export function MedicalWorkspace({
 
         <div className="flex items-center gap-2">
           {onCorridorChange && (
-            <select
-              value={corridorFilter}
-              onChange={(e) => onCorridorChange(e.target.value)}
-              className="h-8 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-slate-50 dark:bg-[#16161d] font-semibold text-slate-700 dark:text-zinc-200"
-            >
-              <option value="All">All Corridors</option>
-              {availableCorridors.map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
+            <div className="min-w-[140px]">
+              <Select
+                value={corridorFilter}
+                onChange={(e) => onCorridorChange(e.target.value)}
+                className="h-8 text-xs font-semibold"
+              >
+                <option value="All">All Corridors</option>
+                {availableCorridors.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </Select>
+            </div>
           )}
 
           <Button
@@ -676,7 +682,11 @@ export function MedicalWorkspace({
                           </Badge>
                         )
                       ) : isTicketedStage ? (
-                        row.medical2Status === "FIT" ? (
+                        isMedical2ExemptForGender(row.gender) && row.medical2Status !== "UNFIT" ? (
+                          <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 font-semibold text-[10px]">
+                            Not Required (Male)
+                          </Badge>
+                        ) : row.medical2Status === "FIT" ? (
                           <Badge className="bg-emerald-600 text-white font-bold text-[10px]">
                             FIT (Pre-Departure)
                           </Badge>
@@ -771,6 +781,30 @@ export function MedicalWorkspace({
                           )}
                         </div>
                       ) : isTicketedStage ? (
+                        isMedical2ExemptForGender(row.gender) ? (
+                          <div className="flex items-center justify-center gap-1.5">
+                            <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                              Exempt (Male)
+                            </span>
+                            {row.medical2Status && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={!canRecordMedical || clearMed2Mutation.isPending}
+                                onClick={() => {
+                                  if (confirm(`Clear pre-departure medical for ${row.fullName}?`)) {
+                                    clearMed2Mutation.mutate(row.placementName);
+                                  }
+                                }}
+                                className="h-7 px-2 text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-50 disabled:cursor-not-allowed"
+                                title={!canRecordMedical ? "You have read-only access here, or do not have permission to record medical results." : "Clear pre-departure medical result"}
+                              >
+                                Clear
+                              </Button>
+                            )}
+                          </div>
+                        ) : (
                         <div className="flex items-center justify-center gap-1.5">
                           <Button
                             type="button"
@@ -821,6 +855,7 @@ export function MedicalWorkspace({
                             </Button>
                           )}
                         </div>
+                        )
                       ) : (
                         <span className="text-slate-300 text-xs">—</span>
                       )}
@@ -858,14 +893,14 @@ export function MedicalWorkspace({
           <div className="space-y-3 py-3 text-xs">
             <div className="space-y-1">
               <Label className="text-xs font-semibold">Medical Result Determination *</Label>
-              <select
+              <Select
                 value={med1Status}
                 onChange={(e) => setMed1Status(e.target.value as "FIT" | "UNFIT")}
-                className="w-full h-8 px-2 text-xs border rounded-md bg-white dark:bg-[#15151a] font-bold"
+                className="h-8 text-xs font-bold"
               >
                 <option value="FIT">FIT (Passes Medical Examination)</option>
                 <option value="UNFIT">UNFIT (Failed Medical Examination)</option>
-              </select>
+              </Select>
             </div>
 
             <div className="space-y-1">
@@ -953,14 +988,14 @@ export function MedicalWorkspace({
           <div className="space-y-3 py-3 text-xs">
             <div className="space-y-1">
               <Label className="text-xs font-semibold">Pre-Departure Determination *</Label>
-              <select
+              <Select
                 value={med2Status}
                 onChange={(e) => setMed2Status(e.target.value as "FIT" | "UNFIT")}
-                className="w-full h-8 px-2 text-xs border rounded-md bg-white dark:bg-[#15151a] font-bold"
+                className="h-8 text-xs font-bold"
               >
                 <option value="FIT">FIT (Cleared to Board Flight)</option>
                 <option value="UNFIT">UNFIT (Holds Placement until FIT or cleared)</option>
-              </select>
+              </Select>
             </div>
 
             {med2Status === "UNFIT" && (

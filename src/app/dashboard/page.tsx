@@ -31,7 +31,6 @@ import {
   ShieldCheck,
   ClipboardList,
   Workflow,
-  Inbox,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -55,7 +54,7 @@ function resolveApplicantStage(app: any, plc: any): string {
   if (ownStatus === "Cancelled") return "Cancelled";
   if (plc && plc.status) {
     if (String(plc.status) === "Cancelled") return "Cancelled";
-    if (["Requested", "Selected", "Processing", "Stamped", "Ticketed", "Departed"].includes(String(plc.status))) {
+    if (["Selected", "Processing", "Stamped", "Ticketed", "Departed"].includes(String(plc.status))) {
       return String(plc.status);
     }
   }
@@ -206,9 +205,6 @@ export default function DashboardPage() {
   const cvCount = applicantRows.filter((a) =>
     ["Registered", "CV Generated"].includes(String(a.status || a.applicant_state))
   ).length;
-  const requestedCount = applicantRows.filter(
-    (a) => (a.status || a.applicant_state) === "Requested"
-  ).length;
   const selectedCount = applicantRows.filter(
     (a) => (a.status || a.applicant_state) === "Selected"
   ).length;
@@ -254,13 +250,6 @@ export default function DashboardPage() {
       desc: "Complete pipeline",
     },
     {
-      label: "Selection Requests",
-      href: "/applicants?tab=selection_requests",
-      icon: Inbox,
-      desc: "Foreign agency requests",
-      badge: requestedCount > 0 ? requestedCount : null,
-    },
-    {
       label: "Complaints Desk",
       href: "/complaints",
       icon: AlertCircle,
@@ -272,7 +261,7 @@ export default function DashboardPage() {
       icon: Building2,
       desc: "Partners & agency rates",
     },
-  ], [requestedCount]);
+  ], []);
 
   // Sub-stream breakdown for parallel Processing stage from live clearance steps
   const { lmisActiveCount, injazActiveCount } = React.useMemo(() => {
@@ -423,15 +412,6 @@ export default function DashboardPage() {
     },
     {
       step: 3,
-      title: "Requested",
-      count: requestedCount,
-      badge: "Selection Request",
-      color: "border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 text-amber-900 dark:text-amber-300 hover:border-amber-400 dark:hover:border-amber-700",
-      accent: "bg-amber-600",
-      link: "/selection-requests",
-    },
-    {
-      step: 4,
       title: "Selected",
       count: selectedCount,
       badge: "Selected",
@@ -808,11 +788,6 @@ export default function DashboardPage() {
                           <p className="text-[10px] xl:text-[11px] text-slate-500 dark:text-zinc-400 truncate leading-tight mt-0.5">{item.desc}</p>
                         </div>
                       </div>
-                      {typeof item.badge === "number" && item.badge > 0 && (
-                        <span className="shrink-0 px-1.5 py-0.5 text-[10px] font-black rounded-full bg-rose-500 text-white animate-pulse">
-                          {item.badge}
-                        </span>
-                      )}
                     </Link>
                   );
                 })}

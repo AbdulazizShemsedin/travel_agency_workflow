@@ -2,7 +2,6 @@
  * V2 Chat & Messaging API
  * 
  * Endpoints:
- * - POST /api/method/agency_tracking.api.chat.write?op=create_agency_thread
  * - POST /api/method/agency_tracking.api.chat.write?op=create_internal_thread
  * - POST /api/method/agency_tracking.api.chat.read?op=list_threads
  * - POST /api/method/agency_tracking.api.chat.read?op=get_thread_messages
@@ -16,7 +15,7 @@ import { cleanFileId } from "./documents";
 
 export interface V2ChatThread {
   name: string;
-  thread_type?: "Agency" | "Internal" | string;
+  thread_type?: "Internal" | string;
   title?: string;
   participants?: string[];
   unread_count?: number;
@@ -42,23 +41,6 @@ export interface V2ChatMessage {
   [key: string]: any;
 }
 
-/**
- * Creates/fetches this foreign agency's thread with the Communication Manager.
- * If called by staff, 'contractor' name must be passed to target the specific contractor.
- */
-export async function createAgencyThreadV2(contractor?: string): Promise<{ thread_name: string; [key: string]: any }> {
-  return requestV2(
-    "/api/method/agency_tracking.api.chat.write?op=create_agency_thread",
-    {
-      method: "POST",
-      body: contractor ? { contractor } : undefined,
-    }
-  );
-}
-
-/**
- * Creates/fetches an internal staff-to-staff thread.
- */
 export async function createInternalThreadV2(
   otherUserEmail: string,
   contextType: string = "General",

@@ -521,7 +521,7 @@ export function formatCleanErrorMessage(rawError: unknown): string {
 
   // 6.5 Server Method / Whitelist Availability
   if (/is not whitelisted|not whitelisted|Failed to get method|has no attribute/i.test(text)) {
-    return "This action is not available on the current server version. Please contact your administrator.";
+    return "This action is not available right now. Please contact your administrator.";
   }
 
   // 7. Permission & Authorization Errors
@@ -545,12 +545,12 @@ export function formatCleanErrorMessage(rawError: unknown): string {
     )
   ) {
     if (/Application not found/i.test(text)) {
-      return "Cannot connect to backend server: Application not found at configured host. Please verify the backend service is deployed and running.";
+      return "The service is temporarily unavailable. Please try again in a few moments.";
     }
-    return "Cannot connect to server. Please check your internet connection and try again.";
+    return "Unable to connect. Please check your internet connection and try again.";
   }
   if (/Unexpected token < in JSON|Server returned non-JSON response|Internal Server Error|500 Internal/i.test(text)) {
-    return "The server is temporarily busy or updating. Please try again in a few moments.";
+    return "The service is temporarily busy. Please try again in a few moments.";
   }
 
   // 10. HTTP Status Code Fallbacks
@@ -591,7 +591,7 @@ export function formatCleanErrorMessage(rawError: unknown): string {
     return "Too many requests. Please wait a moment and try again.";
   }
   if (/HTTP 5\d\d|status code 5\d\d/i.test(text)) {
-    return "The server could not complete this request right now. Please try again in a moment.";
+    return "Something went wrong while completing this action. Please try again in a moment.";
   }
 
   // 11. Duplicate Entry & Applicant Unique ID Collisions

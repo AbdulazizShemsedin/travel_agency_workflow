@@ -26,6 +26,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import {
   Dialog,
@@ -44,6 +45,16 @@ import {
   getPlacementV2,
   setTicketingRemarksV2,
 } from "@/lib/api/v2/placements";
+import {
+  checkAdvanceToTicketedGate,
+  checkConfirmDepartureGate,
+  checkRescheduleGate,
+  isMedical2ExemptForGender,
+  isPlaceholderTicketNumber,
+  isPlacementCancelled,
+  isPlacementDeparted,
+} from "@/lib/workflow/prerequisites";
+import { getCalendarDaysRemaining, parseLocalCalendarDay } from "@/lib/api/v2/medical";
 import { renderCvPdfV2 } from "@/lib/api/v2/cv";
 import { sendApplicantToExtension } from "@/lib/extensionBridge";
 import { useAuth } from "@/components/providers/AuthProvider";
@@ -113,8 +124,8 @@ export function DepartureWorkspace({
   const [modalTicketDetails, setModalTicketDetails] = React.useState("");
   const [modalEmployee, setModalEmployee] = React.useState("");
 
-  // Medical 2: only include result (Pass or Failed)
-  const [modalMedical2Result, setModalMedical2Result] = React.useState<"Pass" | "Failed">("Pass");
+  // Medical 2: preserve Pending vs Pass (FIT) vs Failed (UNFIT)
+  const [modalMedical2Result, setModalMedical2Result] = React.useState<"Pending" | "Pass" | "Failed">("Pending");
   const [modalMedical2Remark, setModalMedical2Remark] = React.useState("");
 
   // Departure fields
@@ -161,9 +172,13 @@ export function DepartureWorkspace({
     setModalTicketDetails(editingRow.ticketRemark || "");
     setModalEmployee((tkt as any)?.employee || (dep as any)?.employee || "");
 
-    const med2Val = (dep as any)?.medical_2_result || (dep as any)?.medical_2_status;
+    const med2Val = String((dep as any)?.medical_2_result || (dep as any)?.medical_2_status || "").toUpperCase().trim();
     setModalMedical2Result(
-      med2Val === "UNFIT" || med2Val === "Fail" || med2Val === "Failed" ? "Failed" : "Pass"
+      med2Val === "FIT" || med2Val === "PASS"
+        ? "Pass"
+        : med2Val === "UNFIT" || med2Val === "FAIL" || med2Val === "FAILED"
+        ? "Failed"
+        : "Pending"
     );
     setModalMedical2Remark((dep as any)?.medical_2_remark || "");
 
@@ -194,12 +209,14 @@ export function DepartureWorkspace({
           if (freshPlc.ticket_cost !== undefined && freshPlc.ticket_cost !== null) {
             setModalTicketCost(freshPlc.ticket_cost);
           }
-          const freshMed2 = freshPlc.medical_2_result || freshPlc.medical_2_status;
+          const freshMed2 = String(freshPlc.medical_2_result || freshPlc.medical_2_status || "").toUpperCase().trim();
           if (freshMed2) {
             setModalMedical2Result(
-              freshMed2 === "UNFIT" || freshMed2 === "Fail" || freshMed2 === "Failed"
+              freshMed2 === "FIT" || freshMed2 === "PASS"
+                ? "Pass"
+                : freshMed2 === "UNFIT" || freshMed2 === "FAIL" || freshMed2 === "FAILED"
                 ? "Failed"
-                : "Pass"
+                : "Pending"
             );
           }
           if (freshPlc.status === "Departed" || freshPlc.departed_on) {
@@ -212,10 +229,24 @@ export function DepartureWorkspace({
 
   // In-cell quick update helpers
   const handleUpdateTicketNumber = async (row: WorkspaceApplicantRow, ticketNo: string) => {
+    if (!canEdit) {
+      toast.error("Permission Denied: Read-only access.");
+      throw new Error("Permission denied");
+    }
     const placementName = row.placementId || row.dsrName;
     if (!placementName) {
       toast.error("No linked placement found");
       throw new Error("No linked placement found");
+    }
+    const plcStatus = row.placementStatus || row.plc?.status || row.stageStatus;
+    const gate = checkAdvanceToTicketedGate({
+      placement: { ...(row.plc || {}), status: plcStatus },
+      ticketNumber: ticketNo,
+      authUser: authUserV2,
+    });
+    if (!gate.allowed) {
+      toast.error(gate.reason || "Cannot save ticket number");
+      throw new Error(gate.reason || "Cannot save ticket number");
     }
     try {
       const flightDate =
@@ -225,12 +256,8 @@ export function DepartureWorkspace({
       await recordTicketDetailsV2(placementName, ticketNo.trim(), flightDate);
 
       // Only advance to Ticketed if currently Stamped (conforming to state machine gate)
-      if (ticketNo.trim() && row.placementStatus === "Stamped") {
-        try {
-          await advancePlacementV2(placementName, "Ticketed");
-        } catch (advErr: any) {
-          console.warn("Could not auto-advance placement to Ticketed:", advErr);
-        }
+      if (ticketNo.trim() && String(plcStatus || "").toLowerCase() === "stamped") {
+        await advancePlacementV2(placementName, "Ticketed");
       }
       toast.success("Ticket Number saved");
       await queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
@@ -243,17 +270,30 @@ export function DepartureWorkspace({
   };
 
   const handleUpdateFlightDate = async (row: WorkspaceApplicantRow, flightDate: string) => {
+    if (!canEdit) {
+      toast.error("Permission Denied: Read-only access.");
+      throw new Error("Permission denied");
+    }
     const placementName = row.placementId || row.dsrName;
     if (!placementName) {
       toast.error("No linked placement found");
       throw new Error("No linked placement found");
     }
+    const plcStatus = row.placementStatus || row.plc?.status || row.stageStatus;
+    const tktNo =
+      (row.ticketNumber && row.ticketNumber !== "—"
+        ? row.ticketNumber
+        : (row.ticket as any)?.ticket_number) || "";
+    const gate = checkAdvanceToTicketedGate({
+      placement: { ...(row.plc || {}), status: plcStatus },
+      ticketNumber: tktNo,
+      authUser: authUserV2,
+    });
+    if (!gate.allowed) {
+      toast.error(gate.reason || "Record a valid ticket number before setting flight date.");
+      throw new Error(gate.reason || "Valid ticket number required");
+    }
     try {
-      const tktNo =
-        (row.ticketNumber && row.ticketNumber !== "—"
-          ? row.ticketNumber
-          : (row.ticket as any)?.ticket_number) || "TKT-PENDING";
-      // The time is its own field; left out, the backend keeps it as it is.
       await recordTicketDetailsV2(placementName, tktNo, flightDate.trim());
       toast.success("Flight date saved");
       await queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
@@ -266,16 +306,30 @@ export function DepartureWorkspace({
   };
 
   const handleUpdateFlightTime = async (row: WorkspaceApplicantRow, flightTime: string) => {
+    if (!canEdit) {
+      toast.error("Permission Denied: Read-only access.");
+      throw new Error("Permission denied");
+    }
     const placementName = row.placementId || row.dsrName;
     if (!placementName) {
       toast.error("No linked placement found");
       throw new Error("No linked placement found");
     }
+    const plcStatus = row.placementStatus || row.plc?.status || row.stageStatus;
+    const tktNo =
+      (row.ticketNumber && row.ticketNumber !== "—"
+        ? row.ticketNumber
+        : (row.ticket as any)?.ticket_number) || "";
+    const gate = checkAdvanceToTicketedGate({
+      placement: { ...(row.plc || {}), status: plcStatus },
+      ticketNumber: tktNo,
+      authUser: authUserV2,
+    });
+    if (!gate.allowed) {
+      toast.error(gate.reason || "Record a valid ticket number before setting flight time.");
+      throw new Error(gate.reason || "Valid ticket number required");
+    }
     try {
-      const tktNo =
-        (row.ticketNumber && row.ticketNumber !== "—"
-          ? row.ticketNumber
-          : (row.ticket as any)?.ticket_number) || "TKT-PENDING";
       const fDate =
         row.flightDate ||
         (row.ticket as any)?.flight_date ||
@@ -294,16 +348,30 @@ export function DepartureWorkspace({
 
   const handleUpdateMedical2 = async (
     row: WorkspaceApplicantRow,
-    result: "Pass" | "Failed"
+    result: "Pending" | "Pass" | "Failed"
   ) => {
+    if (!canEdit) {
+      toast.error("Permission Denied: Read-only access.");
+      throw new Error("Permission denied");
+    }
     const placementName = row.placementId || row.dsrName;
     if (!placementName) return;
+    const plcStatus = row.placementStatus || row.plc?.status || row.stageStatus;
+    if (isPlacementDeparted(plcStatus) || isPlacementCancelled(plcStatus)) {
+      toast.error(`Cannot modify Medical 2: placement is ${plcStatus}.`);
+      throw new Error(`Placement is ${plcStatus}`);
+    }
+    if (result === "Pending") {
+      toast.info("Select Pass (FIT) or Failed (UNFIT) to record a Medical 2 screening result.");
+      return;
+    }
     try {
       await recordPredepartureMedicalResultV2(
         placementName,
         result === "Pass" ? "FIT" : "UNFIT"
       );
       toast.success(`Medical 2 recorded as ${result}`);
+      await queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
       onRefresh();
     } catch (err: any) {
       toast.error(err?.message || "Failed to save Medical 2 result");
@@ -315,22 +383,57 @@ export function DepartureWorkspace({
     row: WorkspaceApplicantRow,
     status: "Pending" | "Departed" | "Rescheduled" | "Cancelled"
   ) => {
+    if (!canEdit) {
+      toast.error("Permission Denied: Read-only access.");
+      throw new Error("Permission denied");
+    }
     const placementName = row.placementId || row.dsrName;
     if (!placementName) return;
+    const plcStatus = row.placementStatus || row.plc?.status || row.stageStatus;
+    if (isPlacementDeparted(plcStatus) || isPlacementCancelled(plcStatus)) {
+      toast.error(`Placement is ${plcStatus} and cannot be altered here.`);
+      throw new Error(`Placement is ${plcStatus}`);
+    }
+    if (status === "Rescheduled") {
+      setEditingRow(row);
+      setModalDepartureStatus("Rescheduled");
+      toast.info("Enter reschedule date and cause in the drawer to reschedule flight.");
+      return;
+    }
+    if (status === "Cancelled") {
+      toast.error("Cancellation must be performed via the dedicated Cancel workflow with a written reason.");
+      return;
+    }
+    if (status !== "Departed") return;
+
+    const resolveRowGender = (r: WorkspaceApplicantRow | null | undefined) =>
+      r?.gender || r?.applicant?.gender || (r?.plc as any)?.applicant_gender || (r?.plc as any)?.gender || "";
+    const rowGender = resolveRowGender(row);
+
+    const depGate = checkConfirmDepartureGate({
+      placement: { ...(row.plc || {}), status: plcStatus },
+      gender: rowGender,
+      ticketNumber: row.ticketNumber,
+      flightDate: row.flightDate || (row.plc as any)?.flight_date,
+      medical2Status: row.medical2Status,
+      authUser: authUserV2,
+    });
+    if (!depGate.allowed) {
+      toast.error("Departure Blocked", { description: depGate.reason });
+      throw new Error(depGate.reason || "Departure prerequisites unmet");
+    }
+
     try {
-      if (status === "Departed") {
-        await advancePlacementToDepartedV2({
-          placementName,
-          currentStatus: row.placementStatus || row.plc?.status || row.stageStatus,
-          ticketNumber: row.ticketNumber,
-          flightDate: row.flightDate,
-          flightTime: row.flightTime,
-          medical2Status: row.medical2Status,
-          ensureMedical2Fit: row.medical2Status !== "UNFIT",
-          allowFallbackTicketNumber: true,
-        });
-        toast.success(`Placement marked Departed for ${row.fullName}!`);
-      }
+      await advancePlacementToDepartedV2({
+        placementName,
+        currentStatus: plcStatus,
+        ticketNumber: row.ticketNumber,
+        flightDate: row.flightDate,
+        flightTime: row.flightTime,
+        medical2Status: row.medical2Status,
+        gender: rowGender,
+      });
+      toast.success(`Placement marked Departed for ${row.fullName}!`);
       await queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
       onRefresh();
     } catch (err: any) {
@@ -359,17 +462,71 @@ export function DepartureWorkspace({
   const modalSaveMutation = useMutation({
     mutationFn: async () => {
       if (!editingRow) return;
+      if (!canEdit) {
+        throw new Error("Permission Denied: You do not have permission to edit Ticketing & Departure.");
+      }
       const placementName = editingRow.placementId || editingRow.dsrName;
       if (!placementName) {
         throw new Error("No linked active placement found for this candidate.");
       }
+      const plcStatus = String(editingRow.placementStatus || editingRow.plc?.status || editingRow.stageStatus || "").trim();
+      if (isPlacementDeparted(plcStatus) || isPlacementCancelled(plcStatus)) {
+        throw new Error(`Placement is already ${plcStatus} and cannot be edited.`);
+      }
+
+      const editingGender =
+        editingRow.gender ||
+        editingRow.applicant?.gender ||
+        (editingRow.plc as any)?.applicant_gender ||
+        (editingRow.plc as any)?.gender ||
+        "";
+      const isMaleExempt = isMedical2ExemptForGender(editingGender);
 
       // Early field-level validation
       const errors: Record<string, string> = {};
-      if (modalTicketStatus === "Booked" && !modalTicketNumber.trim()) {
-        errors.ticketNumber = "Ticket / PNR number is required when Booked.";
+      if ((modalTicketStatus === "Booked" || modalDepartureStatus === "Departed") && isPlaceholderTicketNumber(modalTicketNumber)) {
+        errors.ticketNumber = "Cannot advance to Ticketed: a valid ticket number is required.";
+      }
+      if (!isPlaceholderTicketNumber(modalTicketNumber)) {
+        const ticketGate = checkAdvanceToTicketedGate({
+          placement: editingRow.plc || { status: plcStatus },
+          ticketNumber: modalTicketNumber,
+          authUser: authUserV2,
+        });
+        if (!ticketGate.allowed && plcStatus.toLowerCase() !== "stamped" && plcStatus.toLowerCase() !== "ticketed") {
+          errors.ticketNumber = ticketGate.reason || "Placement must reach Stamped before ticketing.";
+        }
+      }
+      if (modalDepartureStatus === "Departed") {
+        const effFlightDate = String(modalFlightDate || editingRow.flightDate || (editingRow.plc as any)?.flight_date || "").trim();
+        const flightDay = parseLocalCalendarDay(effFlightDate);
+        if (!flightDay) {
+          errors.flightDate = "Flight date is required before confirming departure.";
+        } else {
+          const daysUntilFlight = getCalendarDaysRemaining(effFlightDate);
+          if (daysUntilFlight !== null && daysUntilFlight > 0) {
+            errors.flightDate = `Cannot confirm departure before flight date (${effFlightDate.split(" ")[0]}).`;
+          }
+        }
+        if (modalMedical2Result === "Failed" || String(editingRow.medical2Status || "").toUpperCase().trim() === "UNFIT") {
+          errors.medical2 = "Cannot confirm departure: recorded Medical 2 result is UNFIT.";
+        } else if (!isMaleExempt && modalMedical2Result !== "Pass") {
+          errors.medical2 = "Cannot confirm departure: pre-departure Medical 2 must be FIT.";
+        }
+      }
+      if (modalDepartureStatus === "Cancelled") {
+        throw new Error("Cancellation requires the dedicated Cancel action with a written reason.");
       }
       if (modalDepartureStatus === "Rescheduled") {
+        const reschGate = checkRescheduleGate({
+          placement: editingRow.plc || { status: plcStatus, ticket_number: editingRow.ticketNumber, flight_date: editingRow.flightDate },
+          ticketNumber: modalTicketNumber || editingRow.ticketNumber,
+          flightDate: modalFlightDate || editingRow.flightDate,
+          authUser: authUserV2,
+        });
+        if (!reschGate.allowed) {
+          errors.rescheduleDate = reschGate.reason || "Reschedule requires a valid ticket and flight date first.";
+        }
         if (!modalRescheduleDate) {
           errors.rescheduleDate = "Reschedule date is required.";
         }
@@ -383,7 +540,7 @@ export function DepartureWorkspace({
       }
 
       // 1. Record Ticket Details (no airline!)
-      if (modalTicketNumber.trim()) {
+      if (!isPlaceholderTicketNumber(modalTicketNumber)) {
         await recordTicketDetailsV2(
           placementName,
           modalTicketNumber.trim(),
@@ -392,19 +549,20 @@ export function DepartureWorkspace({
           modalFlightTime.trim()
         );
 
-        if (modalTicketStatus === "Booked") {
+        if (modalTicketStatus === "Booked" && plcStatus.toLowerCase() === "stamped") {
           await advancePlacementV2(placementName, "Ticketed");
         }
       }
 
-      // 2. Record Pre-departure Medical 2 Check (Pass or Failed only, no exam date!)
-      await recordPredepartureMedicalResultV2(
-        placementName,
-        modalMedical2Result === "Pass" ? "FIT" : "UNFIT"
-      );
+      // 2. Record Pre-departure Medical 2 Check ONLY when explicitly recorded as Pass (FIT) or Failed (UNFIT)
+      if (modalMedical2Result === "Pass" || modalMedical2Result === "Failed") {
+        await recordPredepartureMedicalResultV2(
+          placementName,
+          modalMedical2Result === "Pass" ? "FIT" : "UNFIT"
+        );
+      }
 
-      // Ticket notes are the ticketing remark. The backend keeps no separate Medical 2 remark,
-      // so it is added to the same note.
+      // Ticket notes are the ticketing remark.
       let ticketNote = modalTicketDetails.trim();
       const med2Note = modalMedical2Remark.trim();
       if (med2Note && !ticketNote.includes(med2Note)) {
@@ -423,23 +581,21 @@ export function DepartureWorkspace({
           typeof modalRescheduleCost === "number" ? modalRescheduleCost : undefined,
           undefined,
           undefined,
-          // A reschedule replaces the flight's time; keep what the time box shows.
           modalFlightTime.trim()
         );
       }
 
-      // 4. Record Departure Gate
+      // 4. Record Departure Gate (enforces Ticketed + Medical 2 FIT for non-exempt genders)
       if (modalDepartureStatus === "Departed") {
         await advancePlacementToDepartedV2({
           placementName,
-          currentStatus: editingRow.placementStatus || editingRow.plc?.status || editingRow.stageStatus,
+          currentStatus: plcStatus,
           ticketNumber: modalTicketNumber.trim() || editingRow.ticketNumber,
           flightDate: modalFlightDate || editingRow.flightDate,
           flightTime: modalFlightTime.trim() || editingRow.flightTime,
           ticketCost: typeof modalTicketCost === "number" ? modalTicketCost : undefined,
-          medical2Status: modalMedical2Result === "Pass" ? "FIT" : "UNFIT",
-          ensureMedical2Fit: false,
-          allowFallbackTicketNumber: true,
+          medical2Status: modalMedical2Result === "Pass" ? "FIT" : modalMedical2Result === "Failed" ? "UNFIT" : editingRow.medical2Status,
+          gender: editingGender,
         });
       }
     },
@@ -633,25 +789,53 @@ export function DepartureWorkspace({
       align: "center",
       editable: true,
       cell: (row) => {
-        const med2 =
+        const rowGender =
+          row.gender || row.applicant?.gender || (row.plc as any)?.applicant_gender || (row.plc as any)?.gender || "";
+        if (isMedical2ExemptForGender(rowGender)) {
+          return (
+            <Badge
+              variant="outline"
+              className="text-[10px] font-semibold bg-emerald-50/70 text-emerald-700 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800"
+              title="Male applicants are exempt from Pre-Departure Medical 2"
+            >
+              Not Required
+            </Badge>
+          );
+        }
+        const med2Raw = String(
           (row.departure as any)?.medical_2_result ||
-          (row.departure as any)?.medical_2_status;
-        const normalized =
-          med2 === "UNFIT" || med2 === "Fail" || med2 === "Failed" ? "Failed" : "Pass";
+            (row.departure as any)?.medical_2_status ||
+            row.medical2Status ||
+            ""
+        )
+          .toUpperCase()
+          .trim();
+        const normalized: "Pending" | "Pass" | "Failed" =
+          med2Raw === "FIT" || med2Raw === "PASS"
+            ? "Pass"
+            : med2Raw === "UNFIT" || med2Raw === "FAIL" || med2Raw === "FAILED"
+            ? "Failed"
+            : "Pending";
+        const isTerminal =
+          isPlacementDeparted(row.placementStatus || row.plc?.status) ||
+          isPlacementCancelled(row.placementStatus || row.plc?.status);
 
         return (
           <ExcelSelect
             value={normalized}
             options={[
-              { value: "Pass", label: "Pass (Default)" },
-              { value: "Failed", label: "Failed" },
+              { value: "Pending", label: "Pending" },
+              { value: "Pass", label: "Pass (FIT)" },
+              { value: "Failed", label: "Failed (UNFIT)" },
             ]}
-            disabled={!canEdit}
+            disabled={!canEdit || isTerminal}
             onSave={(val) => handleUpdateMedical2(row, val as any)}
             className={
               normalized === "Pass"
                 ? "font-bold text-emerald-700 dark:text-emerald-400"
-                : "font-bold text-rose-700 dark:text-rose-400"
+                : normalized === "Failed"
+                ? "font-bold text-rose-700 dark:text-rose-400"
+                : "font-semibold text-amber-700 dark:text-amber-400"
             }
           />
         );
@@ -664,8 +848,10 @@ export function DepartureWorkspace({
       align: "center",
       editable: true,
       cell: (row) => {
-        const isDep = Boolean((row.departure as any)?.departed_on);
+        const plcStatus = row.placementStatus || row.plc?.status || row.stageStatus;
+        const isDep = Boolean((row.departure as any)?.departed_on) || isPlacementDeparted(plcStatus);
         const currentVal = isDep ? "Departed" : "Pending";
+        const isTerminal = isDep || isPlacementCancelled(plcStatus);
 
         return (
           <ExcelSelect
@@ -674,9 +860,8 @@ export function DepartureWorkspace({
               { value: "Pending", label: "Pending" },
               { value: "Departed", label: "Departed" },
               { value: "Rescheduled", label: "Rescheduled" },
-              { value: "Cancelled", label: "Cancelled" },
             ]}
-            disabled={!canEdit}
+            disabled={!canEdit || isTerminal}
             onSave={(val) => handleUpdateDepartureStatus(row, val as any)}
             className={
               currentVal === "Departed"
@@ -912,24 +1097,26 @@ export function DepartureWorkspace({
                   <Label className="text-[11px] font-semibold text-slate-700 dark:text-zinc-300">
                     Ticket Status
                   </Label>
-                  <select
-                    value={modalTicketStatus}
-                    disabled={!canEdit || modalSaveMutation.isPending}
-                    onChange={(e) => {
-                      const nextStatus = e.target.value as any;
-                      setModalTicketStatus(nextStatus);
-                      if (nextStatus === "Booked" && !modalTicketNumber.trim()) {
-                        setModalFieldError("ticketNumber", "Ticket / PNR number is required when Booked.");
-                      } else {
-                        clearModalFieldError("ticketNumber");
-                      }
-                    }}
-                    className="h-9 w-full mt-1 px-3 text-xs bg-white dark:bg-[#1a1a20] border border-slate-200 dark:border-[#2c2c36] rounded-md font-semibold text-slate-900 dark:text-white"
-                  >
-                    <option value="Pending">Pending (Not Booked)</option>
-                    <option value="Booked">Booked (Ticket Issued)</option>
-                    <option value="Cancelled">Cancelled</option>
-                  </select>
+                  <div className="mt-1">
+                    <Select
+                      value={modalTicketStatus}
+                      disabled={!canEdit || modalSaveMutation.isPending}
+                      onChange={(e) => {
+                        const nextStatus = e.target.value as any;
+                        setModalTicketStatus(nextStatus);
+                        if (nextStatus === "Booked" && !modalTicketNumber.trim()) {
+                          setModalFieldError("ticketNumber", "Ticket / PNR number is required when Booked.");
+                        } else {
+                          clearModalFieldError("ticketNumber");
+                        }
+                      }}
+                      className="h-9 text-xs font-semibold"
+                    >
+                      <option value="Pending">Pending (Not Booked)</option>
+                      <option value="Booked">Booked (Ticket Issued)</option>
+                      <option value="Cancelled">Cancelled</option>
+                    </Select>
+                  </div>
                 </div>
 
                 <div>
@@ -1036,32 +1223,49 @@ export function DepartureWorkspace({
 
             {/* Medical 2 Section: Only include result (Pass or Failed), exam date removed */}
             <div className="rounded-xl border border-slate-200 dark:border-[#2c2c36] p-4 bg-white dark:bg-[#16161c] space-y-3">
-              <div className="flex items-center gap-2 font-bold text-slate-800 dark:text-zinc-200">
-                <HeartPulse className="h-4 w-4 text-emerald-600" />
-                <span>Medical 2 (Pre-departure Fitness)</span>
+              <div className="flex items-center justify-between gap-2 font-bold text-slate-800 dark:text-zinc-200">
+                <div className="flex items-center gap-2">
+                  <HeartPulse className="h-4 w-4 text-emerald-600" />
+                  <span>Medical 2 (Pre-departure Fitness)</span>
+                </div>
+                {isMedical2ExemptForGender(
+                  editingRow?.gender || editingRow?.applicant?.gender || (editingRow?.plc as any)?.applicant_gender || (editingRow?.plc as any)?.gender
+                ) && (
+                  <Badge variant="outline" className="text-[10px] font-semibold bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300">
+                    Not Required (Male Exempt)
+                  </Badge>
+                )}
               </div>
 
+              {isMedical2ExemptForGender(
+                editingRow?.gender || editingRow?.applicant?.gender || (editingRow?.plc as any)?.applicant_gender || (editingRow?.plc as any)?.gender
+              ) ? (
+                <p className="text-[11px] text-slate-600 dark:text-zinc-400">
+                  Male candidates do not require Pre-Departure Medical 2 before confirming departure.
+                </p>
+              ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                 <div>
                   <Label className="text-[11px] font-semibold text-slate-700 dark:text-zinc-300">
-                    Medical 2 Result (Default: Pass)
+                    Medical 2 Result
                   </Label>
-                  <select
-                    value={modalMedical2Result}
-                    disabled={!canEdit || modalSaveMutation.isPending}
-                    onChange={(e) => {
-                      const nextRes = e.target.value as any;
-                      setModalMedical2Result(nextRes);
-                      clearModalFieldError("medical2");
-                    }}
-                    className={cn(
-                      "h-9 w-full mt-1 px-3 text-xs bg-white dark:bg-[#1a1a20] border border-slate-200 dark:border-[#2c2c36] rounded-md font-semibold text-slate-900 dark:text-white",
-                      modalFieldErrors.medical2 && "border-rose-500 ring-1 ring-rose-500/20"
-                    )}
-                  >
-                    <option value="Pass">Pass (FIT)</option>
-                    <option value="Failed">Failed (UNFIT)</option>
-                  </select>
+                  <div className="mt-1">
+                    <Select
+                      value={modalMedical2Result}
+                      disabled={!canEdit || modalSaveMutation.isPending || isPlacementDeparted(editingRow?.placementStatus || editingRow?.plc?.status) || isPlacementCancelled(editingRow?.placementStatus || editingRow?.plc?.status)}
+                      onChange={(e) => {
+                        const nextRes = e.target.value as any;
+                        setModalMedical2Result(nextRes);
+                        clearModalFieldError("medical2");
+                      }}
+                      error={Boolean(modalFieldErrors.medical2)}
+                      className="h-9 text-xs font-semibold"
+                    >
+                      <option value="Pending">Pending (Required for Departure)</option>
+                      <option value="Pass">Pass (FIT)</option>
+                      <option value="Failed">Failed (UNFIT)</option>
+                    </Select>
+                  </div>
                   {modalFieldErrors.medical2 && (
                     <p className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 flex items-center gap-1">
                       <AlertCircle className="h-3 w-3 shrink-0" />
@@ -1084,6 +1288,7 @@ export function DepartureWorkspace({
                   />
                 </div>
               </div>
+              )}
             </div>
 
             {/* Bole Airport Departure Confirmation */}
@@ -1098,26 +1303,28 @@ export function DepartureWorkspace({
                   <Label className="text-[11px] font-semibold text-slate-700 dark:text-zinc-300">
                     Departure Status
                   </Label>
-                  <select
-                    value={modalDepartureStatus}
-                    disabled={!canEdit || modalSaveMutation.isPending}
-                    onChange={(e) => {
-                      const nextDep = e.target.value as any;
-                      setModalDepartureStatus(nextDep);
-                      clearModalFieldError("medical2");
-                      if (nextDep === "Rescheduled" && !modalRescheduleDate) {
-                        setModalFieldError("rescheduleDate", "Reschedule date is required.");
-                      } else {
-                        clearModalFieldError("rescheduleDate");
-                      }
-                    }}
-                    className="h-9 w-full mt-1 px-3 text-xs bg-white dark:bg-[#1a1a20] border border-slate-200 dark:border-[#2c2c36] rounded-md font-semibold text-slate-900 dark:text-white"
-                  >
-                    <option value="Pending">Pending (Not Dispatched)</option>
-                    <option value="Departed">Departed (Successfully Boarded)</option>
-                    <option value="Rescheduled">Rescheduled</option>
-                    <option value="Cancelled">Cancelled</option>
-                  </select>
+                  <div className="mt-1">
+                    <Select
+                      value={modalDepartureStatus}
+                      disabled={!canEdit || modalSaveMutation.isPending}
+                      onChange={(e) => {
+                        const nextDep = e.target.value as any;
+                        setModalDepartureStatus(nextDep);
+                        clearModalFieldError("medical2");
+                        if (nextDep === "Rescheduled" && !modalRescheduleDate) {
+                          setModalFieldError("rescheduleDate", "Reschedule date is required.");
+                        } else {
+                          clearModalFieldError("rescheduleDate");
+                        }
+                      }}
+                      className="h-9 text-xs font-semibold"
+                    >
+                      <option value="Pending">Pending (Not Dispatched)</option>
+                      <option value="Departed">Departed (Successfully Boarded)</option>
+                      <option value="Rescheduled">Rescheduled</option>
+                      <option value="Cancelled">Cancelled</option>
+                    </Select>
+                  </div>
                 </div>
 
                 {modalDepartureStatus === "Rescheduled" && (
@@ -1155,23 +1362,25 @@ export function DepartureWorkspace({
                       <Label className="text-[11px] font-semibold text-slate-700 dark:text-zinc-300">
                         Reschedule Cause
                       </Label>
-                      <select
-                        value={modalRescheduleCause}
-                        disabled={!canEdit || modalSaveMutation.isPending}
-                        onChange={(e) => {
-                          const cause = e.target.value as any;
-                          setModalRescheduleCause(cause);
-                          if (cause === "Internal" && (!modalRescheduleCost || Number(modalRescheduleCost) <= 0)) {
-                            setModalFieldError("rescheduleCost", "Internal reschedule requires penalty cost > 0.");
-                          } else {
-                            clearModalFieldError("rescheduleCost");
-                          }
-                        }}
-                        className="h-9 w-full mt-1 px-3 text-xs bg-white dark:bg-[#1a1a20] border border-slate-200 dark:border-[#2c2c36] rounded-md text-slate-900 dark:text-white"
-                      >
-                        <option value="Airport">Airport / Flight Delay</option>
-                        <option value="Internal">Agency Internal Cause</option>
-                      </select>
+                      <div className="mt-1">
+                        <Select
+                          value={modalRescheduleCause}
+                          disabled={!canEdit || modalSaveMutation.isPending}
+                          onChange={(e) => {
+                            const cause = e.target.value as any;
+                            setModalRescheduleCause(cause);
+                            if (cause === "Internal" && (!modalRescheduleCost || Number(modalRescheduleCost) <= 0)) {
+                              setModalFieldError("rescheduleCost", "Internal reschedule requires penalty cost > 0.");
+                            } else {
+                              clearModalFieldError("rescheduleCost");
+                            }
+                          }}
+                          className="h-9 text-xs"
+                        >
+                          <option value="Airport">Airport / Flight Delay</option>
+                          <option value="Internal">Agency Internal Cause</option>
+                        </Select>
+                      </div>
                     </div>
                     <div>
                       <Label className="text-[11px] font-semibold text-slate-700 dark:text-zinc-300">
@@ -1229,7 +1438,12 @@ export function DepartureWorkspace({
             <Button
               type="button"
               size="sm"
-              disabled={modalSaveMutation.isPending}
+              disabled={
+                modalSaveMutation.isPending ||
+                !canEdit ||
+                isPlacementDeparted(editingRow?.placementStatus || editingRow?.plc?.status) ||
+                isPlacementCancelled(editingRow?.placementStatus || editingRow?.plc?.status)
+              }
               onClick={() => modalSaveMutation.mutate()}
               className="text-xs font-semibold bg-emerald-800 hover:bg-emerald-900 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white"
             >

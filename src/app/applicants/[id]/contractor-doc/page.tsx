@@ -39,6 +39,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { PremiumDropzone } from "@/components/ui/PremiumDropzone";
 import {
   Dialog,
@@ -48,7 +49,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { useAuth } from "@/components/providers/AuthProvider";
-import { extractRoleName, isPureForeignAgency } from "@/lib/auth/permissions";
+import { extractRoleName } from "@/lib/auth/permissions";
 import { getApplicantV2, updateApplicantV2, V2ApplicantDetails } from "@/lib/api/v2/applicants";
 import { resolveSelectedMedicalEligibility } from "@/lib/api/v2/medical";
 import {
@@ -56,7 +57,6 @@ import {
   getPlacementV2,
   listPlacementsV2,
   listPlacementsForApplicantV2,
-  listMyPlacementsV2,
   uploadContractV2,
   uploadPlacementContractV2,
   uploadVisaV2,
@@ -156,11 +156,11 @@ export default function PlacementDocumentCenterPage() {
   const [isApprovingContract, setIsApprovingContract] = React.useState(false);
   const [isContractApproved, setIsContractApproved] = React.useState(false);
   const [isAdvancingToProcessing, setIsAdvancingToProcessing] = React.useState(false);
+  const [musanedUploadReport, setMusanedUploadReport] = React.useState<any>(null);
 
   const { authUser, roles = [], isReadOnly } = useAuth();
-  const isForeignAgencyUser = React.useMemo(() => isPureForeignAgency(authUser), [authUser]);
   const canAdvancePlacement = React.useMemo(() => {
-    if (!authUser || isForeignAgencyUser || isReadOnly()) return false;
+    if (!authUser || isReadOnly()) return false;
     const emailLower = (authUser.email || "").toLowerCase().trim();
     if (emailLower === "administrator") return true;
     return roles.some((r) =>
@@ -176,7 +176,7 @@ export default function PlacementDocumentCenterPage() {
         "ticketer",
       ].includes(extractRoleName(r))
     );
-  }, [authUser, isForeignAgencyUser, isReadOnly, roles]);
+  }, [authUser, isReadOnly, roles]);
 
   // Visa upload state
   const [visaFile, setVisaFile] = React.useState<File | null>(null);
@@ -287,20 +287,7 @@ export default function PlacementDocumentCenterPage() {
         // Fall through
       }
 
-      // Priority 4: Fallback to listMyPlacementsV2 for Foreign Agency
-      try {
-        const myPlacements = await listMyPlacementsV2();
-        const matched = myPlacements.filter(
-          (p) =>
-            (p.applicant && p.applicant.toLowerCase().trim() === lowerApplicantId) ||
-            (p.name && p.name.toLowerCase().trim() === lowerApplicantId)
-        );
-        if (matched.length > 0) return matched;
-      } catch {
-        // Fall through
-      }
-
-      // Priority 5: Unfiltered listPlacementsV2 with case-insensitive match
+      // Priority 4: Unfiltered listPlacementsV2 with case-insensitive match
       try {
         const all = await listPlacementsV2(undefined, 250);
         const matched = all.filter(
@@ -569,24 +556,7 @@ export default function PlacementDocumentCenterPage() {
       // Fall through
     }
 
-    // 7. Foreign Agency listMyPlacementsV2
-    try {
-      const myPlacements = await listMyPlacementsV2();
-      const matched = myPlacements.filter(
-        (p) =>
-          (p.applicant && p.applicant.toLowerCase().trim() === lowerApplicantId) ||
-          (p.name && p.name.toLowerCase().trim() === lowerApplicantId)
-      );
-      if (matched.length > 0) {
-        const nonCanc = matched.find((p) => p.status !== "Cancelled");
-        if (nonCanc) return nonCanc;
-        if (isApplicantCancelled) return matched[0];
-      }
-    } catch {
-      // Fall through
-    }
-
-    // 8. Unfiltered listPlacementsV2 fallback
+    // 7. Unfiltered listPlacementsV2 fallback
     try {
       const all = await listPlacementsV2(undefined, 250);
       const matched = all.filter(
@@ -613,6 +583,7 @@ export default function PlacementDocumentCenterPage() {
       return;
     }
 
+    const isXlsxFile = contractFile.name.toLowerCase().trim().endsWith(".xlsx");
     setIsContractUploading(true);
     try {
       // Authoritatively resolve target placement before validating status
@@ -621,18 +592,7 @@ export default function PlacementDocumentCenterPage() {
         targetPlacement = await resolveTargetPlacement();
       }
 
-      if (targetPlacement?.status === "Requested") {
-        toast.error("Awaiting Internal Confirmation", {
-          description: "Your selection request is awaiting review by the agency office. Contracts cannot be uploaded until approved.",
-        });
-        return;
-      }
-      if ((targetPlacement as any)?.request_denied === 1) {
-        toast.error("Candidate Unavailable", {
-          description: "This candidate is unavailable. Please select another candidate.",
-        });
-        return;
-      }
+      // Wait: if Muayena or Selected/Processing/etc., proceed directly
 
       const isApplicantCancelled = applicant?.status === "Cancelled" || (applicant as any)?.workflow_stage === "Cancelled";
 
@@ -649,9 +609,9 @@ export default function PlacementDocumentCenterPage() {
       }
       if (!targetPlacement && !previewOnly) {
         if (isMuayena) {
-          if (!muayenaContractor && muayenaContractors.length > 0) {
+          if (!isXlsxFile && !muayenaContractor && muayenaContractors.length > 0) {
             toast.error("Partner Agency Required", {
-              description: "Please select an allocated partner agency before uploading the contract.",
+              description: "Please select an allocated partner agency before uploading the contract (or upload a Musaned .xlsx report).",
             });
             return;
           }
@@ -663,13 +623,13 @@ export default function PlacementDocumentCenterPage() {
           );
           const fileId = uploadRes.id || uploadRes.file_id || uploadRes.file_url || "";
           if (!fileId) {
-            throw new Error("Upload completed but no file reference was returned by the server.");
+            throw new Error("Upload completed, but no file reference was returned.");
           }
           const downloadUrl = getFileDownloadUrl(fileId);
           setPreviewFileUrl(downloadUrl);
           setContractPreviewUrl(downloadUrl);
 
-          // 2. Initialize Muayena Placement with uploaded contract
+          // 2. Initialize Muayena Placement with uploaded contract / Musaned .xlsx
           const muayenaRes = await createMuayenaPlacementV2(
             applicantId,
             muayenaContractor.trim() || undefined,
@@ -681,14 +641,20 @@ export default function PlacementDocumentCenterPage() {
             createdPlacement?.placement_name ||
             (muayenaRes as any)?.placement_name ||
             "";
+          const muayenaMusaned = (createdPlacement as any)?.musaned || (muayenaRes as any)?.musaned || null;
+          setMusanedUploadReport(muayenaMusaned);
 
           // Pre-fill parsed fields if returned by backend, or extract cleanly via parseContractFileV2
           let validPlacement = extractValidContractFields(createdPlacement);
           let extraction = createdPlacement?.extraction || (createdPlacement as any)?.message?.extraction;
 
-          if (countExtractedContractFields(validPlacement) === 0) {
+          if (countExtractedContractFields(validPlacement) === 0 && !muayenaMusaned) {
             try {
-              const parsed = await parseContractFileV2(fileId, destinationCountry);
+              const parsed = await parseContractFileV2(
+                fileId,
+                destinationCountry,
+                applicant?.passport_number || undefined
+              );
               const parsedFields = extractValidContractFields(parsed);
               if (Object.keys(parsedFields).length > 0) {
                 validPlacement = { ...validPlacement, ...parsedFields };
@@ -712,7 +678,15 @@ export default function PlacementDocumentCenterPage() {
               ...validPlacement,
             }));
           }
-          if (extraction) {
+          if (muayenaMusaned) {
+            const conflictCount = Array.isArray(muayenaMusaned.conflicts) ? muayenaMusaned.conflicts.length : 0;
+            toast.success(
+              conflictCount > 0 ? "Musaned Excel Applied (With Conflicts)" : "Musaned Excel Applied",
+              {
+                description: `Saved to Musaned file on ${createdPlacementName || "new Muayena placement"} without altering PDF contract_file.${conflictCount > 0 ? ` ${conflictCount} existing value(s) differed and were not overwritten.` : ""}`,
+              }
+            );
+          } else if (extraction) {
             setContractExtractionMeta(extraction);
           }
           setIsContractDirty(false);
@@ -737,7 +711,8 @@ export default function PlacementDocumentCenterPage() {
               name: createdPlacementName,
               applicant: (createdPlacement as any)?.applicant || applicantId,
               destination_country: (createdPlacement as any)?.destination_country || destinationCountry,
-              contract_file: createdPlacement?.contract_file || fileId,
+              contract_file: isXlsxFile ? createdPlacement?.contract_file : (createdPlacement?.contract_file || fileId),
+              musaned_file: (createdPlacement as any)?.musaned_file || (isXlsxFile ? fileId : undefined),
               status: createdPlacement?.status || "Selected",
             } as V2PlacementRecord;
             queryClient.setQueryData(
@@ -784,21 +759,38 @@ export default function PlacementDocumentCenterPage() {
 
       const fileId = uploadRes.id || uploadRes.file_id || uploadRes.file_url || "";
       if (!fileId) {
-        throw new Error("Upload completed but no file reference was returned by the server.");
+        throw new Error("Upload completed, but no file reference was returned.");
       }
       const downloadUrl = getFileDownloadUrl(fileId);
       setPreviewFileUrl(downloadUrl);
       setContractPreviewUrl(downloadUrl);
 
       if (previewOnly) {
-        // Run OCR parsing preview only (does not attach to placement)
+        // Run OCR / Musaned Excel parsing preview only (does not attach to placement)
         try {
-          const parsed = await parseContractFileV2(fileId, destinationCountry);
-          const validParsed = extractValidContractFields(parsed);
-          setContractParseResult(validParsed);
-          const count = countExtractedContractFields(validParsed);
+          const parsed = await parseContractFileV2(
+            fileId,
+            destinationCountry,
+            applicant?.passport_number || undefined
+          );
+          if (parsed.format === "musaned" && (parsed.rows?.length || 0) > 1 && !parsed.matched_musaned_row) {
+            toast.warning("Passport Not Found in Musaned Workbook", {
+              description: `Parsed ${parsed.rows?.length || 0} rows, but none matched passport ${applicant?.passport_number || "N/A"}.`,
+            });
+          } else {
+            const validParsed = extractValidContractFields(parsed);
+            setContractParseResult(validParsed);
+          }
+          const count = countExtractedContractFields(extractValidContractFields(parsed));
           const extraction = parsed.extraction;
-          if (extraction) {
+          if (parsed.format === "musaned") {
+            const matched = parsed.matched_musaned_row || parsed.rows?.[0];
+            if (matched) {
+              toast.success("Musaned Excel Parsed for Preview", {
+                description: `Extracted fields for ${matched.candidate_name || applicant?.full_name || "candidate"}. Review and upload to apply.`,
+              });
+            }
+          } else if (extraction) {
             switch (extraction.status) {
               case "ok":
                 toast.success("Contract Parsed for Preview", {
@@ -806,8 +798,8 @@ export default function PlacementDocumentCenterPage() {
                 });
                 break;
               case "reader_missing":
-                toast.warning("Server Document Reader Missing", {
-                  description: extraction.message || "Document reader is missing on the server. Please enter terms manually.",
+                toast.warning("Automatic Document Reader Unavailable", {
+                  description: extraction.message || "Automatic document reading is unavailable right now. Please enter terms manually.",
                 });
                 break;
               case "no_fields":
@@ -822,7 +814,7 @@ export default function PlacementDocumentCenterPage() {
                 break;
               case "file_unreadable":
                 toast.error("File Unreadable", {
-                  description: extraction.message || "The file could not be read by the server.",
+                  description: extraction.message || "This file could not be read. Please verify the file or enter terms manually.",
                 });
                 break;
               default:
@@ -847,15 +839,21 @@ export default function PlacementDocumentCenterPage() {
           });
         }
       } else {
-        // Authoritative upload_contract attachment to Placement (Go backend extracts and saves in one operation)
+        // Authoritative upload_contract attachment to Placement (backend extracts and saves in one operation)
         const uploadContractRes = await uploadContractV2(targetPlacement!.name, fileId);
+        const uploadedMusaned = (uploadContractRes as any)?.musaned || null;
+        setMusanedUploadReport(uploadedMusaned);
 
         let validPlacement = extractValidContractFields(uploadContractRes);
         let extraction = uploadContractRes?.extraction || (uploadContractRes as any)?.message?.extraction;
 
-        if (countExtractedContractFields(validPlacement) === 0 && !extraction) {
+        if (countExtractedContractFields(validPlacement) === 0 && !extraction && !uploadedMusaned) {
           try {
-            const parsed = await parseContractFileV2(fileId, destinationCountry);
+            const parsed = await parseContractFileV2(
+              fileId,
+              destinationCountry,
+              applicant?.passport_number || undefined
+            );
             const parsedFields = extractValidContractFields(parsed);
             if (Object.keys(parsedFields).length > 0) {
               validPlacement = { ...validPlacement, ...parsedFields };
@@ -877,13 +875,23 @@ export default function PlacementDocumentCenterPage() {
             ...validPlacement,
           }));
         }
-        if (extraction) {
+        if (uploadedMusaned) {
+          const conflictCount = Array.isArray(uploadedMusaned.conflicts) ? uploadedMusaned.conflicts.length : 0;
+          toast.success(
+            conflictCount > 0 ? "Musaned Excel Applied (With Conflicts)" : "Musaned Excel Applied",
+            {
+              description: `Saved to Musaned file on ${targetPlacement!.name} without altering PDF contract_file.${conflictCount > 0 ? ` ${conflictCount} existing value(s) differed and were not overwritten.` : ""}`,
+            }
+          );
+        } else if (extraction) {
           setContractExtractionMeta(extraction);
         }
         setIsContractDirty(false);
         const extractedCount = countExtractedContractFields(validPlacement);
 
-        if (extraction) {
+        if (uploadedMusaned) {
+          // Musaned upload toast already displayed above
+        } else if (extraction) {
           switch (extraction.status) {
             case "ok":
               toast.success("Contract Attached & Info Extracted", {
@@ -891,8 +899,8 @@ export default function PlacementDocumentCenterPage() {
               });
               break;
             case "reader_missing":
-              toast.warning("Server Document Reader Missing", {
-                description: extraction.message || "Contract attached, but the server has no document reader installed (mutool missing). Please enter terms manually.",
+              toast.warning("Automatic Document Reader Unavailable", {
+                description: extraction.message || "Contract attached, but automatic document reading is unavailable. Please enter terms manually.",
               });
               break;
             case "no_fields":
@@ -907,7 +915,7 @@ export default function PlacementDocumentCenterPage() {
               break;
             case "file_unreadable":
               toast.error("Contract File Unreadable", {
-                description: extraction.message || "The stored file could not be read by the server.",
+                description: extraction.message || "The attached file could not be read. Please enter terms manually.",
               });
               break;
             default:
@@ -965,7 +973,11 @@ export default function PlacementDocumentCenterPage() {
 
     setIsRetryingExtraction(true);
     try {
-      const parsed = await parseContractFileV2(targetFile, destinationCountry);
+      const parsed = await parseContractFileV2(
+        targetFile,
+        destinationCountry,
+        applicant?.passport_number || undefined
+      );
       const validParsed = extractValidContractFields(parsed);
       const validPlacement = extractValidContractFields(activePlacement);
       const combined = {
@@ -993,8 +1005,8 @@ export default function PlacementDocumentCenterPage() {
             });
             break;
           case "reader_missing":
-            toast.warning("Server Document Reader Missing", {
-              description: extraction.message || "Document reader is missing on the server (mutool). Please enter contract terms manually.",
+            toast.warning("Automatic Document Reader Unavailable", {
+              description: extraction.message || "Automatic document reading is unavailable right now. Please enter contract terms manually.",
             });
             break;
           case "no_fields":
@@ -1391,7 +1403,7 @@ export default function PlacementDocumentCenterPage() {
 
       const fileId = uploadRes.id || uploadRes.file_id || uploadRes.file_url || "";
       if (!fileId) {
-        throw new Error("Upload completed but no file reference was returned by the server.");
+        throw new Error("Upload completed, but no file reference was returned.");
       }
       setPreviewFileUrl(fileId);
 
@@ -1414,8 +1426,8 @@ export default function PlacementDocumentCenterPage() {
             });
           } else {
             setBackendVisaExtractionFailed(true);
-            toast.warning("Backend Extractor Returned No Fields", {
-              description: "The backend visa extractor did not return structured fields for this document. Please enter the fields manually below and notify the backend team to adjust the extractor.",
+            toast.warning("No Visa Details Extracted", {
+              description: "No structured details could be read from this visa document. Please enter the fields manually below.",
               duration: 8000,
             });
           }
@@ -1472,8 +1484,8 @@ export default function PlacementDocumentCenterPage() {
           }
         } else {
           setBackendVisaExtractionFailed(true);
-          toast.warning("Backend Extractor Returned No Fields", {
-            description: "The backend visa extractor did not return structured fields for this document. Please enter the fields manually below and notify the backend team to adjust the extractor.",
+          toast.warning("No Visa Details Extracted", {
+            description: "No structured details could be read from this visa document. Please enter the fields manually below.",
             duration: 8000,
           });
         }
@@ -1538,15 +1550,15 @@ export default function PlacementDocumentCenterPage() {
         }
       } else {
         setBackendVisaExtractionFailed(true);
-        toast.warning("Backend Extractor Returned No Fields", {
-          description: "The backend visa extractor did not return structured fields for this document. Please enter fields manually below and notify the backend team to adjust the extractor.",
+        toast.warning("No Visa Details Extracted", {
+          description: "No structured details could be read from this visa document. Please enter fields manually below.",
           duration: 8000,
         });
       }
     } catch (err: any) {
       setBackendVisaExtractionFailed(true);
-      toast.error("Backend Visa Extraction Failed", {
-        description: err?.message || "Failed to extract details from visa document. Please review manually and notify the backend team.",
+      toast.error("Visa Extraction Failed", {
+        description: err?.message || "Failed to extract details from the visa document. Please review and enter the fields manually.",
         duration: 8000,
       });
     } finally {
@@ -1863,19 +1875,6 @@ export default function PlacementDocumentCenterPage() {
         </div>
       </div>
 
-      {activePlacement?.status === "Requested" && (
-        <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-4 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-3 shadow-xs">
-          <AlertCircle className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <h4 className="font-bold text-sm">Selection Request Under Review</h4>
-            <p className="text-amber-800 dark:text-amber-300">
-              This candidate was requested for selection and is awaiting review and confirmation by internal agency office staff.
-              Employment contracts and eVisa documents cannot be uploaded until the selection request has been approved.
-            </p>
-          </div>
-        </div>
-      )}
-
       {/* ------------------------------------------------------------- */}
       {/* Navigation Tabs (Contract vs Kuwait Visa)                     */}
       {/* ------------------------------------------------------------- */}
@@ -2043,9 +2042,9 @@ export default function PlacementDocumentCenterPage() {
                     <FileUp className="h-3.5 w-3.5 text-emerald-600" />
                     Attach Signed Contract
                   </span>
-                  {activePlacement?.contract_file ? (
+                  {(activePlacement?.contract_file || (activePlacement as any)?.musaned_file) ? (
                     <Badge variant="outline" className="text-[9.5px] py-0 border-emerald-300 text-emerald-800 bg-emerald-50">
-                      Contract Attached
+                      {activePlacement?.contract_file ? "Contract Attached" : "Musaned Attached"}
                     </Badge>
                   ) : (
                     <Badge variant="outline" className="text-[9.5px] py-0 border-slate-300 text-slate-500">
@@ -2056,44 +2055,23 @@ export default function PlacementDocumentCenterPage() {
               </CardHeader>
 
               <CardContent className="px-3 pb-2.5 pt-0 space-y-2">
-                {(activePlacement as any)?.request_denied === 1 ? (
-                  <div className="p-4 rounded-xl border border-rose-300 dark:border-rose-900/60 bg-rose-50/80 dark:bg-rose-950/30 text-rose-900 dark:text-rose-200 text-xs space-y-2">
-                    <div className="flex items-center gap-2 font-bold text-sm text-rose-800 dark:text-rose-300">
-                      <AlertCircle className="h-4 w-4 text-rose-600" />
-                      Unavailable. Please select another candidate.
-                    </div>
-                    <p className="text-[11px] text-slate-600 dark:text-zinc-300">
-                      This selection request was not confirmed. Please return to the candidate pool to select another candidate.
-                    </p>
-                    <Link href="/agent">
-                      <Button size="sm" className="bg-emerald-800 hover:bg-emerald-900 text-white text-xs h-7.5 px-3 font-semibold">
-                        Return to Candidate Pool
-                      </Button>
-                    </Link>
-                  </div>
-                ) : activePlacement?.status === "Requested" ? (
-                  <div className="p-4 rounded-xl border border-amber-300 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 text-xs space-y-2">
-                    <div className="flex items-center gap-2 font-bold text-sm text-amber-800 dark:text-amber-300">
-                      <AlertTriangle className="h-4 w-4 text-amber-600" />
-                      Awaiting Internal Confirmation
-                    </div>
-                    <p className="text-[11px] text-slate-600 dark:text-zinc-300 leading-relaxed">
-                      Your request is awaiting review by the agency office. Contract uploading and processing are unavailable until the selection request is approved by internal staff.
-                    </p>
-                  </div>
-                ) : (
-                  <>
+                <>
                     {isMuayena && !activePlacement && (
                       <div className="space-y-1.5 pb-2.5">
                         <Label className="text-xs font-bold text-slate-800 dark:text-zinc-200 flex items-center gap-1.5">
                           <Building2 className="h-3.5 w-3.5 text-emerald-700" />
-                          Allocated Partner Agency ({destinationCountry}) <span className="text-rose-500">*</span>
+                          Allocated Partner Agency ({destinationCountry}){" "}
+                          {contractFile?.name?.toLowerCase().trim().endsWith(".xlsx") ? (
+                            <span className="text-[10px] font-normal text-emerald-700 dark:text-emerald-400">(Optional for .xlsx — read from sheet)</span>
+                          ) : (
+                            <span className="text-rose-500">*</span>
+                          )}
                         </Label>
-                        <select
+                        <Select
                           value={muayenaContractor}
                           onChange={(e) => setMuayenaContractor(e.target.value)}
                           disabled={isContractUploading}
-                          className="select-styled w-full h-8 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-2.5 py-1 text-xs text-slate-900 dark:text-zinc-200"
+                          className="h-8 text-xs"
                         >
                           <option value="">Select Partner Agency...</option>
                           {muayenaContractors.map((c: V2ContractorRecord) => (
@@ -2101,7 +2079,7 @@ export default function PlacementDocumentCenterPage() {
                               {c.company_name || c.name} {c.country ? `(${c.country})` : ""}
                             </option>
                           ))}
-                        </select>
+                        </Select>
                         <p className="text-[10.5px] text-slate-500 dark:text-zinc-400">
                           Prefilled with worker&apos;s registered agency. Uploading contract binds candidate directly to this partner agency.
                         </p>
@@ -2111,18 +2089,25 @@ export default function PlacementDocumentCenterPage() {
                     <PremiumDropzone
                       id="contract-doc-dropzone"
                       variant="compact"
-                      accept=".pdf, .docx, .odt, image/png, image/jpeg, image/jpg, image/webp, application/pdf, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/vnd.oasis.opendocument.text"
+                      accept=".pdf, .docx, .odt, .xlsx, image/png, image/jpeg, image/jpg, image/webp, application/pdf, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/vnd.oasis.opendocument.text, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                       value={contractFile || contractPreviewUrl}
-                      fileName={contractFile?.name || (activePlacement?.contract_file ? "Employment Contract" : undefined)}
+                      fileName={contractFile?.name || (activePlacement?.contract_file ? "Employment Contract" : (activePlacement as any)?.musaned_file ? "Musaned Report (.xlsx)" : undefined)}
                       fileSize={contractFile?.size}
                       isLoading={isContractUploading}
                       loadingText="Uploading & extracting contract info..."
-                      label="Employment Contract Document"
-                      description="PDF, Word (.docx, .odt), or image (PNG, JPEG, WebP up to 20MB)"
+                      label="Employment Contract / Musaned Excel (.xlsx)"
+                      description="PDF, Word (.docx, .odt), Excel (.xlsx), or image (PNG, JPEG, WebP up to 20MB)"
                       onFileSelect={(file) => {
-                        if (file.name.toLowerCase().endsWith(".doc")) {
+                        const lower = file.name.toLowerCase().trim();
+                        if (lower.endsWith(".xls")) {
+                          toast.error("Unsupported Format (.xls)", {
+                            description: "Old .xls files are not supported — please save it as .xlsx and upload again.",
+                          });
+                          return;
+                        }
+                        if (lower.endsWith(".doc")) {
                           toast.error("Unsupported Format (.doc)", {
-                            description: "Legacy Word .doc is not supported by the backend parser. Please save as .docx or .pdf before uploading.",
+                            description: "Legacy Word .doc files are not supported. Please save as .docx or .pdf before uploading.",
                           });
                           return;
                         }
@@ -2143,7 +2128,7 @@ export default function PlacementDocumentCenterPage() {
                             !contractFile ||
                             isContractUploading ||
                             (!isMuayena && isPlacementsLoading && !activePlacement) ||
-                            (isMuayena && !activePlacement && !muayenaContractor && muayenaContractors.length > 0)
+                            (isMuayena && !activePlacement && !contractFile.name.toLowerCase().trim().endsWith(".xlsx") && !muayenaContractor && muayenaContractors.length > 0)
                           }
                           onClick={() => handleUploadContract(false)}
                           className="flex-1 bg-emerald-900 hover:bg-emerald-950 dark:bg-emerald-700 text-white text-xs font-semibold h-7.5 shadow-xs"
@@ -2161,8 +2146,33 @@ export default function PlacementDocumentCenterPage() {
                         </Button>
                       </div>
                     )}
+
+                    {musanedUploadReport && (
+                      <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/60 dark:bg-emerald-950/20 p-2 text-[11px] space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-emerald-900 dark:text-emerald-300">
+                            Musaned Row Applied ({musanedUploadReport.passport_number || applicant?.passport_number || "Matched"})
+                          </span>
+                          {musanedUploadReport.agency?.name && (
+                            <Badge variant="outline" className="text-[10px] py-0 border-emerald-300 text-emerald-800 dark:text-emerald-300">
+                              Agency: {musanedUploadReport.agency.name} ({musanedUploadReport.agency.state || "matched"})
+                            </Badge>
+                          )}
+                        </div>
+                        {Array.isArray(musanedUploadReport.conflicts) && musanedUploadReport.conflicts.length > 0 && (
+                          <div className="text-[10.5px] text-amber-800 dark:text-amber-300">
+                            <strong>Conflicts (existing values kept):</strong>{" "}
+                            {musanedUploadReport.conflicts.map((c: any) => `${c.field}: ${c.current} (file: ${c.in_file})`).join(" • ")}
+                          </div>
+                        )}
+                        {Array.isArray(musanedUploadReport.warnings) && musanedUploadReport.warnings.length > 0 && (
+                          <div className="text-[10.5px] text-amber-800 dark:text-amber-300">
+                            {musanedUploadReport.warnings.join(" • ")}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </>
-                )}
               </CardContent>
             </Card>
 
@@ -2235,9 +2245,9 @@ export default function PlacementDocumentCenterPage() {
                   <div className="p-2.5 rounded-lg border border-amber-300/80 bg-amber-50/90 dark:bg-amber-950/30 dark:border-amber-800 text-amber-950 dark:text-amber-200 text-xs flex items-start gap-2">
                     <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                     <div className="flex-1">
-                      <div className="font-semibold text-xs text-amber-900 dark:text-amber-200">Server Document Reader Missing</div>
+                      <div className="font-semibold text-xs text-amber-900 dark:text-amber-200">Automatic Document Reader Unavailable</div>
                       <div className="text-[11px] text-amber-800 dark:text-amber-300 mt-0.5 leading-relaxed">
-                        {contractExtractionMeta.message || "This server cannot read contract files right now: its document reader is not installed. You can type all fields directly in the cells below."}
+                        {contractExtractionMeta.message || "Automatic document reading is unavailable right now. You can enter all fields directly below."}
                       </div>
                     </div>
                   </div>
@@ -2289,13 +2299,13 @@ export default function PlacementDocumentCenterPage() {
                   {/* Currency */}
                   <div className="p-1 px-1.5 rounded-md bg-slate-50 dark:bg-[#181820] border border-slate-200 dark:border-[#22222a] space-y-0.5">
                     <span className="text-[9.5px] uppercase font-bold text-slate-500 dark:text-zinc-400 block leading-tight">Currency</span>
-                    <select
+                    <Select
                       value={contractFields.contract_salary_currency}
                       onChange={(e) => {
                         setContractFields((p) => ({ ...p, contract_salary_currency: e.target.value }));
                         setIsContractDirty(true);
                       }}
-                      className="w-full h-6.5 text-xs font-semibold px-1.5 py-0 rounded bg-white dark:bg-[#121217] border border-slate-200 dark:border-[#2a2a35] focus:ring-1 focus:ring-emerald-500"
+                      className="h-6.5 text-xs font-semibold px-1.5 py-0"
                     >
                       <option value="SAR">SAR</option>
                       <option value="KWD">KWD</option>
@@ -2303,7 +2313,7 @@ export default function PlacementDocumentCenterPage() {
                       <option value="ETB">ETB</option>
                       <option value="AED">AED</option>
                       <option value="QAR">QAR</option>
-                    </select>
+                    </Select>
                   </div>
 
                   {/* Contract Number */}
@@ -2643,10 +2653,10 @@ export default function PlacementDocumentCenterPage() {
                           disabled={!visaFile || isVisaUploading}
                           onClick={() => handleUploadVisa(true)}
                           className="text-xs h-7.5 px-2.5"
-                          title="Run OCR parsing preview without mutating placement"
+                          title="Preview extracted details without saving yet"
                         >
                           <Eye className="h-3 w-3 mr-1" />
-                          Preview OCR
+                          Preview Extract
                         </Button>
                       </div>
                     )}
@@ -2709,10 +2719,10 @@ export default function PlacementDocumentCenterPage() {
                         <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                         <div className="flex-1">
                           <span className="font-bold text-xs text-amber-900 dark:text-amber-200 block">
-                            Backend Extractor Returned No Fields
+                            No Visa Details Automatically Extracted
                           </span>
                           <span className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed block mt-0.5">
-                            The backend parser did not extract visa fields (Visa Number, Issue Date, Expiry Date, Sponsor) from this file. You can enter all fields manually below (excel-like), and notify the backend team to update the eVisa extraction parser.
+                            No structured visa fields (Visa Number, Issue Date, Expiry Date, Sponsor) could be read from this file. You can enter all fields manually below.
                           </span>
                         </div>
                       </div>

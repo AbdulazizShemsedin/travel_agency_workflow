@@ -2,26 +2,20 @@
 
 import * as React from "react";
 import { UseFormReturn } from "react-hook-form";
-import { GraduationCap, Briefcase, Award, User, Globe, Car, Check, Film, Loader2, CheckCircle2 } from "lucide-react";
+import { GraduationCap, Briefcase, Award, User, Globe, Car, Check } from "lucide-react";
 import {
   BaseApplicantFormValues,
   EDUCATION_OPTIONS,
   JOB_APPLIED_OPTIONS,
   DESTINATION_COUNTRY_OPTIONS,
 } from "@/lib/validations/applicant.schema";
-import {
-  isExperiencedCountry,
-  uploadApplicantVideoV2,
-  getFileDownloadUrl,
-} from "@/lib/api/v2";
+import { isExperiencedCountry } from "@/lib/api/v2";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
-import { PremiumDropzone } from "@/components/ui/PremiumDropzone";
-import { toast } from "sonner";
 
 interface Step2EducationExperienceProps {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -51,56 +45,6 @@ export function Step2EducationExperience({
   const [hasExperience, setHasExperience] = React.useState<boolean>(() => {
     return isExperiencedCountry(expCountry);
   });
-
-  const [isUploadingVideo, setIsUploadingVideo] = React.useState(false);
-  // The bucket is private, so a just-uploaded video previews from the browser's own copy.
-  const [videoPreviewFile, setVideoPreviewFile] = React.useState<File | null>(null);
-  const videoUrl = watch("experience_video" as any) || watch("video_url" as any) || watch("intro_video" as any) || watch("video" as any);
-
-  const handleVideoFileSelect = async (file: File) => {
-    try {
-      const ext = (file.name.split(".").pop() || "").toLowerCase();
-      if (!["mp4", "webm", "mov"].includes(ext)) {
-        toast.error("Unsupported Video Format", {
-          description: "Only MP4, WEBM, and MOV video files are supported.",
-        });
-        return;
-      }
-
-      if (file.size > 500 * 1024 * 1024) {
-        toast.error("Video Too Large", {
-          description: `The video is ${(file.size / (1024 * 1024)).toFixed(1)} MB. The limit is 500 MB.`,
-        });
-        return;
-      }
-
-      setIsUploadingVideo(true);
-      const activeApplicantName = ((watch("name" as any) || (form.getValues() as any)?.name) || "") as string;
-
-      if (!activeApplicantName) {
-        toast.error("Save Draft First", {
-          description: "An applicant record must exist before uploading a candidate video via /v1/applicants/{name}/video/start.",
-        });
-        return;
-      }
-
-      // Dedicated video protocol: start_video_upload -> direct PUT -> finish_video_upload (no /v1/uploads or /v1/files fallback)
-      const { fileId } = await uploadApplicantVideoV2(activeApplicantName, file);
-      if (fileId) {
-        setValue("experience_video" as any, fileId, { shouldDirty: true });
-        const playUrl = getFileDownloadUrl(fileId) || fileId;
-        setValue("video_url" as any, playUrl, { shouldDirty: true });
-        setValue("intro_video" as any, playUrl, { shouldDirty: true });
-        setValue("video" as any, playUrl, { shouldDirty: true });
-      }
-      setVideoPreviewFile(file);
-      toast.success("Candidate video uploaded successfully!");
-    } catch (err: any) {
-      toast.error("Video upload failed", { description: err?.message || "Could not upload the video directly to storage. Please verify file format and size, and try again." });
-    } finally {
-      setIsUploadingVideo(false);
-    }
-  };
 
   React.useEffect(() => {
     if (isExperiencedCountry(expCountry)) {
@@ -567,30 +511,6 @@ export function Step2EducationExperience({
                     {...register("experience_period")}
                   />
                 </div>
-              </div>
-
-              {/* Video Upload Field (Conditionally shown for experienced applicants) */}
-              <div className="space-y-2">
-                <Label className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
-                  <Film className="h-3.5 w-3.5 text-emerald-800 dark:text-emerald-400" />
-                  Candidate Introduction / Skill Video <span className="text-slate-400 font-normal">(Optional)</span>
-                </Label>
-                <PremiumDropzone
-                  id="candidate-video-dropzone"
-                  variant="video"
-                  value={videoPreviewFile || videoUrl}
-                  isLoading={isUploadingVideo}
-                  loadingText="Uploading candidate video..."
-                  onFileSelect={handleVideoFileSelect}
-                  onRemove={() => {
-                    setVideoPreviewFile(null);
-                    setValue("experience_video" as any, "", { shouldDirty: true });
-                    setValue("video_url" as any, "", { shouldDirty: true });
-                    setValue("intro_video" as any, "", { shouldDirty: true });
-                    setValue("video" as any, "", { shouldDirty: true });
-                    toast.info("Candidate video removed");
-                  }}
-                />
               </div>
             </div>
           )}

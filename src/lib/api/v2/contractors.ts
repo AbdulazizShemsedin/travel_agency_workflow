@@ -23,9 +23,6 @@ export interface V2ContractorRecord {
   contractor_name: string;
   company_name?: string;
   country: string;
-  user?: string;
-  user_email?: string;
-  user_first_name?: string;
   communication_manager?: string;
   contact_person?: string;
   phone?: string;
@@ -49,8 +46,6 @@ export interface V2CreateContractorPayload {
   contractor_name?: string;
   company_name?: string;
   country?: string;
-  user_email?: string;
-  user_first_name?: string;
   communication_manager?: string;
   contact_person?: string;
   phone?: string;
@@ -112,7 +107,7 @@ export async function listContractorsV2(
 }
 
 /**
- * Registers a new foreign agency and creates its linked portal user.
+ * Registers a new partner agency (internal directory record; no portal login user).
  */
 export async function createContractorV2(
   payload: V2CreateContractorPayload
@@ -121,7 +116,8 @@ export async function createContractorV2(
     throw new ApiV2Error("Destination country is required to register a foreign agency.", 400);
   }
 
-  const rawUserEmail = (payload.user_email || payload.email || "").trim().toLowerCase();
+  const trimmedEmail = (payload.email || "").trim().toLowerCase();
+  const trimmedContactPerson = (payload.contact_person || "").trim();
   const result = await requestV2<any>(
     "/api/method/agency_tracking.api.contractor.write?op=create_contractor",
     {
@@ -129,8 +125,8 @@ export async function createContractorV2(
       body: {
         contractor_name: payload.contractor_name || payload.company_name,
         country: payload.country.trim(),
-        user_email: rawUserEmail,
-        user_first_name: payload.user_first_name || payload.contact_person,
+        ...(trimmedEmail ? { email: trimmedEmail } : {}),
+        ...(trimmedContactPerson ? { contact_person: trimmedContactPerson } : {}),
         ...(payload.communication_manager ? { communication_manager: payload.communication_manager } : {}),
         ...(payload.notes?.trim() ? { notes: payload.notes.trim() } : {}),
         ...(payload.phone?.trim() ? { phone: payload.phone.trim() } : {}),
@@ -143,8 +139,7 @@ export async function createContractorV2(
 }
 
 /**
- * Updates an existing Contractor record and its linked foreign agency contact details
- * via the dedicated whitelisted contractor_api.update_contractor endpoint.
+ * Updates an existing Contractor record via contractor.write?op=update_contractor.
  */
 export async function updateContractorV2(
   name: string,
@@ -158,7 +153,6 @@ export async function updateContractorV2(
     whatsapp?: string;
     email?: string;
     notes?: string;
-    user?: string;
     [key: string]: any;
   }
 ): Promise<any> {
@@ -170,11 +164,11 @@ export async function updateContractorV2(
         name,
         contractor_name: payload.contractor_name || payload.company_name,
         country: payload.country,
-        contact_person: payload.contact_person,
-        communication_manager: payload.communication_manager,
-        phone: payload.phone,
-        whatsapp: payload.whatsapp,
-        ...(payload.email ? { email: payload.email.trim() } : {}),
+        ...(payload.contact_person !== undefined ? { contact_person: payload.contact_person.trim() } : {}),
+        ...(payload.communication_manager !== undefined ? { communication_manager: payload.communication_manager } : {}),
+        ...(payload.phone !== undefined ? { phone: payload.phone } : {}),
+        ...(payload.whatsapp !== undefined ? { whatsapp: payload.whatsapp.trim() } : {}),
+        ...(payload.email !== undefined ? { email: payload.email.trim().toLowerCase() } : {}),
         // Staff notes (blank clears them).
         ...(payload.notes !== undefined ? { notes: payload.notes ?? "" } : {}),
         ...(payload.batch_mode !== undefined ? { batch_mode: payload.batch_mode } : {}),

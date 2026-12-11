@@ -170,7 +170,7 @@ export const ONBOARDING_STEPS: TourStep[] = [
     title: "Welcome to Travel Agency ERP",
     subtitle: "Enterprise Overseas Placement System",
     description:
-      "This system coordinates the full lifecycle of overseas employment candidates—from passport OCR intake and bilateral CV generation to corridor clearance (LMIS, Te'shir, Embassy) and flight departure.",
+      "This system coordinates the full lifecycle of overseas employment candidates—from passport intake and CV generation to travel clearance (LMIS, Te'shir, Embassy) and flight departure.",
     route: "/dashboard",
     targetSelector: '[data-tour="sidebar-brand"]',
     placement: "bottom",
@@ -185,7 +185,7 @@ export const ONBOARDING_STEPS: TourStep[] = [
     route: "/dashboard",
     targetSelector: '[data-tour="dashboard-kpis"]',
     placement: "bottom",
-    tip: "All statistics update dynamically from live database records without demo fallbacks.",
+    tip: "All statistics update automatically from live agency records.",
   },
   {
     id: "onboard-pipeline",
@@ -202,7 +202,7 @@ export const ONBOARDING_STEPS: TourStep[] = [
     title: "Intake & Registration Form",
     subtitle: "High-Speed Candidate Onboarding",
     description:
-      "Click here to register new candidates. Features instant passport OCR extraction, camera capture, drag-and-drop media dropzones, and smart error navigation.",
+      "Click here to register new candidates. Features automatic passport reading, camera capture, drag-and-drop file uploads, and guided form checks.",
     route: "/dashboard",
     targetSelector: '[data-tour="add-applicant-button"]',
     placement: "right",
@@ -286,13 +286,13 @@ export const PRESENTATION_SECTIONS: TourSection[] = [
       {
         id: "pres-dash-kpis",
         title: "Real-Time KPI Operations Cards",
-        subtitle: "Live Backend Aggregations",
+        subtitle: "Live Agency Totals",
         description:
           "These top cards provide immediate oversight into key agency operations: Total Registered Applicants, Placements in Clearance Streams, Candidates Cleared for Departure, and Active Corridors.",
         route: "/dashboard",
         targetSelector: '[data-tour="dashboard-kpis"]',
         placement: "bottom",
-        tip: "Data updates directly from production database records without mock data.",
+        tip: "Data updates directly from live operational records.",
       },
       {
         id: "pres-dash-pipeline",
@@ -319,9 +319,9 @@ export const PRESENTATION_SECTIONS: TourSection[] = [
   {
     id: "sec-intake",
     title: "Candidate Intake & Smart Registration",
-    subtitle: "Fast-Path Onboarding & OCR",
+    subtitle: "Fast Onboarding & Passport Scanning",
     description:
-      "Demonstrate high-speed passport OCR extraction, drag-and-drop media dropzones, Easy-Injaz layout conformance, and smart error validation.",
+      "Demonstrate fast passport scanning, drag-and-drop photo uploads, guided registration layout, and clear validation.",
     icon: UserPlus,
     route: "/applicants/new",
     requiredRole: "registerApplicant",
@@ -331,17 +331,17 @@ export const PRESENTATION_SECTIONS: TourSection[] = [
         title: "Smart Intake & Registration Form",
         subtitle: "Dual-Track Registration (Standard & Muayena)",
         description:
-          "Supports both Standard pool candidates and Muayena direct contractor assignments. Grounded strictly in Frappe field floors with clear mandatory (*) indicators.",
+          "Supports both Standard pool candidates and Muayena direct contractor assignments, with clear mandatory (*) indicators.",
         route: "/applicants/new",
         targetSelector: '[data-tour="registration-form-container"]',
         placement: "top",
       },
       {
         id: "pres-intake-ocr",
-        title: "High-Speed Passport OCR Dropzone",
+        title: "Passport Auto-Fill Dropzone",
         subtitle: "Automated Data Extraction",
         description:
-          "Staff can drag-and-drop or paste (Ctrl+V) passport scans. The asynchronous OCR engine parses full name, passport number, birth date, gender, and nationality in seconds with mid-extraction cancel support.",
+          "Staff can drag-and-drop or paste (Ctrl+V) passport scans to fill in full name, passport number, birth date, gender, and nationality in seconds.",
         route: "/applicants/new",
         targetSelector: '[data-tour="passport-dropzone"]',
         placement: "bottom",
@@ -568,19 +568,19 @@ export const PRESENTATION_SECTIONS: TourSection[] = [
   {
     id: "sec-chat",
     title: "Real-Time Communication & Messaging",
-    subtitle: "Staff & Foreign Agency Chat",
+    subtitle: "Internal Staff Chat",
     description:
-      "Explore real-time messaging, internal colleague threads, partner agency communication, read receipts (ticks), presence tracking, and supervisor oversight.",
+      "Explore real-time messaging, internal colleague threads, read receipts (ticks), presence tracking, and supervisor oversight.",
     icon: MessageSquare,
     route: "/chat",
     requiredRole: "manageCommunication",
     steps: [
       {
         id: "pres-chat-threads",
-        title: "Unified Communication Channels",
-        subtitle: "Strict Party Isolation",
+        title: "Internal Communication Channels",
+        subtitle: "Role & Thread Access",
         description:
-          "Maintains separate channels for internal staff discussions and external foreign agency partner communications. Fast search locates threads by colleague name or agency contractor.",
+          "Supports private channels for internal staff discussions across departments. Fast search locates threads by colleague name or topic.",
         route: "/chat",
         targetSelector: '[data-tour="chat-thread-list"]',
         placement: "right",
@@ -599,10 +599,10 @@ export const PRESENTATION_SECTIONS: TourSection[] = [
   },
   {
     id: "sec-foreign-agencies",
-    title: "Foreign Agencies & Partner Portal",
-    subtitle: "Rate Matrix & International Access",
+    title: "Foreign Agencies Directory",
+    subtitle: "Rate Matrix & Partner Directory",
     description:
-      "Review the registered foreign agency directory, multi-dimensional commission rate matrix, and dedicated foreign partner portal.",
+      "Review the registered foreign agency directory and multi-dimensional commission rate matrix.",
     icon: Building2,
     route: "/contractors",
     requiredRole: "manageContractors",
@@ -612,7 +612,7 @@ export const PRESENTATION_SECTIONS: TourSection[] = [
         title: "Foreign Agency Directory",
         subtitle: "International Partner Network",
         description:
-          "Manage overseas partner agencies in Saudi Arabia and Kuwait. Displays active placements, owed commissions, batch thresholds, and linked user accounts.",
+          "Manage overseas partner agencies in Saudi Arabia and Kuwait. Displays active placements, owed commissions, batch thresholds, and partner contact details.",
         route: "/contractors",
         targetSelector: '[data-tour="contractors-table"]',
         placement: "top",
@@ -728,9 +728,9 @@ export const PRESENTATION_SECTIONS: TourSection[] = [
   {
     id: "sec-admin",
     title: "System Administration & Role Governance",
-    subtitle: "RBAC Security & Default Roles",
+    subtitle: "Permissions & Default Roles",
     description:
-      "Examine system employee accounts, canonical 16-role V2 RBAC, default corridor specialist assignments, and cloud storage diagnostics.",
+      "Review staff accounts, permission roles, default specialist assignments, and file storage status.",
     icon: Briefcase,
     route: "/employees",
     requiredRole: "manageUsers",
@@ -738,9 +738,9 @@ export const PRESENTATION_SECTIONS: TourSection[] = [
       {
         id: "pres-employees-roster",
         title: "Employee Roster & Role Mapping",
-        subtitle: "Canonical 16-Role V2 RBAC",
+        subtitle: "Staff Roles & Access",
         description:
-          "Manage internal staff accounts, user activation status, and role assignments. Administrative permissions are consolidated strictly to 'Admin' with zero external Frappe Desk dependency.",
+          "Manage internal staff accounts, user activation status, and role assignments directly within the portal.",
         route: "/employees",
         targetSelector: '[data-tour="employees-roster-table"]',
         placement: "top",

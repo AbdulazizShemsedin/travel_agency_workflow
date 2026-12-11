@@ -28,6 +28,7 @@ import { useAuth } from "@/components/providers/AuthProvider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Select } from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -227,17 +228,19 @@ export function CountryBanRequestsWorkspace({ onRefresh }: CountryBanRequestsWor
 
           <div className="flex items-center gap-1.5">
             <Filter className="h-3.5 w-3.5 text-slate-400" />
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="h-8 px-2.5 text-xs rounded-md border border-slate-200 dark:border-[#26262e] bg-white dark:bg-[#121217] text-slate-700 dark:text-zinc-200"
-            >
-              <option value="Pending">Pending Review</option>
-              <option value="Approved">Approved (Ready to Use)</option>
-              <option value="Used">Used Pass</option>
-              <option value="Rejected">Rejected</option>
-              <option value="All">All Requests</option>
-            </select>
+            <div className="min-w-[165px]">
+              <Select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="h-8 text-xs"
+              >
+                <option value="Pending">Pending Review</option>
+                <option value="Approved">Approved (Ready to Use)</option>
+                <option value="Used">Used Pass</option>
+                <option value="Rejected">Rejected</option>
+                <option value="All">All Requests</option>
+              </Select>
+            </div>
           </div>
         </div>
 

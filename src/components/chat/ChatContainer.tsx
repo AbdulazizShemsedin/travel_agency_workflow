@@ -10,7 +10,6 @@ import {
   Plus,
   Users,
   Building2,
-  Globe2,
   Search,
   CheckCircle2,
   AlertCircle,
@@ -33,10 +32,10 @@ import {
   Trash2,
 } from "lucide-react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ConfirmationModal } from "@/components/ui/ConfirmationModal";
 import {
@@ -55,7 +54,6 @@ import {
   sendMessageV2,
   deleteMessageV2,
   createInternalThreadV2,
-  createAgencyThreadV2,
   addParticipantV2,
   markReadV2,
   V2ChatThread,
@@ -63,10 +61,7 @@ import {
 } from "@/lib/api/v2/communication";
 import { uploadFileV2, getFileDownloadUrl, cleanFileId } from "@/lib/api/v2/documents";
 import { listEmployeeRosterV2 } from "@/lib/api/v2/employees";
-import { listContractorsV2 } from "@/lib/api/v2/contractors";
 import { listApplicantsV2 } from "@/lib/api/v2/applicants";
-import { listPlacementsV2 } from "@/lib/api/v2/placements";
-import { listChatContactsV2, listPortalCandidatesV2 } from "@/lib/api/v2/portal";
 import { requestV2 } from "@/lib/api/v2/client";
 import { subscribeRealtime, subscribeRealtimeState } from "@/lib/realtime";
 import { shortRef, stripRecordIds } from "@/lib/utils/display-id";
@@ -112,80 +107,19 @@ export function ChatContainer() {
   const { user, authUser, roles } = useAuth();
   const currentEmail = (authUser?.email || "").toLowerCase().trim();
 
-  const pathname = usePathname();
-  const isAgentPortalRoute = Boolean(pathname?.startsWith("/agent"));
-
-  // Role detection
-  // Role detection: strict Foreign Agency check
-  const isForeignAgency = React.useMemo(() => {
-    // Anyone accessing the foreign agent portal is operating in the foreign agent context
-    if (isAgentPortalRoute) return true;
-
-    const userRoles = (roles || []).map((r) => String(r).toLowerCase().trim());
-    const authUserRoles = (authUser?.roles || []).map((r: any) =>
-      typeof r === "string" ? r.toLowerCase().trim() : String(r?.role || "").toLowerCase().trim()
-    );
-    const allRoles = new Set([...userRoles, ...authUserRoles]);
-
-    // Internal staff (Admin, Manager, LMIS, Embassy, Taeshir, etc.) are never foreign agency when on internal routes
-    const internalRoles = [
-      "administrator",
-      "system manager",
-      "admin",
-      "manager",
-      "registrar",
-      "clearance officer",
-      "finance manager",
-      "complaint manager",
-      "ticketer",
-      "communication manager",
-      "contract parser",
-      "saudi lmis",
-      "saudi taeshir",
-      "saudi embassy",
-      "kuwait lmis",
-      "kuwait telesign",
-      "kuwait embassy",
-      "medical officer",
-      "cv",
-    ];
-    if (
-      currentEmail === "administrator" ||
-      authUser?.is_internal_staff === true ||
-      internalRoles.some((r) => allRoles.has(r))
-    ) {
-      return false;
-    }
-
-    return (
-      allRoles.has("foreign agency") ||
-      allRoles.has("foreign agent") ||
-      Boolean((authUser as any)?.contractor)
-    );
-  }, [isAgentPortalRoute, roles, authUser, currentEmail]);
-
   // Executive Admin check: strictly Administrator, System Manager, or Admin only
   const isAdmin = React.useMemo(() => {
-    // Foreign agencies / foreign agents or contractor-linked users can never be Admin
-    if (isForeignAgency) return false;
     const adminRoles = ["administrator", "system manager", "admin"];
     const userRoles = (roles || []).map((r) => String(r).toLowerCase().trim());
     const authUserRoles = (authUser?.roles || []).map((r: any) =>
       typeof r === "string" ? r.toLowerCase().trim() : String(r?.role || "").toLowerCase().trim()
     );
     const allUserRoles = new Set([...userRoles, ...authUserRoles]);
-    if (
-      allUserRoles.has("foreign agency") ||
-      allUserRoles.has("foreign agent") ||
-      Boolean((authUser as any)?.contractor)
-    ) {
-      return false;
-    }
     if (currentEmail === "administrator") return true;
     return adminRoles.some((role) => allUserRoles.has(role));
-  }, [isForeignAgency, roles, authUser, currentEmail]);
+  }, [roles, authUser, currentEmail]);
 
-  // Communication Manager check
+  // Communication Manager check (backend returns only the threads they participate in)
   const isCommunicationManager = React.useMemo(() => {
     const userRoles = (roles || []).map((r) => String(r).toLowerCase().trim());
     const authUserRoles = (authUser?.roles || []).map((r: any) =>
@@ -194,12 +128,6 @@ export function ChatContainer() {
     const allUserRoles = new Set([...userRoles, ...authUserRoles]);
     return allUserRoles.has("communication manager");
   }, [roles, authUser]);
-
-  // Permission to communicate with Foreign Agencies: strictly Admin OR Communication Manager (internal staff only)
-  const canCommunicateWithForeignAgents = React.useMemo(() => {
-    if (isForeignAgency) return false;
-    return isAdmin || isCommunicationManager;
-  }, [isForeignAgency, isAdmin, isCommunicationManager]);
 
   // Audit and Oversight is strictly for users with Admin role only
   const isSupervisorOrAdmin = isAdmin;
@@ -220,7 +148,6 @@ export function ChatContainer() {
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = React.useState<string>("");
-  const [threadTypeFilter, setThreadTypeFilter] = React.useState<"All" | "Agency" | "Internal">("All");
   const [isMobileThreadOpen, setIsMobileThreadOpen] = React.useState<boolean>(false);
 
   // Message Composition State
@@ -234,105 +161,34 @@ export function ChatContainer() {
   const [isNewThreadModalOpen, setIsNewThreadModalOpen] = React.useState<boolean>(false);
   const [isAddParticipantModalOpen, setIsAddParticipantModalOpen] = React.useState<boolean>(false);
 
-  // New Thread Form State: default to "Internal" for internal staff, "Agency" for Foreign Agency
-  const [newThreadType, setNewThreadType] = React.useState<"Internal" | "Agency">("Internal");
+  // New Thread Form State
   const [newThreadRecipient, setNewThreadRecipient] = React.useState<string>("");
-  const [selectedContractorId, setSelectedContractorId] = React.useState<string>("");
   const [newThreadContextType, setNewThreadContextType] = React.useState<string>("General");
-
-  // Sync initial thread type when roles resolve
-  React.useEffect(() => {
-    if (isForeignAgency) {
-      setNewThreadType("Agency");
-    } else {
-      setNewThreadType("Internal");
-    }
-  }, [isForeignAgency]);
-
-  // Staff without foreign agency privileges can strictly only create internal threads
-  React.useEffect(() => {
-    if (!canCommunicateWithForeignAgents && !isForeignAgency) {
-      setNewThreadType("Internal");
-    }
-  }, [canCommunicateWithForeignAgents, isForeignAgency]);
 
   // Add Participant Form State
   const [newParticipantEmail, setNewParticipantEmail] = React.useState<string>("");
 
-  // Queries for internal staff and authorized contacts
+  // Queries for internal staff
   const { data: internalEmployees = [] } = useQuery({
     queryKey: ["v2_employees_chat_dropdown"],
     queryFn: listEmployeeRosterV2,
-    enabled: !isForeignAgency, // staff only; agencies get their contacts from list_chat_contacts
     staleTime: 60000,
   });
 
-  // The staff an agency may message: acting Communication Managers, from the backend (the chat rule
-  // refuses anyone else, and agencies cannot read the employee roster).
-  const { data: agencyContacts = [] } = useQuery({
-    queryKey: ["v2_agency_chat_contacts"],
-    queryFn: listChatContactsV2,
-    enabled: isForeignAgency,
-    staleTime: 60000,
-  });
-
-
-  const { data: availableContractors = [], isLoading: isContractorsLoading } = useQuery({
-    queryKey: ["v2_contractors_chat_dropdown"],
-    queryFn: () => listContractorsV2(),
-    enabled: canCommunicateWithForeignAgents,
-    staleTime: 60000,
-  });
-
-  // Filter internal staff for internal-to-internal colleague chats (excludes contractor logins & foreign agents)
+  // Filter internal staff for colleague chats
   const internalColleagues = React.useMemo(() => {
-    const contractorEmails = new Set<string>();
-    availableContractors.forEach((c: any) => {
-      if (c.user) contractorEmails.add(c.user.toLowerCase().trim());
-      if (c.user_email) contractorEmails.add(c.user_email.toLowerCase().trim());
-      if (c.email) contractorEmails.add(c.email.toLowerCase().trim());
-      if (c.name) contractorEmails.add(c.name.toLowerCase().trim());
-    });
-
     return internalEmployees.filter((emp: any) => {
       const email = (emp.email || "").toLowerCase().trim();
       const name = (emp.name || "").toLowerCase().trim();
       const isSelf = email === currentEmail || name === currentEmail;
-      if (isSelf) return false;
-
-      // Exclude contractor logins
-      if (contractorEmails.has(email) || contractorEmails.has(name)) return false;
-
-      // Exclude users with Foreign Agency role
-      const empRoles = (emp.roles || []).map((r: string) => String(r).toLowerCase().trim());
-      const isForeignAgent = empRoles.some(
-        (r: string) => r === "foreign agency" || r === "foreign agent"
-      );
-      if (isForeignAgent) return false;
-
-      return true;
+      return !isSelf;
     });
-  }, [internalEmployees, availableContractors, currentEmail]);
+  }, [internalEmployees, currentEmail]);
 
-  // Queries for Mention Applicant Dropdown Filtering
+  // Query for Mention Applicant Dropdown Filtering
   const { data: allApplicants = [] } = useQuery({
     queryKey: ["v2_applicants_chat_mentions"],
     queryFn: () => listApplicantsV2(undefined, 250),
-    enabled: !isForeignAgency,
-    staleTime: 60000,
-  });
-
-  const { data: allPlacements = [] } = useQuery({
-    queryKey: ["v2_placements_chat_mentions"],
-    queryFn: () => listPlacementsV2(),
-    enabled: !isForeignAgency, // the staff list refuses agencies; they mention from portalCandidates
-    staleTime: 60000,
-  });
-
-  const { data: portalCandidates = [] } = useQuery({
-    queryKey: ["v2_portal_candidates_chat_mentions"],
-    queryFn: () => listPortalCandidatesV2(),
-    enabled: isForeignAgency,
     staleTime: 60000,
   });
 
@@ -395,9 +251,8 @@ export function ChatContainer() {
   // Oversight Statistics
   const oversightStats = React.useMemo(() => {
     const total = allOversightThreads.length;
-    const internal = allOversightThreads.filter((t) => t.thread_type === "Internal").length;
-    const agency = allOversightThreads.filter((t) => t.thread_type === "Agency").length;
-    return { total, internal, agency };
+    const internal = allOversightThreads.filter((t) => t.thread_type !== "Agency").length;
+    return { total, internal };
   }, [allOversightThreads]);
 
   // Priority role resolution: Admin/Administrator > Communication Manager > Operations Manager > Supervisor > other
@@ -427,10 +282,7 @@ export function ChatContainer() {
     if (cleanRoles.some((r) => r.includes("supervisor"))) return "Supervisor";
     if (cleanRoles.some((r) => r.includes("clearance officer"))) return "Clearance Officer";
 
-    // 4. Foreign Agency
-    if (cleanRoles.some((r) => r.includes("foreign agency") || r.includes("foreign agent") || r === "agent")) return "Foreign Agency";
-
-    // 5. Filter out noise roles
+    // 4. Filter out noise roles
     const filtered = rolesList.filter((r) => {
       const l = String(r).toLowerCase().trim();
       return l !== "desk user" && l !== "all";
@@ -519,30 +371,7 @@ export function ChatContainer() {
         };
       }
 
-      // 3b. An agency cannot read the staff roster: its Communication Managers come from list_chat_contacts.
-      const contact = agencyContacts.find((c) => c.user.toLowerCase().trim() === clean);
-      if (contact) {
-        return { name: contact.full_name || contact.user, email: contact.user, role: "Communication Manager", isStaff: true, isSelf: false };
-      }
-
-      // 4. Search in availableContractors
-      const con = availableContractors.find(
-        (c: any) =>
-          (c.user || "").toLowerCase().trim() === clean ||
-          (c.name || "").toLowerCase().trim() === clean ||
-          (c.company_name || "").toLowerCase().trim() === clean
-      );
-      if (con) {
-        return {
-          name: con.company_name || con.contractor_name || con.name,
-          email: con.user || emailOrUsername,
-          role: `Foreign Agency (${con.country || "GCC"})`,
-          isStaff: false,
-          isSelf: false,
-        };
-      }
-
-      // 5. Fallback: Parse name and infer role from email or username (never use generic "Colleague")
+      // 4. Fallback: Parse name and infer role from email or username
       const rawUser = emailOrUsername.includes("@")
         ? emailOrUsername.split("@")[0]
         : emailOrUsername;
@@ -576,13 +405,12 @@ export function ChatContainer() {
         isSelf: false,
       };
     },
-    [user, authUser, currentEmail, isAdmin, isCommunicationManager, roles, internalEmployees, agencyContacts, availableContractors, resolvePrimaryRole]
+    [user, authUser, currentEmail, isAdmin, isCommunicationManager, roles, internalEmployees, resolvePrimaryRole]
   );
 
-  // Resolves communicating parties for any thread: who communicated with whom
+  // Resolves communicating parties for internal threads: who communicated with whom
   const getThreadParties = React.useCallback(
     (thread: V2ChatThread, threadMessages?: V2ChatMessage[]) => {
-      const isAgency = thread.thread_type === "Agency";
       const rawParticipants: any[] = thread.participants || [];
       const participants: string[] = rawParticipants
         .map((p: any) => {
@@ -592,172 +420,104 @@ export function ChatContainer() {
         })
         .filter(Boolean);
 
-      if (isAgency) {
-        // Agency Channel: Staff <-> Foreign Agency Partner
-        const con = availableContractors.find(
-          (c: any) =>
-            c.name === thread.contractor ||
-            c.company_name === thread.contractor ||
-            (thread.title && thread.title.toLowerCase().includes(c.name.toLowerCase())) ||
-            (thread.owner && (c.user || "").toLowerCase() === thread.owner.toLowerCase())
-        );
-        const agencyName = con ? (con.company_name || con.contractor_name || con.name) : (thread.contractor || "Foreign Agency");
-        const agencyCountry = con?.country ? ` (${con.country})` : "";
-        const conUser = con?.user?.toLowerCase().trim();
+      // Internal Thread: Display actual names and roles for internal staff participants
+      const uniqueParticipants = Array.from(
+        new Set([
+          thread.owner,
+          ...participants,
+        ].filter(Boolean) as string[])
+      );
 
-        // Identify internal staff participant
-        const staffParticipants = participants.filter((p) => {
-          const cleanP = p.toLowerCase().trim();
-          // An agency cannot read the agency list (con is unknown to it): it leaves itself out by its login.
-          if (isForeignAgency && cleanP === currentEmail) return false;
-          return cleanP !== conUser && cleanP !== (con?.name || "").toLowerCase().trim();
+      // If participants list has fewer than 2 participants, check message senders
+      if (uniqueParticipants.length < 2 && threadMessages && threadMessages.length > 0) {
+        threadMessages.forEach((m) => {
+          if (m.sender && !uniqueParticipants.includes(m.sender)) {
+            uniqueParticipants.push(m.sender);
+          }
         });
-
-        // Resolve staff participant: prefer participant, then thread owner, then current auth user if staff
-        const staffEmail =
-          staffParticipants[0] ||
-          ((thread.owner || "").toLowerCase().trim() !== conUser ? thread.owner : "") ||
-          (authUser?.is_internal_staff ? (authUser.email || user) : "") ||
-          "";
-
-        const staffInfo = staffEmail
-          ? resolveUserDisplay(staffEmail)
-          : { name: (authUser as any)?.first_name || authUser?.full_name || user || "Staff Member", role: isAdmin ? "Admin" : "Communication Manager" };
-
-        const counterpartyName = isForeignAgency
-          ? (staffInfo.name || "Agency Headquarters")
-          : `${agencyName}${agencyCountry}`;
-        const counterpartyRole = isForeignAgency ? staffInfo.role : `Foreign Agency${agencyCountry}`;
-
-        return {
-          type: "Agency" as const,
-          staffName: staffInfo.name,
-          staffRole: staffInfo.role,
-          agencyName,
-          agencyCountry,
-          counterpartyName,
-          counterpartyRole,
-          badgeLabel: "Staff ↔ Foreign Agency",
-          partyLine: `${staffInfo.name} (${staffInfo.role}) <--> ${agencyName}${agencyCountry}`,
-          shortParties: `${staffInfo.name} <--> ${agencyName}`,
-          participantsList: participants,
-        };
-      } else {
-        // Internal Thread: Display actual names and roles for internal staff participants
-        const uniqueParticipants = Array.from(
-          new Set([
-            thread.owner,
-            ...participants,
-          ].filter(Boolean) as string[])
-        );
-
-        // If participants list has fewer than 2 participants, check message senders
-        if (uniqueParticipants.length < 2 && threadMessages && threadMessages.length > 0) {
-          threadMessages.forEach((m) => {
-            if (m.sender && !uniqueParticipants.includes(m.sender)) {
-              uniqueParticipants.push(m.sender);
-            }
-          });
-        }
-
-        const displays = uniqueParticipants.map((p) => resolveUserDisplay(p));
-
-        // Counterparts excluding current session user
-        const otherParticipants = displays.filter((d) => !d.isSelf);
-
-        // Primary counterpart
-        const primaryCounterpart = otherParticipants[0] || displays.find((d) => !d.isSelf) || displays[1] || displays[0] || {
-          name: "Staff",
-          email: "",
-          role: "Internal Staff",
-          isStaff: true,
-          isSelf: false,
-        };
-
-        const counterpartyName =
-          otherParticipants.length > 0
-            ? otherParticipants.map((o) => o.name).join(", ")
-            : primaryCounterpart.name;
-
-        const counterpartyRole =
-          otherParticipants.length > 0
-            ? otherParticipants.length === 1
-              ? otherParticipants[0].role
-              : `${otherParticipants.length} Staff Members`
-            : primaryCounterpart.role;
-
-        // P1 is the first participant (or current user if participating)
-        const selfDisplay = displays.find((d) => d.isSelf);
-        const p1 = displays[0] || selfDisplay || {
-          name: (authUser as any)?.first_name || authUser?.full_name || user || "Staff",
-          email: currentEmail,
-          role: isAdmin ? "Admin" : "Internal Staff",
-          isStaff: true,
-          isSelf: true,
-        };
-
-        // P2 is the second participant (or counterpart)
-        const p2 = (displays[1] && displays[1].email !== p1.email ? displays[1] : otherParticipants[0]) || {
-          name: primaryCounterpart.name,
-          email: primaryCounterpart.email,
-          role: primaryCounterpart.role,
-          isStaff: true,
-          isSelf: false,
-        };
-
-        const extras = displays.length > 2 ? ` (+${displays.length - 2} more)` : "";
-
-        // Formatted party line: "Kenenisa (Complaint Manager) <--> Tariq (Kuwait Embassy Officer)"
-        const partyLine =
-          p1.name !== p2.name && p2.name !== "Staff"
-            ? `${p1.name} (${p1.role}) <--> ${p2.name} (${p2.role})${extras}`
-            : displays.length > 1
-            ? `${displays[0].name} (${displays[0].role}) <--> ${displays[1].name} (${displays[1].role})${extras}`
-            : `${p1.name} (${p1.role})`;
-
-        const shortParties =
-          p1.name !== p2.name && p2.name !== "Staff"
-            ? `${p1.name} <--> ${p2.name}${extras}`
-            : displays.length > 1
-            ? `${displays[0].name} <--> ${displays[1].name}${extras}`
-            : p1.name;
-
-        return {
-          type: "Internal" as const,
-          p1Name: p1.name,
-          p1Role: p1.role,
-          p2Name: p2.name,
-          p2Role: p2.role,
-          counterpartyName,
-          counterpartyRole,
-          badgeLabel: counterpartyRole,
-          partyLine,
-          shortParties,
-          participantsList: uniqueParticipants,
-        };
       }
+
+      const displays = uniqueParticipants.map((p) => resolveUserDisplay(p));
+
+      // Counterparts excluding current session user
+      const otherParticipants = displays.filter((d) => !d.isSelf);
+
+      // Primary counterpart
+      const primaryCounterpart = otherParticipants[0] || displays.find((d) => !d.isSelf) || displays[1] || displays[0] || {
+        name: "Staff",
+        email: "",
+        role: "Internal Staff",
+        isStaff: true,
+        isSelf: false,
+      };
+
+      const counterpartyName =
+        otherParticipants.length > 0
+          ? otherParticipants.map((o) => o.name).join(", ")
+          : primaryCounterpart.name;
+
+      const counterpartyRole =
+        otherParticipants.length > 0
+          ? otherParticipants.length === 1
+            ? otherParticipants[0].role
+            : `${otherParticipants.length} Staff Members`
+          : primaryCounterpart.role;
+
+      // P1 is the first participant (or current user if participating)
+      const selfDisplay = displays.find((d) => d.isSelf);
+      const p1 = displays[0] || selfDisplay || {
+        name: (authUser as any)?.first_name || authUser?.full_name || user || "Staff",
+        email: currentEmail,
+        role: isAdmin ? "Admin" : "Internal Staff",
+        isStaff: true,
+        isSelf: true,
+      };
+
+      // P2 is the second participant (or counterpart)
+      const p2 = (displays[1] && displays[1].email !== p1.email ? displays[1] : otherParticipants[0]) || {
+        name: primaryCounterpart.name,
+        email: primaryCounterpart.email,
+        role: primaryCounterpart.role,
+        isStaff: true,
+        isSelf: false,
+      };
+
+      const extras = displays.length > 2 ? ` (+${displays.length - 2} more)` : "";
+
+      const partyLine =
+        p1.name !== p2.name && p2.name !== "Staff"
+          ? `${p1.name} (${p1.role}) <--> ${p2.name} (${p2.role})${extras}`
+          : displays.length > 1
+          ? `${displays[0].name} (${displays[0].role}) <--> ${displays[1].name} (${displays[1].role})${extras}`
+          : `${p1.name} (${p1.role})`;
+
+      const shortParties =
+        p1.name !== p2.name && p2.name !== "Staff"
+          ? `${p1.name} <--> ${p2.name}${extras}`
+          : displays.length > 1
+          ? `${displays[0].name} <--> ${displays[1].name}${extras}`
+          : p1.name;
+
+      return {
+        type: "Internal" as const,
+        p1Name: p1.name,
+        p1Role: p1.role,
+        p2Name: p2.name,
+        p2Role: p2.role,
+        counterpartyName,
+        counterpartyRole,
+        badgeLabel: counterpartyRole,
+        partyLine,
+        shortParties,
+        participantsList: uniqueParticipants,
+      };
     },
-    [availableContractors, resolveUserDisplay, authUser, user, currentEmail, isAdmin, isForeignAgency]
+    [resolveUserDisplay, authUser, user, currentEmail, isAdmin]
   );
 
   // Filter threads
   const filteredThreads = React.useMemo(() => {
     return activeThreads.filter((t) => {
-      // Foreign agencies can only see Agency threads with Headquarters (never internal staff threads or other agency threads)
-      if (isForeignAgency && t.thread_type === "Internal") {
-        return false;
-      }
-
-      // Regular staff (non-admin, non-communication manager) can only see internal threads (never agency threads)
-      if (!isForeignAgency && !canCommunicateWithForeignAgents && t.thread_type === "Agency") {
-        return false;
-      }
-
-      // Type filter (only active if user has foreign agency communication privileges)
-      if (canCommunicateWithForeignAgents && threadTypeFilter !== "All" && t.thread_type !== threadTypeFilter) {
-        return false;
-      }
-
       // Oversight filter by specific staff member
       if (isSupervisorOrAdmin && viewMode === "oversight" && oversightStaffFilter !== "all") {
         const staffEmail = oversightStaffFilter.toLowerCase().trim();
@@ -791,8 +551,6 @@ export function ChatContainer() {
     });
   }, [
     activeThreads,
-    threadTypeFilter,
-    canCommunicateWithForeignAgents,
     isSupervisorOrAdmin,
     viewMode,
     oversightStaffFilter,
@@ -811,27 +569,6 @@ export function ChatContainer() {
       }
     }
   }, [filteredThreads, selectedThread]);
-
-  // Auto-initialize agency thread with Communication Manager if foreign agency has no threads yet
-  React.useEffect(() => {
-    if (isForeignAgency && !isMyThreadsLoading && myThreads.length === 0) {
-      createAgencyThreadV2()
-        .then((res: any) => {
-          queryClient.invalidateQueries({ queryKey: ["chat_threads_my"] });
-          const threadName = res?.name || res?.thread_name;
-          if (threadName) {
-            setSelectedThread({
-              name: threadName,
-              thread_type: "Agency",
-            });
-            setIsMobileThreadOpen(true);
-          }
-        })
-        .catch((err) => {
-          console.warn("Auto-initialization of agency thread failed:", err);
-        });
-    }
-  }, [isForeignAgency, isMyThreadsLoading, myThreads.length, queryClient]);
 
   // 3. Fetch Messages for Selected Thread
   const {
@@ -953,127 +690,17 @@ export function ChatContainer() {
     setShowMentionInputs(false);
   }, [selectedThread?.name]);
 
-  // Determine if active chat is with a foreign agency
-  const isCurrentChatWithForeignAgency = React.useMemo(() => {
-    if (isForeignAgency) return true;
-    if (selectedThread?.thread_type === "Agency") return true;
-    return false;
-  }, [isForeignAgency, selectedThread]);
-
-  // Identify foreign contractor involved in this channel
-  const currentForeignContractor = React.useMemo(() => {
-    if (isForeignAgency) {
-      return (
-        availableContractors.find(
-          (c) => (c.user || "").toLowerCase().trim() === currentEmail
-        ) || null
-      );
-    }
-    if (selectedThread?.thread_type === "Agency") {
-      return (
-        availableContractors.find(
-          (c) =>
-            c.name === selectedThread.contractor ||
-            c.company_name === selectedThread.contractor ||
-            (selectedThread.title && selectedThread.title.toLowerCase().includes(c.name.toLowerCase())) ||
-            (selectedThread.owner && (c.user || "").toLowerCase() === selectedThread.owner.toLowerCase())
-        ) || null
-      );
-    }
-    return null;
-  }, [isForeignAgency, selectedThread, currentEmail, availableContractors]);
-
-  // Compute mentionable applicants based on communication context:
-  // If communicating with foreign agent: STRICTLY ONLY applicants listed on their page and/or selected by them!
-  // If internal staff: all agency applicants
+  // Mentionable active applicants in internal workflow
   const mentionableApplicants = React.useMemo(() => {
-    if (isCurrentChatWithForeignAgency) {
-      const contractorName = currentForeignContractor?.name || selectedThread?.contractor || "";
-      const contractorCountry = currentForeignContractor?.country || "";
-
-      const candidateMap = new Map<string, { id: string; name: string; tag: string; detail: string }>();
-
-      // 1. Applicants Selected by this Foreign Agency (their Placements)
-      const contractorPlacements = allPlacements.filter((p) => {
-        if (!contractorName) return false;
-        return (
-          (p.contractor || "").toLowerCase().trim() === contractorName.toLowerCase().trim() ||
-          (currentForeignContractor?.company_name &&
-            (p.contractor || "").toLowerCase().trim() === currentForeignContractor.company_name.toLowerCase().trim())
-        );
-      });
-
-      for (const p of contractorPlacements) {
-        if (p.applicant) {
-          const appInfo = allApplicants.find((a) => a.name === p.applicant);
-          const fullName = appInfo?.full_name || p.full_name || p.applicant_name || p.applicant;
-          candidateMap.set(p.applicant, {
-            id: p.applicant,
-            name: fullName,
-            tag: "Selected Candidate",
-            detail: `Placement: ${p.name} • ${p.status || "Selected"}`,
-          });
-        }
-      }
-
-      // 2. Applicants Listed on their Portal Discovery Page
-      if (isForeignAgency) {
-        for (const c of portalCandidates) {
-          if (!candidateMap.has(c.name)) {
-            candidateMap.set(c.name, {
-              id: c.name,
-              name: c.full_name || c.applicant_name || c.name,
-              tag: "Available on Portal",
-              detail: `${c.target_job || c.job_applied || "Candidate"} • ${c.destination_country || contractorCountry || "GCC"}`,
-            });
-          }
-        }
-      } else {
-        // Internal staff communicating with this foreign agency:
-        // Include candidates listed on that agency's interface (matching contractor country, CV Generated, not taken by another agency)
-        for (const a of allApplicants) {
-          const matchesCountry =
-            !contractorCountry ||
-            (a.destination_country || "").toLowerCase().trim() === contractorCountry.toLowerCase().trim();
-          const isCVGenerated = a.status === "CV Generated";
-          const hasNoOtherPlacement =
-            !a.active_placement || contractorPlacements.some((p) => p.applicant === a.name);
-
-          if (matchesCountry && isCVGenerated && hasNoOtherPlacement) {
-            if (!candidateMap.has(a.name)) {
-              candidateMap.set(a.name, {
-                id: a.name,
-                name: a.full_name || a.name,
-                tag: "Available on Portal",
-                detail: `${a.target_job || a.job_applied || "Candidate"} • ${a.destination_country || "Approved"}`,
-              });
-            }
-          }
-        }
-      }
-
-      return Array.from(candidateMap.values()).sort((a, b) => a.id.localeCompare(b.id));
-    } else {
-      // Internal Staff-to-Staff Communication Context:
-      // Can mention any active applicant in the agency workflow
-      return allApplicants
-        .map((a) => ({
-          id: a.name,
-          name: a.full_name || a.name,
-          tag: a.status || "Registered",
-          detail: `${a.destination_country || "General"} • ${a.target_job || a.job_applied || "Candidate"}`,
-        }))
-        .sort((a, b) => a.id.localeCompare(b.id));
-    }
-  }, [
-    isCurrentChatWithForeignAgency,
-    currentForeignContractor,
-    selectedThread,
-    allPlacements,
-    allApplicants,
-    portalCandidates,
-    isForeignAgency,
-  ]);
+    return allApplicants
+      .map((a) => ({
+        id: a.name,
+        name: a.full_name || a.name,
+        tag: a.status || "Registered",
+        detail: `${a.destination_country || "General"} • ${a.target_job || a.job_applied || "Candidate"}`,
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id));
+  }, [allApplicants]);
 
   // Synchronous send lock to prevent multi-send on fast Enter/clicks
   const isSendingRef = React.useRef(false);
@@ -1147,53 +774,22 @@ export function ChatContainer() {
     sendMessageMutation.mutate();
   }, [messageText, pendingAttachment, sendMessageMutation, isUploadingAttachment]);
 
-  // An agency has one conversation with headquarters (the backend picks who answers it), so its
-  // buttons open that conversation; staff choose a person or agency in the window.
-  const openNewConversation = () => (isForeignAgency ? createThreadMutation.mutate() : setIsNewThreadModalOpen(true));
+  const openNewConversation = () => setIsNewThreadModalOpen(true);
 
   const createThreadMutation = useMutation({
     mutationFn: async () => {
-      if (isForeignAgency) {
-        // Foreign Agency initiates communication with internal staff (Admin / Communication Manager)
-        // Strictly uses createAgencyThreadV2 to prevent "A Foreign Agency user can only be a participant in an Agency-type thread"
-        return await createAgencyThreadV2();
-      } else {
-        let trimmedRecipient = newThreadRecipient.trim();
-        if (
-          trimmedRecipient.toLowerCase() === "admin@example.com" ||
-          trimmedRecipient.toLowerCase() === "administrator"
-        ) {
-          trimmedRecipient = "Administrator";
-        }
-
-        const matchingContractor = availableContractors.find((c: any) => {
-          const rec = trimmedRecipient.toLowerCase();
-          return (
-            (c.name && c.name.toLowerCase() === rec) ||
-            (c.user && c.user.toLowerCase() === rec) ||
-            (c.user_email && c.user_email.toLowerCase() === rec) ||
-            (c.email && c.email.toLowerCase() === rec)
-          );
-        });
-
-        if (canCommunicateWithForeignAgents && (newThreadType === "Agency" || matchingContractor || selectedContractorId)) {
-          // Internal staff (Admin or Communication Manager) initiating thread with Foreign Agency partner
-          const contractorTarget = selectedContractorId || matchingContractor?.name;
-          if (!contractorTarget) {
-            throw new Error("Please select a Foreign Agency partner.");
-          }
-          return await createAgencyThreadV2(contractorTarget);
-        } else {
-          // Internal staff colleague discussion
-          if (!trimmedRecipient || (!trimmedRecipient.includes("@") && trimmedRecipient !== "Administrator")) {
-            throw new Error("Please select an internal colleague from the dropdown.");
-          }
-          return await createInternalThreadV2(
-            trimmedRecipient,
-            newThreadContextType
-          );
-        }
+      let trimmedRecipient = newThreadRecipient.trim();
+      if (
+        trimmedRecipient.toLowerCase() === "admin@example.com" ||
+        trimmedRecipient.toLowerCase() === "administrator"
+      ) {
+        trimmedRecipient = "Administrator";
       }
+
+      if (!trimmedRecipient || (!trimmedRecipient.includes("@") && trimmedRecipient !== "Administrator")) {
+        throw new Error("Please select an internal colleague from the dropdown.");
+      }
+      return await createInternalThreadV2(trimmedRecipient, newThreadContextType);
     },
     onSuccess: (res: any) => {
       let recipient = newThreadRecipient.trim();
@@ -1203,17 +799,9 @@ export function ChatContainer() {
       ) {
         recipient = "Administrator";
       }
-      const isAgencyThread = isForeignAgency || newThreadType === "Agency" || Boolean(selectedContractorId);
-      toast.success(
-        isForeignAgency
-          ? "Staff conversation ready"
-          : isAgencyThread
-          ? "Foreign Agency partner channel opened"
-          : "Conversation thread initialized successfully"
-      );
+      toast.success("Conversation thread initialized successfully");
       setIsNewThreadModalOpen(false);
       setNewThreadRecipient("");
-      setSelectedContractorId("");
       setNewThreadContextType("General");
 
       queryClient.invalidateQueries({ queryKey: ["chat_threads_my"] });
@@ -1224,8 +812,8 @@ export function ChatContainer() {
       if (threadName) {
         setSelectedThread({
           name: threadName,
-          thread_type: isAgencyThread ? "Agency" : "Internal",
-          participants: isAgencyThread ? undefined : [currentEmail, recipient].filter(Boolean),
+          thread_type: "Internal",
+          participants: [currentEmail, recipient].filter(Boolean),
         });
         setIsMobileThreadOpen(true);
       }
@@ -1297,7 +885,7 @@ export function ChatContainer() {
     }
   };
 
-  const isAgencyThread = selectedThread?.thread_type === "Agency";
+  const isAgencyThread = false;
   const selectedParties = selectedThread ? getThreadParties(selectedThread, messages) : null;
 
   return (
@@ -1317,12 +905,10 @@ export function ChatContainer() {
           </div>
           <div>
             <h1 className="text-base font-bold text-white tracking-tight leading-tight">
-              {isForeignAgency ? "Agency Chat" : "Discussions"}
+              Discussions
             </h1>
             <p className="text-[10px] text-emerald-100 dark:text-[#8696a0]">
-              {isForeignAgency
-                ? "Direct HQ Coordination"
-                : `${activeThreads.length} active conversation${activeThreads.length === 1 ? "" : "s"}`}
+              {`${activeThreads.length} active conversation${activeThreads.length === 1 ? "" : "s"}`}
             </p>
           </div>
         </div>
@@ -1349,7 +935,7 @@ export function ChatContainer() {
             onClick={openNewConversation}
             disabled={createThreadMutation.isPending}
             className="p-1.5 sm:p-2 rounded-full text-white/90 hover:text-white hover:bg-white/10 transition-colors"
-            title={isForeignAgency ? "Message Headquarters" : "New Conversation"}
+            title="New Conversation"
           >
             <Plus className="h-5 w-5" />
           </button>
@@ -1371,12 +957,8 @@ export function ChatContainer() {
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-sm font-bold text-slate-900 dark:text-white">
-                {isForeignAgency
-                  ? "Staff Coordination & Messages"
-                  : isSupervisorOrAdmin && viewMode === "oversight"
+                {isSupervisorOrAdmin && viewMode === "oversight"
                   ? "Executive Communication Oversight & Supervision"
-                  : canCommunicateWithForeignAgents
-                  ? "Communication & Agency Chat"
                   : "Internal Staff Communication"}
               </h1>
               {isSupervisorOrAdmin && viewMode === "oversight" && (
@@ -1387,12 +969,8 @@ export function ChatContainer() {
               )}
             </div>
             <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-              {isForeignAgency
-                ? "Direct bilateral channel with Agency Communication Manager."
-                : isSupervisorOrAdmin && viewMode === "oversight"
-                ? "Comprehensive supervision feed: internal staff discussions and foreign agency partner channels."
-                : canCommunicateWithForeignAgents
-                ? "Live private discussions with internal colleagues and registered foreign agency partners."
+              {isSupervisorOrAdmin && viewMode === "oversight"
+                ? "Comprehensive supervision feed across internal staff discussions."
                 : "Live private discussions and coordination with internal agency colleagues."}
             </p>
           </div>
@@ -1421,12 +999,10 @@ export function ChatContainer() {
           >
             {createThreadMutation.isPending ? (
               <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-            ) : isForeignAgency ? (
-              <MessageSquare className="mr-1.5 h-3.5 w-3.5" />
             ) : (
               <Plus className="mr-1.5 h-3.5 w-3.5" />
             )}
-            {isForeignAgency ? "Message Headquarters" : canCommunicateWithForeignAgents ? "New Conversation" : "New Staff Discussion"}
+            New Staff Discussion
           </Button>
         </div>
       </div>
@@ -1489,7 +1065,7 @@ export function ChatContainer() {
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={
                   isSupervisorOrAdmin && viewMode === "oversight"
-                    ? "Search staff, foreign agencies, messages..."
+                    ? "Search staff or messages..."
                     : "Search conversations..."
                 }
                 className="pl-8 h-8 text-xs bg-white dark:bg-[#17171f]"
@@ -1503,10 +1079,10 @@ export function ChatContainer() {
                   <Filter className="h-2.5 w-2.5 text-emerald-600" />
                   Filter by Staff Member:
                 </label>
-                <select
+                <Select
                   value={oversightStaffFilter}
                   onChange={(e) => setOversightStaffFilter(e.target.value)}
-                  className="w-full h-8 px-2 text-xs rounded-lg border border-slate-200 dark:border-[#2a2a38] bg-white dark:bg-[#161622] text-slate-800 dark:text-zinc-200 font-medium truncate"
+                  className="h-8 px-2 text-xs font-medium"
                 >
                   <option value="all">-- All Staff ({internalEmployees.length}) --</option>
                   {internalEmployees.map((emp: any) => {
@@ -1517,56 +1093,9 @@ export function ChatContainer() {
                       </option>
                     );
                   })}
-                </select>
-              </div>
-            )}
-
-            {/* Filter Pills - strictly for authorized staff (Admin & Communication Manager) */}
-            {!isForeignAgency && canCommunicateWithForeignAgents && (
-              <div className="flex items-center gap-1 pt-0.5">
-                {[
-                  {
-                    id: "All",
-                    labelShort: "All",
-                    labelFull: "All",
-                    count: isSupervisorOrAdmin && viewMode === "oversight" ? oversightStats.total : undefined,
-                  },
-                  {
-                    id: "Internal",
-                    labelShort: "Staff",
-                    labelFull: "Staff ↔ Staff",
-                    count: isSupervisorOrAdmin && viewMode === "oversight" ? oversightStats.internal : undefined,
-                  },
-                  {
-                    id: "Agency",
-                    labelShort: "Agency",
-                    labelFull: "Staff ↔ Agency",
-                    count: isSupervisorOrAdmin && viewMode === "oversight" ? oversightStats.agency : undefined,
-                  },
-                ].map((type) => {
-                  const active = threadTypeFilter === type.id;
-                  return (
-                    <button
-                      key={type.id}
-                      type="button"
-                      onClick={() => setThreadTypeFilter(type.id as "All" | "Agency" | "Internal")}
-                      className={cn(
-                        "flex-1 px-1.5 sm:px-2 py-1 text-[10px] font-semibold rounded-md transition-all flex items-center justify-center gap-1 truncate",
-                        active
-                          ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-2xs"
-                          : "text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-[#20202a]"
-                      )}
-                    >
-                      <span className="hidden sm:inline">{type.labelFull}</span>
-                      <span className="sm:hidden">{type.labelShort}</span>
-                      {type.count !== undefined && (
-                        <span className="opacity-75 font-mono text-[9px]">({type.count})</span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+                </Select>
+                </div>
+              )}
           </div>
 
           {/* Thread Items List */}
@@ -1580,7 +1109,6 @@ export function ChatContainer() {
               filteredThreads.map((thread) => {
                 const isSelected = selectedThread?.name === thread.name;
                 const parties = getThreadParties(thread);
-                const isAgency = thread.thread_type === "Agency";
 
                 return (
                   <button
@@ -1599,19 +1127,8 @@ export function ChatContainer() {
                   >
                     {/* WhatsApp-style Contact Avatar */}
                     <div className="relative shrink-0 mt-0.5">
-                      <div
-                        className={cn(
-                          "h-11 w-11 rounded-full flex items-center justify-center font-bold text-xs shadow-2xs",
-                          isAgency
-                            ? "bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200/80 dark:border-blue-800/60"
-                            : "bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/60"
-                        )}
-                      >
-                        {isAgency ? (
-                          <Globe2 className="h-5 w-5" />
-                        ) : (
-                          <Building2 className="h-5 w-5" />
-                        )}
+                      <div className="h-11 w-11 rounded-full flex items-center justify-center font-bold text-xs shadow-2xs bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/60">
+                        <Building2 className="h-5 w-5" />
                       </div>
                       {thread.unread_count ? (
                         <span className="absolute -top-0.5 -right-0.5 h-3.5 w-3.5 rounded-full bg-[#25d366] border-2 border-white dark:border-[#121217]" />
@@ -1622,9 +1139,7 @@ export function ChatContainer() {
                     <div className="flex-1 min-w-0 flex flex-col gap-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[13px] md:text-xs font-semibold text-slate-900 dark:text-white truncate">
-                          {isAgency && isForeignAgency
-                            ? "Agency Communication Desk"
-                            : parties.partyLine}
+                          {parties.partyLine}
                         </span>
                         <span className="text-[11px] md:text-[10px] text-slate-400 dark:text-zinc-500 shrink-0 font-medium">
                           {thread.last_message_time || "Recent"}
@@ -1645,12 +1160,7 @@ export function ChatContainer() {
                       <div className="flex items-center gap-1.5 text-[10px] pt-0.5">
                         <Badge
                           variant="outline"
-                          className={cn(
-                            "text-[9px] px-1.5 py-0 font-medium",
-                            isAgency
-                              ? "border-blue-300 text-blue-800 dark:text-blue-300 bg-blue-50/50 dark:bg-blue-950/30"
-                              : "border-emerald-300 text-emerald-800 dark:text-emerald-300 bg-emerald-50/50 dark:bg-emerald-950/30"
-                          )}
+                          className="text-[9px] px-1.5 py-0 font-medium border-emerald-300 text-emerald-800 dark:text-emerald-300 bg-emerald-50/50 dark:bg-emerald-950/30"
                         >
                           {viewMode === "oversight"
                             ? parties.badgeLabel
@@ -1682,7 +1192,7 @@ export function ChatContainer() {
                   onClick={openNewConversation}
                   className="text-xs h-7 mt-1"
                 >
-                  {isForeignAgency ? "Connect with manager" : "Start Discussion"}
+                  Start Discussion
                 </Button>
               </div>
             )}
@@ -1732,28 +1242,17 @@ export function ChatContainer() {
 
                   {/* Circular Contact Avatar */}
                   <div className="h-9 w-9 rounded-full lg:rounded-xl bg-white/20 lg:bg-slate-100 lg:dark:bg-[#191922] border-0 lg:border lg:border-slate-200 lg:dark:border-[#272734] flex items-center justify-center shrink-0">
-                    {isAgencyThread ? (
-                      <Globe2 className="h-4 w-4 text-white lg:text-blue-600 lg:dark:text-blue-400" />
-                    ) : (
-                      <Building2 className="h-4 w-4 text-white lg:text-emerald-700 lg:dark:text-emerald-400" />
-                    )}
+                    <Building2 className="h-4 w-4 text-white lg:text-emerald-700 lg:dark:text-emerald-400" />
                   </div>
 
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <h2 className="text-sm font-bold text-white lg:text-slate-900 lg:dark:text-white truncate">
-                        {isAgencyThread && isForeignAgency
-                          ? `Headquarters • ${selectedParties?.staffName || "Staff"}`
-                          : selectedParties?.partyLine || stripRecordIds(selectedThread.title) || shortRef(selectedThread.name)}
+                        {selectedParties?.partyLine || stripRecordIds(selectedThread.title) || shortRef(selectedThread.name)}
                       </h2>
                       <Badge
                         variant="outline"
-                        className={cn(
-                          "hidden sm:inline-flex text-[10px] px-2 py-0 font-semibold shrink-0",
-                          isAgencyThread
-                            ? "border-white/40 lg:border-blue-300 text-white lg:text-blue-700 lg:dark:text-blue-400 bg-white/10 lg:bg-blue-50/50"
-                            : "border-white/40 lg:border-emerald-300 text-white lg:text-emerald-800 lg:dark:text-emerald-400 bg-white/10 lg:bg-emerald-50/50"
-                        )}
+                        className="hidden sm:inline-flex text-[10px] px-2 py-0 font-semibold shrink-0 border-white/40 lg:border-emerald-300 text-white lg:text-emerald-800 lg:dark:text-emerald-400 bg-white/10 lg:bg-emerald-50/50"
                       >
                         {selectedParties?.counterpartyRole || selectedParties?.badgeLabel || selectedThread.thread_type || "Internal"}
                       </Badge>
@@ -1767,9 +1266,7 @@ export function ChatContainer() {
                             <span className="relative inline-flex rounded-full h-2 w-2 bg-[#25d366]" />
                           </span>
                           <span className="truncate text-emerald-200 lg:text-emerald-700 dark:text-emerald-400 font-semibold">
-                            Active now • {isAgencyThread
-                              ? `${selectedParties?.agencyName || "Foreign Agency"} <--> ${selectedParties?.staffName || "Staff"}`
-                              : (selectedParties?.shortParties || "Internal Staff")}
+                            Active now • {selectedParties?.shortParties || "Internal Staff"}
                           </span>
                         </>
                       ) : (
@@ -1777,9 +1274,7 @@ export function ChatContainer() {
                           <span className="h-2 w-2 rounded-full bg-slate-300 dark:bg-zinc-600 shrink-0" />
                           <span className="truncate text-slate-200 lg:text-slate-500 dark:text-zinc-400">
                             {counterpartyLastSeenText ? `Offline (${counterpartyLastSeenText}) • ` : "Offline • "}
-                            {isAgencyThread
-                              ? `${selectedParties?.agencyName || "Foreign Agency"} <--> ${selectedParties?.staffName || "Staff"}`
-                              : (selectedParties?.shortParties || "Internal Staff")}
+                            {selectedParties?.shortParties || "Internal Staff"}
                           </span>
                         </>
                       )}
@@ -1791,7 +1286,7 @@ export function ChatContainer() {
                   {/* Context Link */}
                   {selectedThread.context_type === "Applicant" && selectedThread.context_reference && (
                     <Link
-                      href={isForeignAgency ? "/agent" : `/applicants/${selectedThread.context_reference}`}
+                      href={`/applicants/${selectedThread.context_reference}`}
                       className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-white/15 lg:bg-slate-100 text-white lg:text-slate-700 border border-white/20 lg:border-slate-200 hover:underline"
                     >
                       <User className="h-3 w-3" />
@@ -1800,19 +1295,17 @@ export function ChatContainer() {
                     </Link>
                   )}
 
-                  {/* Add Participant: Internal threads only per contract */}
-                  {!isAgencyThread && !isForeignAgency && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setIsAddParticipantModalOpen(true)}
-                      className="h-8 text-xs text-white lg:text-slate-700 hover:bg-white/15 lg:hover:bg-slate-100 lg:border lg:border-slate-300 lg:dark:border-[#282835]"
-                    >
-                      <UserPlus className="h-3.5 w-3.5 mr-1" />
-                      <span className="hidden sm:inline">Add Colleague</span>
-                    </Button>
-                  )}
+                  {/* Add Participant */}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setIsAddParticipantModalOpen(true)}
+                    className="h-8 text-xs text-white lg:text-slate-700 hover:bg-white/15 lg:hover:bg-slate-100 lg:border lg:border-slate-300 lg:dark:border-[#282835]"
+                  >
+                    <UserPlus className="h-3.5 w-3.5 mr-1" />
+                    <span className="hidden sm:inline">Add Colleague</span>
+                  </Button>
 
                   <Button
                     type="button"
@@ -2079,13 +1572,11 @@ export function ChatContainer() {
                         Mention Applicant(s):
                       </label>
                       <span className="text-[10px] text-slate-400 dark:text-zinc-500 font-medium">
-                        {isCurrentChatWithForeignAgency
-                          ? `${mentionableApplicants.length} candidate${mentionableApplicants.length === 1 ? "" : "s"} available for this agency`
-                          : `${mentionableApplicants.length} registered applicant${mentionableApplicants.length === 1 ? "" : "s"}`}
+                        {`${mentionableApplicants.length} registered applicant${mentionableApplicants.length === 1 ? "" : "s"}`}
                       </span>
                     </div>
 
-                    <select
+                    <Select
                       value=""
                       onChange={(e) => {
                         const val = e.target.value;
@@ -2093,7 +1584,7 @@ export function ChatContainer() {
                           setMentionedApplicants((prev) => [...prev, val]);
                         }
                       }}
-                      className="w-full h-8 text-xs rounded-md border border-slate-200 dark:border-[#2b2b3b] bg-white dark:bg-[#14141a] text-slate-900 dark:text-zinc-100 px-2 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      className="h-8 text-xs px-2"
                     >
                       <option value="">-- Add an applicant to mention --</option>
                       {mentionableApplicants.map((cand) => {
@@ -2108,13 +1599,7 @@ export function ChatContainer() {
                           </option>
                         );
                       })}
-                    </select>
-
-                    {isCurrentChatWithForeignAgency && mentionableApplicants.length === 0 && (
-                      <p className="text-[10px] text-amber-600 dark:text-amber-400">
-                        No candidates are currently listed on this agency&apos;s portal discovery or in active placements.
-                      </p>
-                    )}
+                    </Select>
                   </div>
                 )}
 
@@ -2229,8 +1714,8 @@ export function ChatContainer() {
                 </h3>
                 <p className="max-w-sm">
                   {isSupervisorOrAdmin && viewMode === "oversight"
-                    ? "Select an audited thread from the supervision list on the left to review communication between staff and foreign agencies."
-                    : "Select a discussion thread from the list on the left, or initialize a new conversation to communicate with colleagues or registered foreign agencies."}
+                    ? "Select an audited thread from the supervision list on the left to review internal staff discussions."
+                    : "Select a discussion thread from the list on the left, or start a new conversation with internal colleagues."}
                 </p>
               </div>
               <Button
@@ -2239,12 +1724,8 @@ export function ChatContainer() {
                 disabled={createThreadMutation.isPending}
                 className="bg-emerald-900 text-white text-xs h-8 font-semibold"
               >
-                {isForeignAgency ? (
-                  <MessageSquare className="mr-1 h-3.5 w-3.5" />
-                ) : (
-                  <Plus className="mr-1 h-3.5 w-3.5" />
-                )}
-                {isForeignAgency ? "Connect with manager" : "Start Conversation"}
+                <Plus className="mr-1 h-3.5 w-3.5" />
+                Start Conversation
               </Button>
             </div>
           )}
@@ -2259,137 +1740,52 @@ export function ChatContainer() {
           <DialogHeader className="border-b border-slate-100 dark:border-[#1e1e24] pb-3">
             <DialogTitle className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <MessageSquare className="h-4 w-4 text-emerald-600" />
-              {isForeignAgency
-                ? "Contact Headquarters Staff"
-                : canCommunicateWithForeignAgents
-                ? "New Conversation Channel"
-                : "New Staff Discussion"}
+              New Staff Discussion
             </DialogTitle>
             <DialogDescription className="text-xs text-slate-500 dark:text-zinc-400">
-              {isForeignAgency
-                ? "Start a conversation with one of the agency's Communication Managers."
-                : canCommunicateWithForeignAgents
-                ? "Initiate a channel with a Foreign Agency partner or internal agency colleague."
-                : "Coordinate directly with an internal agency colleague."}
+              Coordinate directly with an internal agency colleague.
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4 py-2 text-xs">
-            {isForeignAgency ? null /* an agency's buttons open its HQ conversation, never this window */ : (
-              /* Internal Staff Modal */
-              <div className="space-y-3 pt-1">
-                {/* Channel Selector for Staff with Admin or Communication Manager Role */}
-                {canCommunicateWithForeignAgents && (
-                  <div className="flex rounded-lg bg-slate-100 dark:bg-[#1a1a24] p-1 gap-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNewThreadType("Agency");
-                        setNewThreadRecipient("");
-                      }}
-                      className={cn(
-                        "flex-1 py-1 px-2.5 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors",
-                        newThreadType === "Agency"
-                          ? "bg-white dark:bg-[#252535] text-emerald-800 dark:text-emerald-300 shadow-xs"
-                          : "text-slate-500 hover:text-slate-800 dark:text-zinc-400"
-                      )}
-                    >
-                      <Globe2 className="h-3.5 w-3.5" />
-                      Foreign Agency Partner
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNewThreadType("Internal");
-                        setSelectedContractorId("");
-                      }}
-                      className={cn(
-                        "flex-1 py-1 px-2.5 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors",
-                        newThreadType === "Internal"
-                          ? "bg-white dark:bg-[#252535] text-emerald-800 dark:text-emerald-300 shadow-xs"
-                          : "text-slate-500 hover:text-slate-800 dark:text-zinc-400"
-                      )}
-                    >
-                      <Users className="h-3.5 w-3.5" />
-                      Internal Colleague
-                    </button>
-                  </div>
-                )}
-
-                {/* Option A: Foreign Agency Partner */}
-                {canCommunicateWithForeignAgents && newThreadType === "Agency" ? (
-                  <div className="space-y-3">
-                    <div>
-                      <label className="font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
-                        Select Foreign Agency Partner:
-                      </label>
-                      <select
-                        value={selectedContractorId}
-                        onChange={(e) => setSelectedContractorId(e.target.value)}
-                        className="w-full h-9 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#15151c] text-slate-800 dark:text-zinc-200 font-medium"
-                      >
-                        <option value="">-- Select Registered Foreign Agency --</option>
-                        {availableContractors.map((c: any) => (
-                          <option key={c.name} value={c.name}>
-                            {c.company_name || c.contractor_name || c.name} {c.country ? `(${c.country})` : ""}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="p-3 rounded-lg bg-blue-50/70 dark:bg-blue-950/20 border border-blue-200/80 dark:border-blue-800/50 text-xs text-blue-900 dark:text-blue-300 space-y-1">
-                      <p className="font-semibold flex items-center gap-1.5">
-                        <Globe2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                        Bilateral Foreign Agency Channel
-                      </p>
-                      <p className="text-[11px] leading-relaxed">
-                        Authorized staff (Admin and Communication Manager) can maintain direct operational communication with registered foreign agencies.
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  /* Option B: Internal Colleague */
-                  <div className="space-y-3">
-                    <div>
-                      <label className="font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
-                        Recipient Colleague (Staff Username / Email):
-                      </label>
-                      <select
-                        value={newThreadRecipient}
-                        onChange={(e) => setNewThreadRecipient(e.target.value)}
-                        className="w-full h-8.5 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#15151c] text-slate-800 dark:text-zinc-200 font-medium"
-                      >
-                        <option value="">-- Select Internal Staff Member --</option>
-                        {internalColleagues.map((emp: any) => {
-                          const roleList = (emp.roles || []).filter((r: string) => r !== "Desk User").join(", ");
-                          const canonicalUser = emp.name === "Administrator" ? "Administrator" : (emp.name || emp.email);
-                          return (
-                            <option key={canonicalUser} value={canonicalUser}>
-                              {emp.full_name || emp.name} ({canonicalUser}) {roleList ? `— [${roleList}]` : ""}
-                            </option>
-                          );
-                        })}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
-                        Context Topic:
-                      </label>
-                      <select
-                        value={newThreadContextType}
-                        onChange={(e) => setNewThreadContextType(e.target.value)}
-                        className="w-full h-8 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#15151c] text-slate-800 dark:text-zinc-200"
-                      >
-                        <option value="General">General Coordination</option>
-                        <option value="Applicant">Applicant Specific</option>
-                        <option value="Placement">Placement Specific</option>
-                      </select>
-                    </div>
-                  </div>
-                )}
+            <div className="space-y-3 pt-1">
+              <div>
+                <label className="font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
+                  Recipient Colleague (Staff Username / Email):
+                </label>
+                <Select
+                  value={newThreadRecipient}
+                  onChange={(e) => setNewThreadRecipient(e.target.value)}
+                  className="h-8.5 px-2.5 text-xs font-medium"
+                >
+                  <option value="">-- Select Internal Staff Member --</option>
+                  {internalColleagues.map((emp: any) => {
+                    const roleList = (emp.roles || []).filter((r: string) => r !== "Desk User").join(", ");
+                    const canonicalUser = emp.name === "Administrator" ? "Administrator" : (emp.name || emp.email);
+                    return (
+                      <option key={canonicalUser} value={canonicalUser}>
+                        {emp.full_name || emp.name} ({canonicalUser}) {roleList ? `— [${roleList}]` : ""}
+                      </option>
+                    );
+                  })}
+                </Select>
               </div>
-            )}
+
+              <div>
+                <label className="font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
+                  Context Topic:
+                </label>
+                <Select
+                  value={newThreadContextType}
+                  onChange={(e) => setNewThreadContextType(e.target.value)}
+                  className="h-8 px-2.5 text-xs"
+                >
+                  <option value="General">General Coordination</option>
+                  <option value="Applicant">Applicant Specific</option>
+                  <option value="Placement">Placement Specific</option>
+                </Select>
+              </div>
+            </div>
           </div>
 
           <DialogFooter className="border-t border-slate-100 dark:border-[#1e1e24] pt-3 flex items-center justify-between sm:justify-between">
@@ -2404,12 +1800,7 @@ export function ChatContainer() {
             <Button
               type="button"
               onClick={() => createThreadMutation.mutate()}
-              disabled={
-                createThreadMutation.isPending ||
-                (isForeignAgency && !newThreadRecipient.trim()) ||
-                (!isForeignAgency && canCommunicateWithForeignAgents && newThreadType === "Agency" && !selectedContractorId) ||
-                (!isForeignAgency && (newThreadType === "Internal" || !canCommunicateWithForeignAgents) && !newThreadRecipient.trim())
-              }
+              disabled={createThreadMutation.isPending || !newThreadRecipient.trim()}
               className="bg-emerald-900 hover:bg-emerald-950 dark:bg-emerald-700 text-white text-xs font-semibold h-8 shadow-xs"
             >
               {createThreadMutation.isPending ? (
@@ -2417,11 +1808,7 @@ export function ChatContainer() {
               ) : (
                 <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
               )}
-              {isForeignAgency
-                ? "Start Conversation"
-                : canCommunicateWithForeignAgents && newThreadType === "Agency"
-                ? "Open Agency Channel"
-                : "Initialize Discussion"}
+              Initialize Discussion
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -2445,27 +1832,26 @@ export function ChatContainer() {
           <div className="space-y-3 py-2 text-xs">
             <div>
               <label className="font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
-                Colleague Email (User.name = email):
+                Colleague Email:
               </label>
-              <select
+              <Select
                 value={newParticipantEmail}
                 onChange={(e) => setNewParticipantEmail(e.target.value)}
-                className="w-full h-8.5 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#15151c] text-slate-800 dark:text-zinc-200 font-medium"
+                className="h-8.5 px-2.5 text-xs font-medium"
               >
                 <option value="">-- Select Colleague to Add --</option>
                 {internalEmployees
                   .filter((emp: any) => {
                     const isSelf = emp.email?.toLowerCase() === currentEmail;
-                    const isForeignAgent = (emp.roles || []).some((r: string) => r.toLowerCase().trim() === "foreign agency");
                     const isAlreadyParticipant = (selectedThread?.participants || []).includes(emp.email);
-                    return !isSelf && !isForeignAgent && !isAlreadyParticipant;
+                    return !isSelf && !isAlreadyParticipant;
                   })
                   .map((emp: any) => (
                     <option key={emp.email || emp.name} value={emp.email || emp.name}>
                       {emp.full_name || emp.name} ({emp.email || emp.name})
                     </option>
                   ))}
-              </select>
+              </Select>
             </div>
           </div>
 

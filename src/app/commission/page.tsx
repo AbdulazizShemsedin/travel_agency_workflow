@@ -43,6 +43,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -1500,41 +1501,41 @@ export default function AdminCommissionPage() {
             <label className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400 block mb-1">
               Partner Agency / Contractor
             </label>
-            <select
+            <Select
               value={selectedContractor}
               onChange={(e) => {
                 setSelectedContractor(e.target.value);
                 setConfigContractorName(e.target.value);
                 setSelectedTxNames([]);
               }}
-              className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-[#2d2d38] bg-transparent text-xs text-slate-900 dark:text-white"
+              className="h-8 text-xs bg-transparent"
             >
               {contractors.map((c: any) => (
-                <option key={c.name} value={c.name} className="dark:bg-[#121217]">
+                <option key={c.name} value={c.name}>
                   {c.contractor_name || c.name}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
 
           <div>
             <label className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400 block mb-1">
               Destination Corridor
             </label>
-            <select
+            <Select
               value={selectedCountry}
               onChange={(e) => {
                 setSelectedCountry(e.target.value);
                 setSelectedTxNames([]);
               }}
-              className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-[#2d2d38] bg-transparent text-xs text-slate-900 dark:text-white"
+              className="h-8 text-xs bg-transparent"
             >
-              <option value="" className="dark:bg-[#121217]">All Countries / Corridors</option>
-              <option value="Saudi Arabia" className="dark:bg-[#121217]">Saudi Arabia (SAR)</option>
-              <option value="Kuwait" className="dark:bg-[#121217]">Kuwait (KWD)</option>
-              <option value="United Arab Emirates" className="dark:bg-[#121217]">United Arab Emirates (AED)</option>
-              <option value="Qatar" className="dark:bg-[#121217]">Qatar (QAR)</option>
-            </select>
+              <option value="">All Countries / Corridors</option>
+              <option value="Saudi Arabia">Saudi Arabia (SAR)</option>
+              <option value="Kuwait">Kuwait (KWD)</option>
+              <option value="United Arab Emirates">United Arab Emirates (AED)</option>
+              <option value="Qatar">Qatar (QAR)</option>
+            </Select>
           </div>
 
           <div>
@@ -3170,31 +3171,31 @@ export default function AdminCommissionPage() {
               {/* Target Contractor Selection */}
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">Select Partner Agency to Configure</Label>
-                <select
+                <Select
                   value={configContractorName}
                   onChange={(e) => setConfigContractorName(e.target.value)}
-                  className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-[#2d2d38] bg-transparent text-xs text-slate-900 dark:text-white"
+                  className="h-8 text-xs bg-transparent"
                 >
                   {contractors.map((c: any) => (
-                    <option key={c.name} value={c.name} className="dark:bg-[#121217]">
+                    <option key={c.name} value={c.name}>
                       {c.contractor_name || c.name} ({c.country || "Agency"})
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
 
               {/* Batch Mode & Threshold */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <Label className="text-xs font-semibold">Batch Generation Mode</Label>
-                  <select
+                  <Select
                     value={configBatchMode}
                     onChange={(e) => setConfigBatchMode(e.target.value)}
-                    className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-[#2d2d38] bg-transparent text-xs text-slate-900 dark:text-white"
+                    className="h-8 text-xs bg-transparent"
                   >
-                    <option value="Manual Only" className="dark:bg-[#121217]">Manual Only (Finance Staff triggers batch creation)</option>
-                    <option value="Auto-Threshold" className="dark:bg-[#121217]">Auto-Threshold (Automatically generates CBR on reaching threshold)</option>
-                  </select>
+                    <option value="Manual Only">Manual Only (Finance Staff triggers batch creation)</option>
+                    <option value="Auto-Threshold">Auto-Threshold (Automatically generates CBR on reaching threshold)</option>
+                  </Select>
                 </div>
 
                 <div className="space-y-1.5">
