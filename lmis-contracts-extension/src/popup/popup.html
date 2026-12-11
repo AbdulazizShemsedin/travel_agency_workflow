@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ethio-LMIS Contracts Collector</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="collector-shell">
+    <!-- Top Header -->
+    <header class="collector-header">
+      <div class="collector-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="2"/>
+            <line x1="3" y1="9" x2="21" y2="9"/>
+            <line x1="3" y1="15" x2="21" y2="15"/>
+            <line x1="10" y1="9" x2="10" y2="21"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Ethio-LMIS Contracts</h1>
+          <span class="subtitle">Issued Batch Collector</span>
+        </div>
+      </div>
+      <span class="version-pill">v1.0</span>
+    </header>
+
+    <main class="collector-body">
+      <div id="status-notice" class="notice-banner" style="display: none;">
+        <span id="status-notice-text">Ready</span>
+      </div>
+
+      <!-- Domain Access Card -->
+      <section class="panel-card">
+        <div class="domain-row">
+          <div>
+            <span class="field-caption">Active Portal Domain</span>
+            <div id="portal-domain-label" class="domain-name mono">—</div>
+          </div>
+          <span id="portal-access-pill" class="access-pill access-muted">Checking</span>
+        </div>
+
+        <div id="domain-unapproved-box" class="warning-box" style="display: none;">
+          <p>
+            This domain is not in the authorized Ethiopian LMIS portal list. Page contents are never read unless you approve this domain.
+          </p>
+          <button type="button" id="btn-authorize-domain" class="btn btn-outline btn-sm">
+            Authorize This Domain
+          </button>
+        </div>
+      </section>
+
+      <!-- Extraction Controls -->
+      <div class="action-row">
+        <button type="button" id="btn-scan-grid" class="btn btn-primary btn-sm">
+          Scan Contracts Table
+        </button>
+        <button type="button" id="btn-next-page" class="btn btn-outline btn-sm" style="display: none;">
+          Load Next Page
+        </button>
+      </div>
+
+      <!-- Candidate Grid Picker -->
+      <section id="grid-picker-section" class="panel-card" style="display: none;">
+        <label for="grid-candidate-select" class="field-caption">Detected Table Grid</label>
+        <select id="grid-candidate-select" class="collector-select"></select>
+        <div id="grid-candidate-meta" class="meta-caption"></div>
+      </section>
+
+      <!-- Unfamiliar Layout Mapping & Confirmation -->
+      <section id="column-mapper-section" class="panel-card" style="display: none;">
+        <div id="mapper-alert-box" class="warning-box"></div>
+
+        <div class="mapper-grid">
+          <div class="mapper-row">
+            <label for="col-laborName">Labor Name <span class="req">*</span></label>
+            <select id="col-laborName" class="collector-select"></select>
+          </div>
+          <div class="mapper-row">
+            <label for="col-laborId">Labor ID <span class="req">*</span></label>
+            <select id="col-laborId" class="collector-select"></select>
+          </div>
+          <div class="mapper-row">
+            <label for="col-passportNo">Passport No <span class="req">*</span></label>
+            <select id="col-passportNo" class="collector-select"></select>
+          </div>
+          <div class="mapper-row">
+            <label for="col-jobPosition">Job Position</label>
+            <select id="col-jobPosition" class="collector-select"></select>
+          </div>
+          <div class="mapper-row">
+            <label for="col-returnStatus">Return Status</label>
+            <select id="col-returnStatus" class="collector-select"></select>
+          </div>
+        </div>
+
+        <label class="check-option">
+          <input type="checkbox" id="chk-verify-contracts" />
+          <span>Confirm this table lists issued Ethiopian LMIS <strong>Contracts</strong> (Return Status is stored only as metadata).</span>
+        </label>
+
+        <label class="check-option">
+          <input type="checkbox" id="chk-save-layout" checked />
+          <span>Save column mapping for this portal domain &amp; layout</span>
+        </label>
+
+        <button type="button" id="btn-confirm-mapping" class="btn btn-primary btn-sm">
+          Confirm Mapping &amp; Preview
+        </button>
+      </section>
+
+      <!-- Extracted Rows Preview & User Handoff -->
+      <section id="export-preview-section" class="panel-card" style="display: none;">
+        <div class="preview-topbar">
+          <span class="field-caption" id="export-row-count">0 contract rows</span>
+          <button type="button" id="btn-clear-rows" class="clear-link">Clear List</button>
+        </div>
+
+        <div class="table-scroll">
+          <table class="ledger-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Passport No</th>
+                <th>Labor Name</th>
+                <th>Labor ID</th>
+                <th>Return Status</th>
+              </tr>
+            </thead>
+            <tbody id="export-preview-tbody"></tbody>
+          </table>
+        </div>
+
+        <div class="handoff-bar">
+          <button type="button" id="btn-copy-json" class="btn btn-primary btn-sm">
+            Copy JSON Batch
+          </button>
+          <button type="button" id="btn-save-json" class="btn btn-outline btn-sm">
+            Save .json
+          </button>
+          <button type="button" id="btn-save-csv" class="btn btn-outline btn-sm">
+            Save .csv
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="collector-footer">
+      <span>Manual Scan &amp; Copy Handoff</span>
+      <span>No Background Sync</span>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

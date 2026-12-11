@@ -9,18 +9,18 @@ import {
   previewMatchLmisContractsRows,
 } from "../src/lib/lmis/contractsImport";
 import {
-  isApprovedLmisHost,
-  extractHostname,
-  toOriginPermissionPattern,
-} from "../travel-agency-extension/src/lib/lmisConfig";
+  isAuthorizedPortalDomain,
+  extractPortalHostname,
+  buildOriginPermissionPattern,
+} from "../lmis-contracts-extension/src/lib/collectorConfig";
 import {
-  scanPageDomForContracts,
-  buildRecordsFromCandidate,
-  mergeExtractedContractRecords,
-  buildLmisContractsExportBundle,
-  buildLmisContractsCsv,
-  advanceContractsTablePageInTab,
-} from "../travel-agency-extension/src/lib/lmisExtractor";
+  scanPageForContractsTables,
+  extractContractRows,
+  mergeContractRowBatches,
+  buildContractsExportPackage,
+  buildContractsCsvString,
+  stepContractsGridPage,
+} from "../lmis-contracts-extension/src/lib/contractsDomScanner";
 import type { WorkspaceApplicantRow } from "../src/types/workspace";
 
 // Minimal lightweight DOM mock supporting querySelector/querySelectorAll/closest/attributes/textContent
@@ -215,15 +215,15 @@ function makeWorkspaceRow(overrides: Partial<WorkspaceApplicantRow> = {}): Works
 
 describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
   test("approved host allowlist handles subdomains, extra hosts, and blocks unknown sites", () => {
-    assert.equal(isApprovedLmisHost("https://lmis.gov.et/portal/contracts?page=2"), true);
-    assert.equal(isApprovedLmisHost("https://agency.elmis.gov.et/dashboard"), true);
-    assert.equal(isApprovedLmisHost("https://random-phishing-site.example.com/contracts"), false);
+    assert.equal(isAuthorizedPortalDomain("https://lmis.gov.et/portal/contracts?page=2"), true);
+    assert.equal(isAuthorizedPortalDomain("https://agency.elmis.gov.et/dashboard"), true);
+    assert.equal(isAuthorizedPortalDomain("https://random-phishing-site.example.com/contracts"), false);
     assert.equal(
-      isApprovedLmisHost("https://mirror-lmis.ethiopia.example/view", ["mirror-lmis.ethiopia.example"]),
+      isAuthorizedPortalDomain("https://mirror-lmis.ethiopia.example/view", ["mirror-lmis.ethiopia.example"]),
       true
     );
-    assert.equal(extractHostname("chrome://extensions"), "");
-    assert.equal(toOriginPermissionPattern("https://mirror.lmis.test/a/b"), "https://mirror.lmis.test/*");
+    assert.equal(extractPortalHostname("chrome://extensions"), "");
+    assert.equal(buildOriginPermissionPattern("https://mirror.lmis.test/a/b"), "https://mirror.lmis.test/*");
   });
 
   test("detects Contracts table across alternate URL paths, reordered columns, and alias labels without confusing Return Status", () => {
@@ -262,14 +262,14 @@ describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
       ],
     });
 
-    const scan = scanPageDomForContracts({}, doc);
+    const scan = scanPageForContractsTables({}, doc);
     assert.equal(scan.candidates.length, 1);
     const cand = scan.candidates[0];
     assert.equal(cand.confidence, "high");
     assert.equal(cand.hasContractsContext, true);
     assert.deepEqual(cand.unresolvedRequiredFields, []);
 
-    const built = buildRecordsFromCandidate(cand, cand.autoMapping);
+    const built = extractContractRows(cand, cand.autoMapping);
     assert.equal(built.records.length, 2);
     assert.deepEqual(built.records[0], {
       line: 1,
@@ -319,20 +319,20 @@ describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
       bodyChildren: [wrapper],
     });
 
-    const scan = scanPageDomForContracts({}, doc);
+    const scan = scanPageForContractsTables({}, doc);
     assert.equal(scan.candidates.length, 1);
     assert.equal(scan.candidates[0].structureType, "aria_grid");
     assert.equal(scan.candidates[0].confidence, "high");
     assert.equal(scan.candidates[0].paginationDetected, true);
     assert.equal(scan.candidates[0].virtualScrollDetected, true);
 
-    const page1 = buildRecordsFromCandidate(scan.candidates[0], scan.candidates[0].autoMapping).records;
-    const step = advanceContractsTablePageInTab(doc);
+    const page1 = extractContractRows(scan.candidates[0], scan.candidates[0].autoMapping).records;
+    const step = stepContractsGridPage(doc);
     assert.equal(step.advanced, true);
     assert.equal(step.mode, "pagination");
     assert.equal(nextBtn.clicked, true);
 
-    const merged = mergeExtractedContractRecords(page1, [
+    const merged = mergeContractRowBatches(page1, [
       page1[0], // duplicate across page boundary should dedupe
       {
         line: 1,
@@ -370,7 +370,7 @@ describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
         ]),
       ],
     });
-    const divScan = scanPageDomForContracts({}, divGridDoc);
+    const divScan = scanPageForContractsTables({}, divGridDoc);
     assert.equal(divScan.candidates.length, 1);
     assert.equal(divScan.candidates[0].structureType, "div_grid");
     assert.equal(divScan.candidates[0].confidence, "high");
@@ -402,7 +402,7 @@ describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
       ],
     });
 
-    const unrelatedScan = scanPageDomForContracts({}, unrelatedDoc);
+    const unrelatedScan = scanPageForContractsTables({}, unrelatedDoc);
     assert.equal(unrelatedScan.candidates.length, 1);
     assert.notEqual(unrelatedScan.candidates[0].confidence, "high");
     assert.ok(unrelatedScan.candidates[0].unresolvedRequiredFields.includes("laborId"));
@@ -436,13 +436,13 @@ describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
       ],
     });
 
-    const firstScan = scanPageDomForContracts({}, unfamiliarDoc);
+    const firstScan = scanPageForContractsTables({}, unfamiliarDoc);
     assert.equal(firstScan.candidates[0].confidence, "needs_mapping");
     assert.ok(firstScan.candidates[0].unresolvedRequiredFields.includes("laborId"));
 
     // Once user confirms mapping & remembers it for headerSignature
     const sig = firstScan.candidates[0].headerSignature;
-    const rememberedScan = scanPageDomForContracts(
+    const rememberedScan = scanPageForContractsTables(
       {
         [sig]: {
           laborName: 0,
@@ -456,7 +456,7 @@ describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
     );
     assert.equal(rememberedScan.candidates[0].confidence, "high");
     assert.equal(rememberedScan.candidates[0].mappingSource, "remembered");
-    const rebuilt = buildRecordsFromCandidate(
+    const rebuilt = extractContractRows(
       rememberedScan.candidates[0],
       rememberedScan.candidates[0].autoMapping
     );
@@ -465,7 +465,7 @@ describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
   });
 
   test("web app parser and pre-matcher handle JSON/CSV handoff, already_issued, conflicts, duplicates, and unmatched rows", () => {
-    const bundle = buildLmisContractsExportBundle({
+    const bundle = buildContractsExportPackage({
       sourceHost: "lmis.gov.et",
       sourceUrl: "https://lmis.gov.et/contracts",
       mappingMode: "auto",
@@ -510,7 +510,7 @@ describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
     assert.equal(parsedFromJson.rows.length, 4);
 
     // Also verify CSV round-trip
-    const csv = buildLmisContractsCsv(bundle.records);
+    const csv = buildContractsCsvString(bundle.records);
     const parsedFromCsv = parseLmisContractsInput(csv);
     assert.equal(parsedFromCsv.rows.length, 4);
     assert.equal(parsedFromCsv.rows[0].labor_id, "LBR-990112");
@@ -566,7 +566,19 @@ describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
       "utf8"
     );
     const manifestSrc = fs.readFileSync(
+      path.join(process.cwd(), "lmis-contracts-extension/manifest.json"),
+      "utf8"
+    );
+    const collectorPopupSrc = fs.readFileSync(
+      path.join(process.cwd(), "lmis-contracts-extension/src/popup/popup.html"),
+      "utf8"
+    );
+    const oldManifestSrc = fs.readFileSync(
       path.join(process.cwd(), "travel-agency-extension/manifest.json"),
+      "utf8"
+    );
+    const oldPopupSrc = fs.readFileSync(
+      path.join(process.cwd(), "travel-agency-extension/src/popup/popup.html"),
       "utf8"
     );
 
@@ -576,6 +588,18 @@ describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
     assert.ok(followUpSrc.includes("LMIS_SELECTABLE_WORKING_STATUSES"));
     assert.ok(appFollowUpSrc.includes("LMIS_SELECTABLE_WORKING_STATUSES"));
     assert.equal(appFollowUpSrc.includes("isLmisFinishOpen"), false);
+
+    // New extension isolation & branding checks
+    const manifestJson = JSON.parse(manifestSrc);
+    assert.equal(manifestJson.name, "Ethio-LMIS Contracts Collector");
     assert.equal(manifestSrc.includes("<all_urls>"), false);
+    assert.equal(Boolean(manifestJson.content_scripts), false);
+    assert.equal(Boolean(manifestJson.externally_connectable), false);
+    assert.equal(collectorPopupSrc.includes("Autofill"), false);
+    assert.equal(collectorPopupSrc.includes("Selected Applicant"), false);
+
+    // Old extension stays separate and untouched
+    assert.equal(JSON.parse(oldManifestSrc).name, "Travel Agency Assistant");
+    assert.equal(oldPopupSrc.includes("LMIS Contracts"), false);
   });
 });

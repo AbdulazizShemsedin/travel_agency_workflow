@@ -1,14 +1,13 @@
 /**
- * Adaptive Semantic Detector & Extractor for Ethiopian LMIS Contracts Tables.
+ * Semantic Contracts Table Detector & Collector for Ethiopian LMIS Portals.
  *
- * Designed so the exact same self-contained `scanPageDomForContracts` function
- * runs inside active Chrome tabs via `chrome.scripting.executeScript` and inside
- * Node/DOM unit tests without URL-path or rigid CSS-selector dependencies.
+ * Self-contained DOM analyzer (`scanPageForContractsTables`) suitable for direct injection
+ * via `chrome.scripting.executeScript` and Node/DOM test harnesses.
  */
 
-import type { LmisColumnMapping, LmisContractFieldKey } from "./lmisConfig";
+import type { ContractColumnKey, ContractColumnMap } from "./collectorConfig";
 
-export interface ExtractedLmisContractRecord {
+export interface CollectedContractRow {
   line: number;
   labor_name: string;
   labor_id: string;
@@ -17,7 +16,7 @@ export interface ExtractedLmisContractRecord {
   return_status: string;
 }
 
-export interface DetectedCandidateTable {
+export interface ContractGridCandidate {
   candidateId: string;
   structureType: "html_table" | "aria_grid" | "div_grid";
   contextLabel: string;
@@ -26,9 +25,9 @@ export interface DetectedCandidateTable {
   headerSignature: string;
   rowCount: number;
   rawRows: string[][];
-  autoMapping: LmisColumnMapping;
+  autoMapping: ContractColumnMap;
   mappingSource: "auto" | "remembered";
-  unresolvedRequiredFields: LmisContractFieldKey[];
+  unresolvedRequiredFields: ContractColumnKey[];
   confidence: "high" | "needs_confirmation" | "needs_mapping" | "low";
   confidenceReasons: string[];
   score: number;
@@ -37,14 +36,14 @@ export interface DetectedCandidateTable {
   virtualScrollDetected: boolean;
 }
 
-export interface LmisDomScanResult {
+export interface ContractsPageScanOutput {
   pageUrl: string;
   pageTitle: string;
-  candidates: DetectedCandidateTable[];
+  candidates: ContractGridCandidate[];
   recommendedCandidateId: string | null;
 }
 
-export interface LmisContractsExportBundle {
+export interface ContractsExportPackage {
   format: "ethiopian_lmis_contracts_v1";
   source: "ethiopian_lmis_contracts";
   exported_at: string;
@@ -52,35 +51,22 @@ export interface LmisContractsExportBundle {
   source_url: string;
   mapping_mode: "auto" | "remembered" | "manual_confirmed";
   confirmed_contracts_table: true;
-  records: ExtractedLmisContractRecord[];
+  records: CollectedContractRow[];
 }
 
-export const REQUIRED_CONTRACT_FIELDS: readonly LmisContractFieldKey[] = [
+export const MANDATORY_CONTRACT_FIELDS: readonly ContractColumnKey[] = [
   "laborName",
   "laborId",
   "passportNo",
 ];
 
-export const ALL_CONTRACT_FIELDS: readonly {
-  key: LmisContractFieldKey;
-  label: string;
-  required: boolean;
-}[] = [
-  { key: "laborName", label: "Labor Name", required: true },
-  { key: "laborId", label: "Labor ID", required: true },
-  { key: "passportNo", label: "Passport No", required: true },
-  { key: "jobPosition", label: "Job Position", required: false },
-  { key: "returnStatus", label: "Return Status", required: false },
-];
-
 /**
- * Self-contained DOM scanner suitable for `chrome.scripting.executeScript({ func })`.
- * Pass a Document in unit tests; in Chrome tabs `rootDoc` defaults to `document`.
+ * Self-contained DOM scanner for active browser tabs and unit test documents.
  */
-export function scanPageDomForContracts(
-  savedMappingsBySig: Record<string, LmisColumnMapping> = {},
+export function scanPageForContractsTables(
+  savedMappingsBySig: Record<string, ContractColumnMap> = {},
   rootDoc?: Document
-): LmisDomScanResult {
+): ContractsPageScanOutput {
   const doc = rootDoc || document;
 
   const cleanText = (v: string | null | undefined): string =>
@@ -95,7 +81,7 @@ export function scanPageDomForContracts(
       .replace(/[^\w\s]/g, "")
       .replace(/\s+/g, " ");
 
-  const ALIASES: Record<LmisContractFieldKey, string[]> = {
+  const ALIASES: Record<ContractColumnKey, string[]> = {
     laborName: [
       "labor name",
       "labour name",
@@ -144,18 +130,16 @@ export function scanPageDomForContracts(
     ],
   };
 
-  const matchHeaderToField = (headerText: string): LmisContractFieldKey | null => {
+  const matchHeaderToField = (headerText: string): ContractColumnKey | null => {
     const norm = normalizeHeader(headerText);
     if (!norm) return null;
 
-    // Exact alias match first
-    for (const key of Object.keys(ALIASES) as LmisContractFieldKey[]) {
+    for (const key of Object.keys(ALIASES) as ContractColumnKey[]) {
       if (ALIASES[key].some((alias) => normalizeHeader(alias) === norm)) {
         return key;
       }
     }
 
-    // Controlled phrase containment fallback (never map generic "id" alone to laborId)
     if (/\blabou?r\b/.test(norm) && /\b(id|ref|reference|no|number)\b/.test(norm)) {
       return "laborId";
     }
@@ -188,7 +172,6 @@ export function scanPageDomForContracts(
     const ariaLabel = el.getAttribute("aria-label");
     if (ariaLabel) snippets.push(cleanText(ariaLabel));
 
-    // Walk up up to 4 ancestors checking headings, active tabs, and breadcrumbs
     let cur: Element | null = el;
     for (let depth = 0; depth < 4 && cur; depth++) {
       let prev = cur.previousElementSibling;
@@ -281,17 +264,16 @@ export function scanPageDomForContracts(
     return { paginationDetected: false, virtualScrollDetected };
   };
 
-  interface RawExtractedGrid {
+  interface RawGrid {
     el: Element;
     structureType: "html_table" | "aria_grid" | "div_grid";
     headers: string[];
     rawRows: string[][];
   }
 
-  const rawGrids: RawExtractedGrid[] = [];
+  const rawGrids: RawGrid[] = [];
   const seenElements = new Set<Element>();
 
-  // 1. Standard HTML <table>
   for (const table of Array.from(doc.querySelectorAll("table"))) {
     if (seenElements.has(table)) continue;
     seenElements.add(table);
@@ -335,7 +317,6 @@ export function scanPageDomForContracts(
     }
   }
 
-  // 2. ARIA [role="table"], [role="grid"], [role="treegrid"]
   for (const grid of Array.from(
     doc.querySelectorAll("[role='table'], [role='grid'], [role='treegrid']")
   )) {
@@ -360,7 +341,6 @@ export function scanPageDomForContracts(
     }
   }
 
-  // 3. Structural DIV/flex/grid data tables not using <table> or ARIA grid
   for (const container of Array.from(
     doc.querySelectorAll("[data-table], .data-table, .contracts-table, [class*='table-container'], [class*='datagrid']")
   )) {
@@ -387,11 +367,11 @@ export function scanPageDomForContracts(
     }
   }
 
-  const candidates: DetectedCandidateTable[] = rawGrids.map((grid, idx) => {
+  const candidates: ContractGridCandidate[] = rawGrids.map((grid, idx) => {
     const headerSignature = grid.headers.map(normalizeHeader).join("|");
     const remembered = savedMappingsBySig[headerSignature];
 
-    let mapping: LmisColumnMapping = {};
+    let mapping: ContractColumnMap = {};
     let mappingSource: "auto" | "remembered" = "auto";
 
     if (remembered && Object.keys(remembered).length > 0) {
@@ -409,7 +389,7 @@ export function scanPageDomForContracts(
     }
 
     const unresolvedRequiredFields = (
-      ["laborName", "laborId", "passportNo"] as LmisContractFieldKey[]
+      ["laborName", "laborId", "passportNo"] as ContractColumnKey[]
     ).filter((f) => mapping[f] === undefined);
 
     const { label, hasContractsContext } = getContextForElement(grid.el);
@@ -434,20 +414,20 @@ export function scanPageDomForContracts(
 
     const reasons: string[] = [];
     if (hasContractsContext) {
-      reasons.push("Contracts heading/context detected");
+      reasons.push("Contracts context verified");
     } else {
-      reasons.push("No explicit 'Contracts' heading context found");
+      reasons.push("Missing explicit Contracts heading");
     }
     if (unresolvedRequiredFields.length > 0) {
-      reasons.push(`Unresolved required field(s): ${unresolvedRequiredFields.join(", ")}`);
+      reasons.push(`Missing required column(s): ${unresolvedRequiredFields.join(", ")}`);
     } else {
-      reasons.push("All required columns (Labor Name, Labor ID, Passport No) mapped");
+      reasons.push("Required columns mapped");
     }
     if (mappingSource === "remembered") {
-      reasons.push("Using remembered host layout mapping");
+      reasons.push("Using saved domain layout");
     }
 
-    let confidence: DetectedCandidateTable["confidence"];
+    let confidence: ContractGridCandidate["confidence"];
     if (mappingSource === "remembered" && unresolvedRequiredFields.length === 0) {
       confidence = "high";
     } else if (
@@ -456,7 +436,6 @@ export function scanPageDomForContracts(
     ) {
       confidence = "high";
     } else if (unresolvedRequiredFields.length === 0) {
-      // Has all 3 required columns, but lacks Contracts context & secondary columns -> confirm before treating as Issued!
       confidence = "needs_confirmation";
     } else if (mappedCount >= 2 || hasContractsContext) {
       confidence = "needs_mapping";
@@ -465,7 +444,7 @@ export function scanPageDomForContracts(
     }
 
     return {
-      candidateId: `table-${idx + 1}`,
+      candidateId: `grid-${idx + 1}`,
       structureType: grid.structureType,
       contextLabel: label,
       hasContractsContext,
@@ -498,18 +477,14 @@ export function scanPageDomForContracts(
   };
 }
 
-/**
- * Maps a candidate table's raw rows into normalized Ethiopian LMIS Contracts records
- * using the verified column mapping. Preserves Return Status strictly as metadata.
- */
-export function buildRecordsFromCandidate(
-  candidate: DetectedCandidateTable,
-  mapping: LmisColumnMapping
+export function extractContractRows(
+  candidate: ContractGridCandidate,
+  mapping: ContractColumnMap
 ): {
-  records: ExtractedLmisContractRecord[];
-  unresolvedRequired: LmisContractFieldKey[];
+  records: CollectedContractRow[];
+  unresolvedRequired: ContractColumnKey[];
 } {
-  const unresolvedRequired = REQUIRED_CONTRACT_FIELDS.filter(
+  const unresolvedRequired = MANDATORY_CONTRACT_FIELDS.filter(
     (field) => mapping[field] === undefined || mapping[field] === null || mapping[field]! < 0
   );
 
@@ -524,7 +499,7 @@ export function buildRecordsFromCandidate(
     return String(row[colIdx] ?? "").trim();
   };
 
-  const records: ExtractedLmisContractRecord[] = [];
+  const records: CollectedContractRow[] = [];
   const seenKeys = new Set<string>();
 
   candidate.rawRows.forEach((rawRow) => {
@@ -555,13 +530,10 @@ export function buildRecordsFromCandidate(
   return { records, unresolvedRequired: [] };
 }
 
-/**
- * Merges newly scanned pages/scroll chunks into existing extracted records cleanly without duplicates.
- */
-export function mergeExtractedContractRecords(
-  existing: ExtractedLmisContractRecord[],
-  incoming: ExtractedLmisContractRecord[]
-): { merged: ExtractedLmisContractRecord[]; addedCount: number } {
+export function mergeContractRowBatches(
+  existing: CollectedContractRow[],
+  incoming: CollectedContractRow[]
+): { merged: CollectedContractRow[]; addedCount: number } {
   const seen = new Set(
     existing.map(
       (r) =>
@@ -585,10 +557,7 @@ export function mergeExtractedContractRecords(
   return { merged, addedCount };
 }
 
-/**
- * Advances pagination ("Next" / "Load More") or scrolls the active candidate container on user request.
- */
-export function advanceContractsTablePageInTab(rootDoc?: Document): {
+export function stepContractsGridPage(rootDoc?: Document): {
   advanced: boolean;
   mode: "pagination" | "scroll" | "none";
   detail: string;
@@ -621,7 +590,7 @@ export function advanceContractsTablePageInTab(rootDoc?: Document): {
         return {
           advanced: true,
           mode: "pagination",
-          detail: `Clicked '${cleanText(ctrl.textContent) || "Next"}'. Re-scanning rows...`,
+          detail: `Loaded '${cleanText(ctrl.textContent) || "Next"}'. Scanning rows...`,
         };
       }
     }
@@ -638,7 +607,7 @@ export function advanceContractsTablePageInTab(rootDoc?: Document): {
           return {
             advanced: true,
             mode: "scroll",
-            detail: "Scrolled scrollable table container to load more rows.",
+            detail: "Scrolled virtualized table container for additional rows.",
           };
         }
       }
@@ -649,16 +618,16 @@ export function advanceContractsTablePageInTab(rootDoc?: Document): {
   return {
     advanced: false,
     mode: "none",
-    detail: "No enabled Next Page, Load More, or scrollable container was found.",
+    detail: "No enabled pagination button or scrollable container found.",
   };
 }
 
-export function buildLmisContractsExportBundle(params: {
+export function buildContractsExportPackage(params: {
   sourceHost: string;
   sourceUrl: string;
   mappingMode: "auto" | "remembered" | "manual_confirmed";
-  records: ExtractedLmisContractRecord[];
-}): LmisContractsExportBundle {
+  records: CollectedContractRow[];
+}): ContractsExportPackage {
   return {
     format: "ethiopian_lmis_contracts_v1",
     source: "ethiopian_lmis_contracts",
@@ -681,7 +650,7 @@ function escapeCsvCell(val: string): string {
   return val;
 }
 
-export function buildLmisContractsCsv(records: ExtractedLmisContractRecord[]): string {
+export function buildContractsCsvString(records: CollectedContractRow[]): string {
   const header = "Labor Name,Labor ID,Job Position,Passport No,Return Status";
   const lines = records.map((r) =>
     [
