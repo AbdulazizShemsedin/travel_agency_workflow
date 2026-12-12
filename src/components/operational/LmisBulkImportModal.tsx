@@ -14,7 +14,6 @@ import {
   RefreshCw,
   Info,
   XCircle,
-  ShieldAlert,
   ChevronDown,
   ChevronUp,
 } from "lucide-react";
@@ -29,18 +28,15 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import type { WorkspaceApplicantRow } from "@/types/workspace";
+import { newLmisBatchId, parseLmisContractsInput } from "@/lib/lmis/contractsImport";
 import {
-  parseLmisContractsInput,
-  previewMatchLmisContractsRows,
-  type LmisPreMatchStatus,
-} from "@/lib/lmis/contractsImport";
-import {
+  getLmisImportV2,
   importLmisContractsV2,
-  isUnsupportedBackendBulkImportError,
-  listLmisImportBatchesV2,
-  type V2LmisImportBatchRecord,
-  type V2LmisImportResponse,
+  listLmisImportsV2,
+  type LmisImportResult,
+  type V2LmisImport,
+  type V2LmisImportRow,
+  type V2LmisImportSummary,
 } from "@/lib/api/v2/lmisImport";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 
@@ -48,65 +44,132 @@ interface LmisBulkImportModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialTab?: "import" | "history";
-  workspaceRows: WorkspaceApplicantRow[];
   onImportCompleted?: () => void;
 }
 
-function getPreviewBadge(status: LmisPreMatchStatus | string) {
-  switch (status) {
-    case "ready_to_issue":
-    case "issued":
-      return (
-        <Badge className="bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 text-[10px] font-semibold">
-          {status === "issued" ? "Issued" : "Ready to Issue"}
+const RESULTS: ReadonlyArray<{ key: LmisImportResult; label: string; className: string }> = [
+  {
+    key: "changed",
+    label: "Changed",
+    className: "border-emerald-300 dark:border-emerald-800 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300",
+  },
+  {
+    key: "already_changed",
+    label: "Already changed",
+    className: "border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 text-sky-800 dark:text-sky-300",
+  },
+  {
+    key: "not_found",
+    label: "Not found",
+    className: "border-slate-300 dark:border-zinc-700 text-slate-700 dark:text-zinc-300",
+  },
+  {
+    key: "needs_attention",
+    label: "Needs attention",
+    className: "border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300",
+  },
+];
+
+function ResultCounts({ summary }: { summary: V2LmisImportSummary }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {RESULTS.map((r) => (
+        <Badge key={r.key} variant="outline" className={cn("text-[10px] font-semibold", r.className)}>
+          {r.label}: {summary[r.key]}
         </Badge>
-      );
-    case "already_issued":
-      return (
-        <Badge variant="outline" className="border-sky-300 text-sky-800 dark:text-sky-300 bg-sky-50/70 dark:bg-sky-950/30 text-[10px] font-semibold">
-          Already Issued
-        </Badge>
-      );
-    case "unmatched":
-      return (
-        <Badge variant="outline" className="border-amber-300 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
-          Unmatched
-        </Badge>
-      );
-    case "ambiguous":
-      return (
-        <Badge variant="outline" className="border-orange-300 text-orange-800 dark:text-orange-300 text-[10px] font-semibold">
-          Ambiguous
-        </Badge>
-      );
-    case "duplicate":
-      return (
-        <Badge variant="outline" className="border-purple-300 text-purple-800 dark:text-purple-300 text-[10px] font-semibold">
-          Duplicate
-        </Badge>
-      );
-    case "conflict":
-    case "invalid":
-    case "error":
-      return (
-        <Badge variant="outline" className="border-rose-300 text-rose-800 dark:text-rose-300 text-[10px] font-semibold">
-          {status === "conflict" ? "Conflict" : status === "error" ? "Error" : "Invalid"}
-        </Badge>
-      );
-    default:
-      return (
-        <Badge variant="outline" className="text-[10px]">
-          {status}
-        </Badge>
-      );
-  }
+      ))}
+    </div>
+  );
+}
+
+/** The rows in four groups, the ones that need a person first. */
+function ResultRows({ rows }: { rows: V2LmisImportRow[] }) {
+  const order: LmisImportResult[] = ["needs_attention", "not_found", "changed", "already_changed"];
+  return (
+    <div className="rounded-xl border border-slate-200 dark:border-[#26262f] overflow-auto max-h-72 bg-white dark:bg-[#101014]">
+      <table className="w-full text-left border-collapse text-[11px]">
+        <thead className="sticky top-0 bg-slate-50 dark:bg-[#191921] border-b border-slate-200 dark:border-zinc-800 text-[10px] uppercase text-slate-500 z-10">
+          <tr>
+            <th className="py-2 px-2.5">#</th>
+            <th className="py-2 px-2.5">Passport No</th>
+            <th className="py-2 px-2.5">Labor Name (LMIS)</th>
+            <th className="py-2 px-2.5">Labor ID</th>
+            <th className="py-2 px-2.5">Job Position</th>
+            <th className="py-2 px-2.5">Our Applicant</th>
+            <th className="py-2 px-2.5">Details</th>
+          </tr>
+        </thead>
+        {order.map((key) => {
+          const group = rows.filter((r) => r.result === key);
+          const meta = RESULTS.find((r) => r.key === key);
+          if (!group.length || !meta) return null;
+          return (
+            <tbody key={key} className="divide-y divide-slate-100 dark:divide-zinc-800">
+              <tr className="bg-slate-50/70 dark:bg-[#16161d]">
+                <th colSpan={7} scope="rowgroup" className="py-1.5 px-2.5">
+                  <Badge variant="outline" className={cn("text-[10px] font-semibold", meta.className)}>
+                    {meta.label} ({group.length})
+                  </Badge>
+                </th>
+              </tr>
+              {group.map((r) => (
+                <tr key={r.line}>
+                  <td className="py-1.5 px-2.5 font-mono text-slate-400">{r.line}</td>
+                  <td className="py-1.5 px-2.5 font-mono font-semibold">{r.passport_number || "—"}</td>
+                  <td className="py-1.5 px-2.5">{r.labor_name || "—"}</td>
+                  <td className="py-1.5 px-2.5 font-mono">{r.labor_id || "—"}</td>
+                  <td className="py-1.5 px-2.5">{r.job_position || "—"}</td>
+                  <td className="py-1.5 px-2.5">
+                    {r.applicant ? (
+                      <>
+                        <span className="font-semibold text-slate-800 dark:text-zinc-200 block">{r.full_name}</span>
+                        <span className="font-mono text-[10px] text-slate-500">
+                          {r.applicant}
+                          {r.placement ? ` • ${r.placement}` : ""}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-slate-400">—</span>
+                    )}
+                  </td>
+                  <td className="py-1.5 px-2.5 max-w-xs text-slate-600 dark:text-zinc-300">
+                    {r.reason ||
+                      (r.result === "not_found"
+                        ? "No applicant has this passport number."
+                        : r.previous_status
+                          ? `LMIS: ${r.previous_status} → Issued`
+                          : "—")}
+                    {r.warnings.map((w) => (
+                      <span key={w} className="block text-amber-700 dark:text-amber-400">
+                        {w}
+                      </span>
+                    ))}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          );
+        })}
+      </table>
+    </div>
+  );
+}
+
+function HistoryRows({ name }: { name: string }) {
+  const query = useQuery({
+    queryKey: ["v2_lmis_import", name],
+    queryFn: () => getLmisImportV2(name),
+    staleTime: Infinity, // a saved import never changes
+  });
+  if (query.isError) return <p className="text-rose-700 dark:text-rose-300">{formatCleanErrorMessage(query.error)}</p>;
+  if (!query.data) return <Loader2 className="h-4 w-4 animate-spin text-slate-500" />;
+  return <ResultRows rows={query.data.rows} />;
 }
 
 export function LmisBulkImportModal({
   open,
   onOpenChange,
   initialTab = "import",
-  workspaceRows,
   onImportCompleted,
 }: LmisBulkImportModalProps) {
   const queryClient = useQueryClient();
@@ -115,11 +178,12 @@ export function LmisBulkImportModal({
   const [activeTab, setActiveTab] = React.useState<"import" | "history">(initialTab);
   const [rawInput, setRawInput] = React.useState("");
   const [uploadedFilename, setUploadedFilename] = React.useState<string | null>(null);
-  const [confirmChecked, setConfirmChecked] = React.useState(false);
-  const [isSubmitting, setIsSubmitting] = React.useState(false);
-  const [importResult, setImportResult] = React.useState<V2LmisImportResponse | null>(null);
-  const [backendLimitationError, setBackendLimitationError] = React.useState<string | null>(null);
-  const [expandedBatchId, setExpandedBatchId] = React.useState<string | null>(null);
+  // The copy's own id, kept until the input changes, so a retry after a timeout is the same batch.
+  const [batchId, setBatchId] = React.useState("");
+  const [preview, setPreview] = React.useState<V2LmisImport | null>(null);
+  const [importResult, setImportResult] = React.useState<V2LmisImport | null>(null);
+  const [busy, setBusy] = React.useState<"preview" | "import" | null>(null);
+  const [expandedImport, setExpandedImport] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (open) {
@@ -129,31 +193,27 @@ export function LmisBulkImportModal({
 
   const parsedInput = React.useMemo(() => parseLmisContractsInput(rawInput), [rawInput]);
 
-  const previewMatch = React.useMemo(() => {
-    if (parsedInput.rows.length === 0) {
-      return {
-        results: [],
-        summary: {
-          total: 0,
-          ready_to_issue: 0,
-          already_issued: 0,
-          unmatched: 0,
-          ambiguous: 0,
-          duplicate: 0,
-          conflict: 0,
-          invalid: 0,
-        },
-      };
-    }
-    return previewMatchLmisContractsRows(parsedInput.rows, workspaceRows);
-  }, [parsedInput.rows, workspaceRows]);
-
-  const historyQuery = useQuery<V2LmisImportBatchRecord[], any>({
-    queryKey: ["v2_lmis_import_batches"],
-    queryFn: () => listLmisImportBatchesV2(30),
+  const historyQuery = useQuery({
+    queryKey: ["v2_lmis_imports"],
+    queryFn: listLmisImportsV2,
     enabled: open && activeTab === "history",
     retry: false,
   });
+
+  const loadInput = (text: string, filename: string | null = null) => {
+    setRawInput(text);
+    setUploadedFilename(filename);
+    setBatchId(parseLmisContractsInput(text).batchId || newLmisBatchId());
+    setPreview(null);
+    setImportResult(null);
+  };
+
+  // After fixing what needed attention: the same records as a new batch, or the server repeats the first result.
+  const checkAgain = () => {
+    setBatchId(newLmisBatchId());
+    setPreview(null);
+    setImportResult(null);
+  };
 
   const handlePasteFromClipboard = async () => {
     try {
@@ -166,11 +226,7 @@ export function LmisBulkImportModal({
         toast.error("Clipboard is empty. Copy records from the Travel Agency extension first.");
         return;
       }
-      setRawInput(clipText);
-      setUploadedFilename(null);
-      setImportResult(null);
-      setBackendLimitationError(null);
-      setConfirmChecked(false);
+      loadInput(clipText);
     } catch {
       toast.info("Clipboard permission blocked. Press Ctrl+V inside the text box below.");
     }
@@ -180,12 +236,7 @@ export function LmisBulkImportModal({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const content = await file.text();
-      setRawInput(content);
-      setUploadedFilename(file.name);
-      setImportResult(null);
-      setBackendLimitationError(null);
-      setConfirmChecked(false);
+      loadInput(await file.text(), file.name);
     } catch {
       toast.error("Unable to read the selected file.");
     } finally {
@@ -193,56 +244,43 @@ export function LmisBulkImportModal({
     }
   };
 
-  const handleClear = () => {
-    setRawInput("");
-    setUploadedFilename(null);
-    setConfirmChecked(false);
-    setImportResult(null);
-    setBackendLimitationError(null);
-  };
+  const canSend = parsedInput.rows.length > 0 && parsedInput.parseErrors.length === 0 && !busy;
 
-  const handleConfirmImport = async () => {
-    if (parsedInput.rows.length === 0 || !confirmChecked) return;
-    setIsSubmitting(true);
-    setBackendLimitationError(null);
+  const run = async (dryRun: boolean) => {
+    if (!canSend) return;
+    setBusy(dryRun ? "preview" : "import");
     try {
       const res = await importLmisContractsV2({
+        batchId,
+        extractedAt: parsedInput.extractedAt,
         records: parsedInput.rows,
-        format: parsedInput.format,
-        source_host: parsedInput.sourceHost,
-        source_url: parsedInput.sourceUrl,
+        dryRun,
       });
-      setImportResult(res);
-      toast.success("LMIS Contracts import completed", {
-        description: `${res.summary.updated_to_issued} updated to Issued, ${res.summary.already_issued} already Issued, ${res.summary.requires_investigation} requiring investigation.`,
-      });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] }),
-        queryClient.invalidateQueries({ queryKey: ["v2_clearance_steps_queue"] }),
-        queryClient.invalidateQueries({ queryKey: ["v2_clearance_grid"] }),
-        queryClient.invalidateQueries({ queryKey: ["applicants"] }),
-        queryClient.invalidateQueries({ queryKey: ["v2_lmis_import_batches"] }),
-      ]);
-      onImportCompleted?.();
-    } catch (err: any) {
-      if (isUnsupportedBackendBulkImportError(err)) {
-        setBackendLimitationError(
-          "The bulk LMIS import service (import_lmis_contracts) is not yet available on the backend server. Your parsed preview above is ready, and no applicant statuses were modified individually."
-        );
-      } else {
-        toast.error(formatCleanErrorMessage(err));
+      // A batch that was already imported answers with its first result, for a dry run too.
+      if (dryRun && !res.replayed) {
+        setPreview(res);
+        return;
       }
+      setImportResult(res);
+      if (res.replayed) {
+        toast.info("This copy was already imported. Nothing was changed.");
+      } else {
+        toast.success("LMIS Contracts import completed", {
+          description: res.message || `${res.summary.changed} changed, ${res.summary.already_changed} already changed, ${res.summary.not_found} not found.`,
+        });
+      }
+      await Promise.all(
+        ["operational_workspace_v2", "v2_clearance_steps_queue", "v2_clearance_grid", "applicants", "v2_lmis_imports"].map(
+          (key) => queryClient.invalidateQueries({ queryKey: [key] })
+        )
+      );
+      onImportCompleted?.();
+    } catch (err) {
+      toast.error(formatCleanErrorMessage(err));
     } finally {
-      setIsSubmitting(false);
+      setBusy(null);
     }
   };
-
-  const investigationCount =
-    previewMatch.summary.unmatched +
-    previewMatch.summary.ambiguous +
-    previewMatch.summary.duplicate +
-    previewMatch.summary.conflict +
-    previewMatch.summary.invalid;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -258,7 +296,7 @@ export function LmisBulkImportModal({
                   Import Issued Records from LMIS
                 </DialogTitle>
                 <DialogDescription className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-                  Bulk-process records extracted from the Ethiopian LMIS Contracts table. Existing Issued cases, duplicates, and conflicts are handled safely without manual status changes.
+                  Bulk-process records extracted from the Ethiopian LMIS Contracts table. Preview first, then confirm.
                 </DialogDescription>
               </div>
             </div>
@@ -301,7 +339,7 @@ export function LmisBulkImportModal({
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#181820] border border-slate-200 dark:border-[#26262f] flex items-start gap-2.5">
                 <Info className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
                 <div className="text-[11px] text-slate-600 dark:text-zinc-300 leading-relaxed">
-                  <strong>How this works:</strong> Membership in the LMIS <strong>Contracts</strong> table indicates the applicant&apos;s LMIS clearance is <strong>Issued</strong>. <strong>Return Status</strong> is recorded for reference only and never determines LMIS status. Rows are matched primarily by <strong>Passport No</strong> before assigning Labor ID and updating LMIS to Issued.
+                  <strong>How this works:</strong> Membership in the LMIS <strong>Contracts</strong> table indicates the applicant&apos;s LMIS clearance is <strong>Issued</strong>. Rows are matched by <strong>Passport No</strong>. The Labor ID is saved on the applicant and never overwrites a different one.
                 </div>
               </div>
 
@@ -318,6 +356,7 @@ export function LmisBulkImportModal({
                       variant="outline"
                       size="sm"
                       onClick={handlePasteFromClipboard}
+                      disabled={Boolean(busy)}
                       className="h-7 px-2.5 text-[11px] font-semibold gap-1.5"
                     >
                       <ClipboardPaste className="h-3.5 w-3.5 text-emerald-700" />
@@ -335,6 +374,7 @@ export function LmisBulkImportModal({
                       variant="outline"
                       size="sm"
                       onClick={() => fileInputRef.current?.click()}
+                      disabled={Boolean(busy)}
                       className="h-7 px-2.5 text-[11px] font-semibold gap-1.5"
                     >
                       <Upload className="h-3.5 w-3.5 text-slate-600" />
@@ -345,7 +385,8 @@ export function LmisBulkImportModal({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        onClick={handleClear}
+                        onClick={() => loadInput("")}
+                        disabled={Boolean(busy)}
                         className="h-7 px-2 text-[11px] text-slate-500"
                       >
                         Clear
@@ -356,14 +397,11 @@ export function LmisBulkImportModal({
 
                 <textarea
                   value={rawInput}
-                  onChange={(e) => {
-                    setRawInput(e.target.value);
-                    setImportResult(null);
-                    setBackendLimitationError(null);
-                    setConfirmChecked(false);
-                  }}
+                  disabled={Boolean(busy)}
+                  aria-label="LMIS Contracts records"
+                  onChange={(e) => loadInput(e.target.value)}
                   rows={4}
-                  placeholder='Paste JSON copied from the Travel Agency browser extension (or CSV/TSV with Labor Name, Labor ID, Job Position, Passport No, Return Status)...'
+                  placeholder='Paste JSON copied from the Travel Agency browser extension (or CSV/TSV with Labor Name, Labor ID, Job Position, Passport No)...'
                   className="w-full rounded-xl border border-slate-200 dark:border-[#2a2a35] bg-slate-50/50 dark:bg-[#101015] p-3 font-mono text-[11px] text-slate-800 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-600/30"
                 />
 
@@ -375,185 +413,47 @@ export function LmisBulkImportModal({
                 )}
               </div>
 
-              {/* Backend Limitation Notice (Honest Error Reporting) */}
-              {backendLimitationError && (
-                <div className="p-3.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 space-y-1.5">
-                  <div className="flex items-center gap-2 font-bold text-xs">
-                    <ShieldAlert className="h-4 w-4 text-amber-600 shrink-0" />
-                    Backend Bulk Import Endpoint Required
-                  </div>
-                  <p className="text-[11px] leading-relaxed">{backendLimitationError}</p>
-                </div>
-              )}
-
-              {/* Server Import Result Summary (once executed) */}
-              {importResult && (
-                <div className="p-4 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/25 space-y-3">
+              {importResult ? (
+                <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 font-bold text-emerald-900 dark:text-emerald-200">
-                      <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                      Import Completed
-                      {importResult.batch_id ? ` • Batch ${importResult.batch_id}` : ""}
+                    <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-white">
+                      {importResult.complete ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                      ) : (
+                        <AlertTriangle className="h-4 w-4 text-amber-600" />
+                      )}
+                      {importResult.replayed
+                        ? `Already imported on ${importResult.imported_on.slice(0, 16)}. Nothing was changed now.`
+                        : "Import completed"}
                     </div>
-                    <div className="flex flex-wrap gap-1.5 text-[10.5px] font-semibold">
-                      <Badge className="bg-emerald-700 text-white">
-                        Updated to Issued: {importResult.summary.updated_to_issued}
-                      </Badge>
-                      <Badge variant="outline" className="border-sky-400 text-sky-800 dark:text-sky-300">
-                        Already Issued: {importResult.summary.already_issued}
-                      </Badge>
-                      <Badge variant="outline" className="border-amber-400 text-amber-800 dark:text-amber-300">
-                        Requires Investigation: {importResult.summary.requires_investigation}
-                      </Badge>
-                    </div>
+                    <ResultCounts summary={importResult.summary} />
                   </div>
-
-                  {Array.isArray(importResult.rows) && importResult.rows.length > 0 && (
-                    <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/50 overflow-hidden bg-white dark:bg-[#101014]">
-                      <table className="w-full text-left border-collapse text-[11px]">
-                        <thead className="bg-slate-50 dark:bg-[#181820] border-b border-slate-200 dark:border-zinc-800 text-[10px] uppercase text-slate-500">
-                          <tr>
-                            <th className="py-2 px-2.5">#</th>
-                            <th className="py-2 px-2.5">Passport No</th>
-                            <th className="py-2 px-2.5">Labor Name</th>
-                            <th className="py-2 px-2.5">Labor ID</th>
-                            <th className="py-2 px-2.5">Applicant</th>
-                            <th className="py-2 px-2.5">Outcome</th>
-                            <th className="py-2 px-2.5">Result Note</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
-                          {importResult.rows.map((r, i) => (
-                            <tr key={`${r.line}-${r.passport_no}-${i}`}>
-                              <td className="py-1.5 px-2.5 font-mono text-slate-400">{r.line}</td>
-                              <td className="py-1.5 px-2.5 font-mono font-semibold">{r.passport_no}</td>
-                              <td className="py-1.5 px-2.5">{r.full_name || r.labor_name}</td>
-                              <td className="py-1.5 px-2.5 font-mono">{r.new_labor_id || r.labor_id}</td>
-                              <td className="py-1.5 px-2.5 font-mono text-slate-500">{r.applicant || "—"}</td>
-                              <td className="py-1.5 px-2.5">{getPreviewBadge(r.outcome)}</td>
-                              <td className="py-1.5 px-2.5 text-slate-600 dark:text-zinc-300">{r.message || "—"}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                  {importResult.message && (
+                    <p className="text-[11px] text-slate-600 dark:text-zinc-300">{importResult.message}</p>
                   )}
+                  <ResultRows rows={importResult.rows} />
                 </div>
-              )}
-
-              {/* Pre-Match Preview & Verification Table */}
-              {parsedInput.rows.length > 0 && !importResult && (
+              ) : preview ? (
                 <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold text-slate-800 dark:text-zinc-200">
-                      2. Preview &amp; Applicant Matching ({previewMatch.summary.total} record{previewMatch.summary.total === 1 ? "" : "s"})
+                      2. Preview ({preview.summary.total} record{preview.summary.total === 1 ? "" : "s"}) — nothing is saved yet
                     </span>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px]">
-                        Ready to Issue: {previewMatch.summary.ready_to_issue}
-                      </Badge>
-                      <Badge variant="outline" className="border-sky-300 text-sky-800 text-[10px]">
-                        Already Issued: {previewMatch.summary.already_issued}
-                      </Badge>
-                      {previewMatch.summary.duplicate > 0 && (
-                        <Badge variant="outline" className="border-purple-300 text-purple-800 text-[10px]">
-                          Duplicates: {previewMatch.summary.duplicate}
-                        </Badge>
-                      )}
-                      {previewMatch.summary.conflict > 0 && (
-                        <Badge variant="outline" className="border-rose-300 text-rose-800 text-[10px]">
-                          Conflicts: {previewMatch.summary.conflict}
-                        </Badge>
-                      )}
-                      {investigationCount > 0 && (
-                        <Badge variant="outline" className="border-amber-300 text-amber-800 text-[10px]">
-                          Needs Review: {investigationCount}
-                        </Badge>
-                      )}
-                    </div>
+                    <ResultCounts summary={preview.summary} />
                   </div>
-
-                  <div className="rounded-xl border border-slate-200 dark:border-[#26262f] overflow-x-auto max-h-72 overflow-y-auto">
-                    <table className="w-full text-left border-collapse text-[11px]">
-                      <thead className="sticky top-0 bg-slate-50 dark:bg-[#191921] border-b border-slate-200 dark:border-zinc-800 text-[10px] uppercase text-slate-500 z-10">
-                        <tr>
-                          <th className="py-2 px-2.5">#</th>
-                          <th className="py-2 px-2.5">Passport No</th>
-                          <th className="py-2 px-2.5">Labor Name (LMIS)</th>
-                          <th className="py-2 px-2.5">Labor ID</th>
-                          <th className="py-2 px-2.5">Job Position</th>
-                          <th className="py-2 px-2.5">Return Status</th>
-                          <th className="py-2 px-2.5">System Applicant</th>
-                          <th className="py-2 px-2.5">Preview Result</th>
-                          <th className="py-2 px-2.5">Details</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
-                        {previewMatch.results.map((item, idx) => (
-                          <tr
-                            key={`${item.row.line}-${item.row.passport_no}-${idx}`}
-                            className={cn(
-                              item.status === "conflict" || item.status === "invalid"
-                                ? "bg-rose-50/40 dark:bg-rose-950/15"
-                                : item.status === "already_issued"
-                                ? "bg-sky-50/30 dark:bg-sky-950/10"
-                                : ""
-                            )}
-                          >
-                            <td className="py-1.5 px-2.5 font-mono text-slate-400">{item.row.line}</td>
-                            <td className="py-1.5 px-2.5 font-mono font-semibold">{item.row.passport_no || "—"}</td>
-                            <td className="py-1.5 px-2.5 font-medium">{item.row.labor_name || "—"}</td>
-                            <td className="py-1.5 px-2.5 font-mono">{item.row.labor_id || "—"}</td>
-                            <td className="py-1.5 px-2.5">{item.row.job_position || "—"}</td>
-                            <td className="py-1.5 px-2.5 text-slate-500">{item.row.return_status || "—"}</td>
-                            <td className="py-1.5 px-2.5">
-                              {item.matchedApplicantName ? (
-                                <div>
-                                  <span className="font-semibold text-slate-800 dark:text-zinc-200 block">
-                                    {item.matchedApplicantName}
-                                  </span>
-                                  <span className="font-mono text-[10px] text-slate-500">
-                                    {item.matchedApplicantId}
-                                    {item.matchedPlacementId ? ` • ${item.matchedPlacementId}` : ""}
-                                  </span>
-                                </div>
-                              ) : (
-                                <span className="text-slate-400">—</span>
-                              )}
-                            </td>
-                            <td className="py-1.5 px-2.5 whitespace-nowrap">
-                              {getPreviewBadge(item.status)}
-                            </td>
-                            <td className="py-1.5 px-2.5 text-slate-600 dark:text-zinc-300 max-w-xs">
-                              {item.reason}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  {/* Explicit Confirmation Checkbox */}
-                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-[#26262f] bg-slate-50/70 dark:bg-[#17171f] cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={confirmChecked}
-                      onChange={(e) => setConfirmChecked(e.target.checked)}
-                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
-                    />
-                    <span className="text-[11px] text-slate-700 dark:text-zinc-300 leading-relaxed">
-                      <strong>3. Confirm Import:</strong> I confirm these {previewMatch.summary.total} record(s) were extracted from the Ethiopian LMIS <strong>Contracts</strong> table and authorize updating eligible matched applicants to LMIS status <strong>Issued</strong>.
-                    </span>
-                  </label>
+                  {preview.message && (
+                    <p className="text-[11px] text-slate-600 dark:text-zinc-300">{preview.message}</p>
+                  )}
+                  <ResultRows rows={preview.rows} />
                 </div>
-              )}
+              ) : null}
             </>
           ) : (
             /* IMPORT HISTORY TAB */
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                  Audit log of previous bulk LMIS Contracts imports recorded by the backend.
+                  Previous LMIS Contracts imports, newest first.
                 </p>
                 <Button
                   type="button"
@@ -577,14 +477,7 @@ export function LmisBulkImportModal({
                 <div className="p-4 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/25 text-amber-900 dark:text-amber-200 text-[11px] flex items-start gap-2.5">
                   <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
                   <div>
-                    {isUnsupportedBackendBulkImportError(historyQuery.error) ? (
-                      <>
-                        <strong>Import History Endpoint Pending Backend Support:</strong>{" "}
-                        The backend audit log endpoint (<code className="font-mono">list_lmis_import_batches</code>) is not yet available on the server.
-                      </>
-                    ) : (
-                      formatCleanErrorMessage(historyQuery.error)
-                    )}
+                    {formatCleanErrorMessage(historyQuery.error)}
                   </div>
                 </div>
               ) : !historyQuery.data || historyQuery.data.length === 0 ? (
@@ -598,82 +491,41 @@ export function LmisBulkImportModal({
                       <tr>
                         <th className="py-2 px-3">Import Date</th>
                         <th className="py-2 px-3">Staff Member</th>
-                        <th className="py-2 px-3 text-right">Received</th>
-                        <th className="py-2 px-3 text-right">Updated (Issued)</th>
-                        <th className="py-2 px-3 text-right">Already Issued</th>
-                        <th className="py-2 px-3 text-right">Investigation</th>
+                        <th className="py-2 px-3 text-right">Records</th>
                         <th className="py-2 px-3">Result</th>
                         <th className="py-2 px-3 text-right">Details</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
-                      {historyQuery.data.map((batch) => {
-                        const isExpanded = expandedBatchId === batch.batch_id;
+                      {historyQuery.data.map((item) => {
+                        const isExpanded = expandedImport === item.name;
                         return (
-                          <React.Fragment key={batch.batch_id}>
+                          <React.Fragment key={item.name}>
                             <tr className="hover:bg-slate-50/70 dark:hover:bg-[#181822]">
-                              <td className="py-2 px-3 font-mono">{batch.imported_at}</td>
-                              <td className="py-2 px-3">{batch.imported_by_name || batch.imported_by}</td>
-                              <td className="py-2 px-3 text-right font-mono">{batch.summary.total_received}</td>
-                              <td className="py-2 px-3 text-right font-mono font-bold text-emerald-700 dark:text-emerald-400">
-                                {batch.summary.updated_to_issued}
-                              </td>
-                              <td className="py-2 px-3 text-right font-mono text-sky-700 dark:text-sky-400">
-                                {batch.summary.already_issued}
-                              </td>
-                              <td className="py-2 px-3 text-right font-mono text-amber-700 dark:text-amber-400">
-                                {batch.summary.requires_investigation}
-                              </td>
+                              <td className="py-2 px-3 font-mono">{String(item.imported_on).slice(0, 16)}</td>
+                              <td className="py-2 px-3">{item.imported_by}</td>
+                              <td className="py-2 px-3 text-right font-mono">{item.total}</td>
                               <td className="py-2 px-3">
-                                <Badge variant="outline" className="text-[10px]">
-                                  {batch.result_status}
-                                </Badge>
+                                <ResultCounts summary={item.summary} />
                               </td>
                               <td className="py-2 px-3 text-right">
-                                {Array.isArray(batch.rows) && batch.rows.length > 0 ? (
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() =>
-                                      setExpandedBatchId(isExpanded ? null : batch.batch_id)
-                                    }
-                                    className="h-6 px-2 text-[10px]"
-                                  >
-                                    {isExpanded ? (
-                                      <>
-                                        Hide <ChevronUp className="h-3 w-3 ml-1" />
-                                      </>
-                                    ) : (
-                                      <>
-                                        Rows <ChevronDown className="h-3 w-3 ml-1" />
-                                      </>
-                                    )}
-                                  </Button>
-                                ) : (
-                                  <span className="text-slate-400">—</span>
-                                )}
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  aria-expanded={isExpanded}
+                                  onClick={() => setExpandedImport(isExpanded ? null : item.name)}
+                                  className="h-6 px-2 text-[10px]"
+                                >
+                                  {isExpanded ? "Hide" : "Rows"}
+                                  {isExpanded ? <ChevronUp className="h-3 w-3 ml-1" /> : <ChevronDown className="h-3 w-3 ml-1" />}
+                                </Button>
                               </td>
                             </tr>
-                            {isExpanded && Array.isArray(batch.rows) && (
+                            {isExpanded && (
                               <tr>
-                                <td colSpan={8} className="bg-slate-50/80 dark:bg-[#101015] p-3">
-                                  <div className="space-y-1">
-                                    {batch.rows.map((r, idx) => (
-                                      <div
-                                        key={`${batch.batch_id}-${idx}`}
-                                        className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] py-1 border-b border-slate-200/60 dark:border-zinc-800/60 last:border-b-0"
-                                      >
-                                        <span className="font-mono">
-                                          #{r.line} {r.passport_no} • {r.labor_name} (ID: {r.labor_id})
-                                        </span>
-                                        <span className="flex items-center gap-2">
-                                          {getPreviewBadge(r.outcome)}
-                                          <span className="text-slate-500">{r.message || ""}</span>
-                                        </span>
-                                      </div>
-                                    ))}
-                                  </div>
+                                <td colSpan={5} className="bg-slate-50/80 dark:bg-[#101015] p-3">
+                                  <HistoryRows name={item.name} />
                                 </td>
                               </tr>
                             )}
@@ -698,22 +550,28 @@ export function LmisBulkImportModal({
           >
             Close
           </Button>
+          {activeTab === "import" && importResult && (importResult.replayed || !importResult.complete) && (
+            <Button type="button" variant="outline" size="sm" onClick={checkAgain} className="h-8 px-3 text-xs">
+              <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
+              Check again
+            </Button>
+          )}
           {activeTab === "import" && !importResult && (
             <Button
               type="button"
               size="sm"
-              disabled={isSubmitting || parsedInput.rows.length === 0 || !confirmChecked}
-              onClick={handleConfirmImport}
+              disabled={!canSend}
+              onClick={() => run(!preview)}
               className="h-8 px-4 text-xs font-semibold bg-emerald-800 hover:bg-emerald-900 text-white"
             >
-              {isSubmitting ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-                  Importing...
-                </>
-              ) : (
-                `Confirm Import (${parsedInput.rows.length} row${parsedInput.rows.length === 1 ? "" : "s"})`
-              )}
+              {busy && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />}
+              {busy === "preview"
+                ? "Checking..."
+                : busy === "import"
+                  ? "Importing..."
+                  : preview
+                    ? `Confirm Import (${preview.summary.changed} to change)`
+                    : `Preview (${parsedInput.rows.length} row${parsedInput.rows.length === 1 ? "" : "s"})`}
             </Button>
           )}
         </DialogFooter>

@@ -6,6 +6,10 @@ const nextConfig: NextConfig = {
   images: {
     unoptimized: true,
   },
+  // Reminders and push notifications link to /workspaces?tab=…; those screens are on /applicants.
+  async redirects() {
+    return [{ source: "/workspaces", destination: "/applicants", permanent: false }];
+  },
   async headers() {
     return [
       {

@@ -162,7 +162,7 @@ describe("Internal Backend Integration Rules", () => {
     assert.equal(hasAnyMusanedCaseField({ name: "PLM-1", border_number: "123456" }), true);
   });
 
-  test("5. Ticketing gate blocks pre-Stamped Ticketer, allows Manager with override_reason, and recordTicketDetailsV2 sends override_reason", async () => {
+  test("5. Ticketing gate blocks everyone before Stamped, and recordTicketDetailsV2 sends no override", async () => {
     const ticketer = { email: "ticketer@agency.et", roles: ["Ticketer"], read_only_roles: [] };
     const manager = { email: "mgr@agency.et", roles: ["Manager"], read_only_roles: [] };
 
@@ -172,23 +172,14 @@ describe("Internal Backend Integration Rules", () => {
       authUser: ticketer,
     });
     assert.equal(ticketerGate.allowed, false);
-    assert.equal(ticketerGate.canOverrideWithReason, false);
 
-    const mgrNoReason = checkAdvanceToTicketedGate({
+    const managerGate = checkAdvanceToTicketedGate({
       placement: { status: "Processing" },
       ticketNumber: "ET-12345",
       authUser: manager,
     });
-    assert.equal(mgrNoReason.allowed, false);
-    assert.equal(mgrNoReason.canOverrideWithReason, true);
-
-    const mgrWithReason = checkAdvanceToTicketedGate({
-      placement: { status: "Processing" },
-      ticketNumber: "ET-12345",
-      overrideReason: "Urgent airline hold approved",
-      authUser: manager,
-    });
-    assert.equal(mgrWithReason.allowed, true);
+    assert.equal(managerGate.allowed, false);
+    assert.equal(managerGate.canOverrideWithReason, undefined);
 
     const originalFetch = globalThis.fetch;
     let capturedBody: any = null;
@@ -210,11 +201,10 @@ describe("Internal Backend Integration Rules", () => {
         "ET-12345",
         "2026-12-20",
         45000,
-        "14:30",
-        "Urgent airline hold approved"
+        "14:30"
       );
       assert.equal(capturedBody.op, "record_ticket_details");
-      assert.equal(capturedBody.override_reason, "Urgent airline hold approved");
+      assert.equal("override_reason" in capturedBody, false);
     } finally {
       globalThis.fetch = originalFetch;
     }

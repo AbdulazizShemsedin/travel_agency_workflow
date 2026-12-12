@@ -439,6 +439,11 @@ export function V2ClearanceQueueWorkspace() {
         throw new Error("Placement is Departed/Cancelled; clearance steps cannot be edited.");
       }
       const stepStatus = (selectedRow.status || "").toLowerCase();
+      if (isLmisImportStep) {
+        throw new Error(
+          "LMIS Issued status can only be assigned through 'Import Issued Records from LMIS'."
+        );
+      }
       if (isTerminalStatus) {
         if (isEmbassyStep) {
           if (stepStatus === "stamped" || stepStatus === "approved") {
@@ -455,11 +460,6 @@ export function V2ClearanceQueueWorkspace() {
           );
         }
       } else if (stepStatus === "in progress" && !isEmbassyStep) {
-        if (selectedRow.step_type === "LMIS Clearance" || selectedRow.step_type === "Kuwait LMIS") {
-          throw new Error(
-            "LMIS Issued status can only be assigned through 'Import Issued Records from LMIS'."
-          );
-        }
         if (selectedRow.step_type === "Taeshir") {
           const isPaid = (selectedRow.injaz_payment_status || selectedRow.payment_status || "").toLowerCase() === "paid";
           if (!isPaid) {
@@ -567,6 +567,11 @@ export function V2ClearanceQueueWorkspace() {
       s === "cancelled"
     );
   }, [selectedRow]);
+
+  // An LMIS step is completed, and its reference and date set, only by the LMIS Contracts import.
+  const isLmisImportStep =
+    ["LMIS Clearance", "Kuwait LMIS"].includes(selectedRow?.step_type || "") &&
+    ["issued", "in progress"].includes((selectedRow?.status || "").toLowerCase());
 
   // Helper status badge renderer
   const renderStatusBadge = (status: string) => {
@@ -1444,7 +1449,7 @@ export function V2ClearanceQueueWorkspace() {
         statusBadge={selectedRow ? renderStatusBadge(selectedRow.status) : undefined}
         canEdit={canOperateSelectedStep && !isRowDeparted}
         isSaving={isSaving}
-        onSave={canOperateSelectedStep && !isRowDeparted ? () => saveDetailsMutation.mutate() : undefined}
+        onSave={canOperateSelectedStep && !isRowDeparted && !isLmisImportStep ? () => saveDetailsMutation.mutate() : undefined}
         saveButtonText={
           isTerminalStatus
             ? "Save Corrections"
@@ -1617,10 +1622,10 @@ export function V2ClearanceQueueWorkspace() {
                   </div>
                   <div className="space-y-1">
                     <p className="text-xs font-bold uppercase tracking-wider text-blue-900 dark:text-blue-200">
-                      Step Finalized — Data Corrections Allowed
+                      {isLmisImportStep ? "Step Finalized" : "Step Finalized — Data Corrections Allowed"}
                     </p>
                     <p className="text-xs font-medium text-blue-800 dark:text-blue-300 leading-relaxed">
-                      This clearance step is finalized (<span className="font-bold underline">{selectedRow.status}</span>). Reference numbers, amounts, and rejection remarks can be corrected and saved. To reverse the completed outcome itself, click <strong className="underline">Reopen Step</strong> above.
+                      This clearance step is finalized (<span className="font-bold underline">{selectedRow.status}</span>). {isLmisImportStep ? "Its reference and date come from the LMIS Contracts import." : "Reference numbers, amounts, and rejection remarks can be corrected and saved."} To reverse the completed outcome itself, click <strong className="underline">Reopen Step</strong> above.
                     </p>
                   </div>
                 </div>
@@ -1633,7 +1638,7 @@ export function V2ClearanceQueueWorkspace() {
                   placeholder="e.g. REF-2026-91823"
                   value={referenceNo}
                   onChange={(e) => setReferenceNo(e.target.value)}
-                  disabled={!canOperateSelectedStep || isSaving || isRowDeparted}
+                  disabled={!canOperateSelectedStep || isSaving || isRowDeparted || isLmisImportStep}
                   className="h-9 text-xs font-mono bg-white dark:bg-[#1a1a20] border-slate-200 dark:border-[#2c2c36]"
                 />
               </DrawerField>
@@ -1644,7 +1649,7 @@ export function V2ClearanceQueueWorkspace() {
                   placeholder="YYYY-MM-DD"
                   value={dateCompleted}
                   onChange={(e) => setDateCompleted(e.target.value)}
-                  disabled={!canOperateSelectedStep || isSaving || isRowDeparted}
+                  disabled={!canOperateSelectedStep || isSaving || isRowDeparted || isLmisImportStep}
                   className="h-9 text-xs bg-white dark:bg-[#1a1a20] border-slate-200 dark:border-[#2c2c36]"
                   title="Pass date to backdate or correct the recorded completion date"
                 />

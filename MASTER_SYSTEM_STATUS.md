@@ -1,7 +1,7 @@
 # MASTER SYSTEM STATUS — V2 CONFORMANCE TRACKER
 
 **Target Branch**: `production_version_non_mock`  
-**Backend Authority**: `https://agencytracking-production-2a06.up.railway.app`  
+**Backend Authority**: `https://agency-internal-production.up.railway.app`  
 **Baseline Specification**: `FINAL_V2_CONFORMANCE_MATRIX.md` & `V2_FRONTEND_TODO.md`  
 **Operating Policy**: Real Backend Only • No Demo Mode • No Mock Business Data • No V1 Fallbacks  
 **Last Updated**: 2026-09-21T11:25:00Z
@@ -911,3 +911,10 @@ Integrated all requirements from the 2026-09-12 backend release notes across Fin
 - **Regenerate** after backend route changes: `npm run gen:v1-routes -- <backend>/openapi.json` (the backend serves it without login when PUBLIC_DOCS=1), then `npm run check:v1-calls`.
 - **Verified** on a copy of the data with METHOD_API=0: every page as Admin, view-only, Communication Manager, Clearance Officer, Registrar, Ticketer, Saudi and Kuwait agency; a Saudi and a Kuwait case from registration to departure through the API layer; UI login, view-only controls, and live chat over Centrifugo (310 ms). Also against a backend without /v1.
 - **Backend gaps**: no /v1 route for `list_chat_contacts` (agency chat contacts) or `update_storage_settings`.
+
+## 31. Conformance to the live Railway backend (2026-12-11, `FRONTEND_NOTES.md`)
+- **LMIS Contracts import**: `import_lmis_contracts` (dry run, then import), `list_lmis_imports` and `get_lmis_import`, with the four result groups and history. The extension copies `source`, `format_version`, `batch_id`, `extracted_at` and records with `passport_number`; no Return Status.
+- **LMIS Issued**: an issued step's date and reference are read-only everywhere; `complete_clearance_step` is no longer called on LMIS steps.
+- **Ticketing**: only on Stamped or Ticketed cases, with no Manager override.
+- **Medical 2**: not required for men when completing the departure stage from Follow-up.
+- **Reminder links**: `/workspaces?tab=…` redirects to `/applicants?tab=…`.

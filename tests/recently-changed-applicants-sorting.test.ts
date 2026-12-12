@@ -16,6 +16,8 @@ test("Applicants Recently Changed Sorting Audit (Follow-up & Other Tables)", asy
           headers: { "Content-Type": "application/json" },
         });
       }
+      // The live backend has no /v1 routes.
+      if (urlStr.startsWith("/v1/")) return new Response("404 page not found", { status: 404 });
       let bodyObj = null;
       if (init?.body && typeof init.body === "string") {
         try {

@@ -414,7 +414,6 @@ export function ApplicantFollowUpWorkspace({
   const [ticketRemarkVal, setTicketRemarkVal] = React.useState("");
 
   // Editable LMIS Issue Date
-  const [lmisIssueDate, setLmisIssueDate] = React.useState("");
 
   // Editable Labor ID
   const [laborIdVal, setLaborIdVal] = React.useState("");
@@ -510,7 +509,6 @@ export function ApplicantFollowUpWorkspace({
       syncStr(currentRow.teshirRemark || currentRow.injaz?.remarks, teshirRemarkVal, setTeshirRemarkVal);
       syncStr(currentRow.embassyRemarks || currentRow.embassy?.remarks, embassyRemarkVal, setEmbassyRemarkVal);
       syncStr(currentRow.ticketRemark || (currentRow.plc as any)?.remarks, ticketRemarkVal, setTicketRemarkVal);
-      syncDate(currentRow.issueDate || currentRow.lms?.date_completed, lmisIssueDate, setLmisIssueDate);
       syncStr(currentRow.laborId || (currentRow.applicant as any)?.labor_id, laborIdVal, setLaborIdVal);
 
       // Te'shir direct fields
@@ -1982,30 +1980,14 @@ export function ApplicantFollowUpWorkspace({
                         )}
                       </div>
 
-                      {/* Field 3: LMIS Issue Date (Manually editable) */}
-                      <div className="space-y-0.5">
+                      {/* Field 3: LMIS Issue Date (set by the LMIS Contracts import) */}
+                      <div className="space-y-0.5" title="Set by the LMIS Contracts import">
                         <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
                           LMIS Issue Date
                         </Label>
-                        {canEditLmis ? (
-                          <Input
-                            type="date"
-                            value={lmisIssueDate}
-                            onChange={(e) => setLmisIssueDate(e.target.value)}
-                            onBlur={(e) => {
-                              const val = e.target.value;
-                              if (val && val !== (currentRow.issueDate || currentRow.lms?.date_completed)) {
-                                setCurrentRow((prev) => (prev ? { ...prev, issueDate: val } : null));
-                                toast.success("LMIS issue date updated");
-                              }
-                            }}
-                            className="h-7 sm:h-7.5 px-2 text-xs font-mono"
-                          />
-                        ) : (
-                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono text-slate-800 dark:text-zinc-200">
-                            {lmisIssueDate || currentRow.issueDate || currentRow.lms?.date_completed || "—"}
-                          </div>
-                        )}
+                        <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono text-slate-800 dark:text-zinc-200">
+                          {currentRow.issueDate || currentRow.lms?.date_completed || "—"}
+                        </div>
                       </div>
 
                       {/* Labor ID / Office Reference */}

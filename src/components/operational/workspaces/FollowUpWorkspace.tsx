@@ -1450,7 +1450,9 @@ export function FollowUpWorkspace({
         if (!formAirline.trim()) errors.airline = "Airline is required.";
         if (!formFlightNumber.trim()) errors.flightNumber = "Flight Number is required.";
         if (!formDepartureDate) errors.departureDate = "Departure Date is required.";
-        if (formMedical2Status !== "FIT") errors.medical2Status = "Medical 2 result must be FIT before departing candidate.";
+        const departingGender =
+          row.gender || row.applicant?.gender || (row.plc as any)?.applicant_gender || (row.plc as any)?.gender || "";
+        if (!isMedical2ExemptForGender(departingGender) && formMedical2Status !== "FIT") errors.medical2Status = "Medical 2 result must be FIT before departing candidate.";
       }
 
       if (Object.keys(errors).length > 0) {
@@ -2191,7 +2193,6 @@ export function FollowUpWorkspace({
       <LmisBulkImportModal
         open={bulkLmisImportOpen}
         onOpenChange={setBulkLmisImportOpen}
-        workspaceRows={data}
         onImportCompleted={onRefresh}
       />
       <div data-tour="followup-workspace-table">

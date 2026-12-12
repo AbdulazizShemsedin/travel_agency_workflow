@@ -1,144 +1,101 @@
 /**
- * V2 Ethiopian LMIS Contracts Bulk Import API
+ * Ethiopian LMIS Contracts bulk import (clearance API):
+ * - clearance.write?op=import_lmis_contracts
+ * - clearance.read?op=list_lmis_imports
+ * - clearance.read?op=get_lmis_import
  *
- * Proposed Backend Operations (clearance API):
- * - POST /api/method/agency_tracking.api.clearance.write?op=import_lmis_contracts
- * - POST /api/method/agency_tracking.api.clearance.read?op=list_lmis_import_batches
- *
- * NOTE: Currently not present in the deployed backend OpenAPI contract (`v1Routes.generated.ts`).
- * Calls propagate honest ApiV2Error exceptions without client-side mocking or manual fallback loops.
+ * This import is the only way an LMIS step becomes Issued.
  */
 
 import { requestV2, ApiV2Error } from "./client";
-import type { LmisContractImportRow } from "@/lib/lmis/contractsImport";
+import {
+  LMIS_CONTRACTS_FORMAT_VERSION,
+  LMIS_CONTRACTS_SOURCE,
+  type LmisContractImportRow,
+} from "@/lib/lmis/contractsImport";
 
-export type LmisImportOutcome =
-  | "issued"
-  | "already_issued"
-  | "unmatched"
-  | "ambiguous"
-  | "duplicate"
-  | "conflict"
-  | "invalid"
-  | "error"
-  | string;
+export type LmisImportResult = "changed" | "already_changed" | "not_found" | "needs_attention";
 
-export interface V2LmisImportRowResult {
+export interface V2LmisImportRow {
   line: number;
-  passport_no: string;
-  labor_id: string;
+  passport_number: string;
   labor_name: string;
-  job_position?: string;
-  return_status?: string;
-  outcome: LmisImportOutcome;
-  applicant?: string | null;
-  full_name?: string | null;
-  placement?: string | null;
-  clearance_step?: string | null;
-  previous_lmis_status?: string | null;
-  new_lmis_status?: string | null;
-  previous_labor_id?: string | null;
-  new_labor_id?: string | null;
-  message?: string | null;
+  labor_id: string;
+  job_position: string;
+  result: LmisImportResult;
+  reason: string;
+  warnings: string[];
+  applicant: string | null;
+  full_name: string | null;
+  placement: string | null;
+  clearance_step: string | null;
+  previous_status: string | null;
 }
 
-export interface V2LmisImportSummary {
-  total_received: number;
-  updated_to_issued: number;
-  already_issued: number;
-  unmatched: number;
-  ambiguous: number;
-  duplicate: number;
-  conflict: number;
-  invalid: number;
-  requires_investigation: number;
-}
+export type V2LmisImportSummary = Record<"total" | LmisImportResult, number>;
 
-export interface V2LmisImportBatchRecord {
+export interface V2LmisImport {
+  /** The saved import's name; null for a dry run. */
+  import: string | null;
   batch_id: string;
-  imported_at: string;
+  extracted_at: string | null;
   imported_by: string;
-  imported_by_name?: string;
-  source_host?: string;
-  source_url?: string;
-  format?: string;
-  result_status: "Completed" | "Partial" | "Failed" | string;
+  imported_on: string;
+  dry_run: boolean;
+  /** This batch was already imported: the rows are the first result and nothing changed now. */
+  replayed: boolean;
+  /** True when no row needs attention. */
+  complete: boolean;
+  message: string | null;
   summary: V2LmisImportSummary;
-  rows?: V2LmisImportRowResult[];
+  rows: V2LmisImportRow[];
 }
 
-export interface V2LmisImportResponse {
-  dry_run?: boolean;
-  batch_id?: string;
-  imported_at?: string;
-  imported_by?: string;
+export interface V2LmisImportListItem {
+  name: string;
+  batch_id: string;
+  extracted_at: string | null;
+  imported_by: string;
+  imported_on: string;
+  total: number;
   summary: V2LmisImportSummary;
-  rows: V2LmisImportRowResult[];
 }
 
-export function isUnsupportedBackendBulkImportError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const e = err as { statusCode?: number; status?: number; message?: string };
-  const code = Number(e.statusCode ?? e.status ?? 0);
-  const msg = String(e.message || "").toLowerCase();
-  return (
-    code === 404 ||
-    code === 501 ||
-    msg.includes("unknown operation") ||
-    msg.includes("not found") ||
-    msg.includes("has no attribute") ||
-    msg.includes("does not exist")
-  );
-}
-
-/**
- * Executes (or dry-runs) the authoritative backend bulk import of Ethiopian LMIS Contracts rows.
- */
-export async function importLmisContractsV2(payload: {
-  records: LmisContractImportRow[];
-  format?: string;
-  source_host?: string;
-  source_url?: string;
-  dry_run?: 0 | 1 | boolean;
-}): Promise<V2LmisImportResponse> {
-  const res = await requestV2<any>(
-    "/api/method/agency_tracking.api.clearance.write?op=import_lmis_contracts",
-    {
-      method: "POST",
-      legacy: true,
-      body: {
-        format: payload.format || "ethiopian_lmis_contracts_v1",
-        records: payload.records,
-        ...(payload.source_host ? { source_host: payload.source_host } : {}),
-        ...(payload.source_url ? { source_url: payload.source_url } : {}),
-        ...(payload.dry_run !== undefined ? { dry_run: payload.dry_run ? 1 : 0 } : {}),
-      },
-    }
-  );
-  const data = res?.message && typeof res.message === "object" ? res.message : res;
-  if (!data || typeof data !== "object" || !data.summary) {
-    throw new ApiV2Error("Unexpected bulk LMIS import response from server.", 500);
+async function callLmisImport(endpoint: string, body: Record<string, unknown>): Promise<V2LmisImport> {
+  const data = await requestV2<V2LmisImport>(endpoint, { method: "POST", legacy: true, body });
+  if (!data?.summary || !Array.isArray(data.rows)) {
+    throw new ApiV2Error("Unexpected LMIS import response from server.", 500);
   }
-  return data as V2LmisImportResponse;
+  return data;
 }
 
-/**
- * Retrieves recorded LMIS bulk import audit batches from the backend.
- */
-export async function listLmisImportBatchesV2(
-  limit: number = 25
-): Promise<V2LmisImportBatchRecord[]> {
-  const res = await requestV2<any>(
-    "/api/method/agency_tracking.api.clearance.read?op=list_lmis_import_batches",
-    {
-      method: "POST",
-      legacy: true,
-      body: { limit },
-    }
+/** Imports the copied contracts. With `dryRun` the server returns the same result and saves nothing. */
+export function importLmisContractsV2(params: {
+  batchId: string;
+  extractedAt?: string;
+  records: LmisContractImportRow[];
+  dryRun?: boolean;
+}): Promise<V2LmisImport> {
+  return callLmisImport("/api/method/agency_tracking.api.clearance.write?op=import_lmis_contracts", {
+    source: LMIS_CONTRACTS_SOURCE,
+    format_version: LMIS_CONTRACTS_FORMAT_VERSION,
+    batch_id: params.batchId,
+    ...(params.extractedAt ? { extracted_at: params.extractedAt } : {}),
+    records: params.records,
+    ...(params.dryRun ? { dry_run: 1 } : {}),
+  });
+}
+
+/** Past imports, newest first, without their rows. */
+export async function listLmisImportsV2(): Promise<V2LmisImportListItem[]> {
+  const res = await requestV2<V2LmisImportListItem[]>(
+    "/api/method/agency_tracking.api.clearance.read?op=list_lmis_imports",
+    { method: "POST", legacy: true, body: {} }
   );
-  const data = res?.message ?? res;
-  if (Array.isArray(data)) return data as V2LmisImportBatchRecord[];
-  if (data && Array.isArray(data.items)) return data.items as V2LmisImportBatchRecord[];
-  if (data && Array.isArray(data.batches)) return data.batches as V2LmisImportBatchRecord[];
-  return [];
+  return Array.isArray(res) ? res : [];
+}
+
+/** One past import with its rows. */
+export function getLmisImportV2(name: string): Promise<V2LmisImport> {
+  return callLmisImport("/api/method/agency_tracking.api.clearance.read?op=get_lmis_import", { import: name });
 }

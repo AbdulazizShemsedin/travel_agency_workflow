@@ -452,7 +452,9 @@ export function MusanedExtractorWorkspace() {
                     <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
                     <div>
                       <span className="font-bold text-amber-900 dark:text-amber-200">
-                        Agencies not registered (insufficient permission):{" "}
+                        {activeResponse?.dry_run
+                          ? "Agencies not in the system yet (registered on import by an Admin, Manager or agency editor):"
+                          : "Agencies not registered (insufficient permission):"}{" "}
                       </span>
                       <span className="text-amber-800 dark:text-amber-300">
                         {agenciesNotRegistered.join(", ")}

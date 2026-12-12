@@ -44,14 +44,21 @@ export interface ContractsPageScanOutput {
 }
 
 export interface ContractsExportPackage {
-  format: "ethiopian_lmis_contracts_v1";
   source: "ethiopian_lmis_contracts";
-  exported_at: string;
+  format_version: 1;
+  /** New for every copy; the server answers a repeated batch with its first result. */
+  batch_id: string;
+  extracted_at: string;
   source_host: string;
   source_url: string;
   mapping_mode: "auto" | "remembered" | "manual_confirmed";
   confirmed_contracts_table: true;
-  records: CollectedContractRow[];
+  records: Array<{
+    labor_name: string;
+    labor_id: string;
+    job_position: string;
+    passport_number: string;
+  }>;
 }
 
 export const MANDATORY_CONTRACT_FIELDS: readonly ContractColumnKey[] = [
@@ -629,16 +636,19 @@ export function buildContractsExportPackage(params: {
   records: CollectedContractRow[];
 }): ContractsExportPackage {
   return {
-    format: "ethiopian_lmis_contracts_v1",
     source: "ethiopian_lmis_contracts",
-    exported_at: new Date().toISOString(),
+    format_version: 1,
+    batch_id: `lmis-${crypto.randomUUID()}`,
+    extracted_at: new Date().toISOString(),
     source_host: params.sourceHost,
     source_url: params.sourceUrl,
     mapping_mode: params.mappingMode,
     confirmed_contracts_table: true,
-    records: params.records.map((r, i) => ({
-      ...r,
-      line: i + 1,
+    records: params.records.map((r) => ({
+      labor_name: r.labor_name,
+      labor_id: r.labor_id,
+      job_position: r.job_position,
+      passport_number: r.passport_no,
     })),
   };
 }

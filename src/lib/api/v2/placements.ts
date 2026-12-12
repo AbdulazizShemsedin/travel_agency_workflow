@@ -415,8 +415,7 @@ export async function recordTicketDetailsV2(
   ticketNumber: string,
   flightDate: string,
   ticketCost?: number,
-  flightTime?: string,
-  overrideReason?: string
+  flightTime?: string
 ): Promise<{ message?: string; warning?: string; [key: string]: any }> {
   return requestV2(
     "/api/method/agency_tracking.api.placement.write?op=record_ticket_details",
@@ -429,7 +428,6 @@ export async function recordTicketDetailsV2(
         currency: "ETB",
         ...(ticketCost !== undefined && Number(ticketCost) > 0 ? { ticket_cost: Number(ticketCost) } : {}),
         ...(flightTime !== undefined ? { flight_time: flightTime } : {}),
-        ...(overrideReason?.trim() ? { override_reason: overrideReason.trim() } : {}),
       },
     }
   );

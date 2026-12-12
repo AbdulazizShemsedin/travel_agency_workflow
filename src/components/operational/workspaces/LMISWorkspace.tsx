@@ -25,7 +25,6 @@ import { OperationalTable } from "../OperationalTable";
 import {
   ExcelTextInput,
   ExcelSelect,
-  ExcelDateInput,
 } from "../ExcelCellComponents";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -44,7 +43,6 @@ import { cn } from "@/lib/utils";
 import { hasAnyV2Role } from "@/lib/auth/v2Roles";
 import {
   startClearanceStepV2,
-  completeClearanceStepV2,
   rejectClearanceStepV2,
   reassignClearanceStepV2,
   recordPoliceAsharaV2,
@@ -432,35 +430,6 @@ export function LMISWorkspace({
     }
   };
 
-  // In-cell quick update helper: Issue Date
-  const handleUpdateIssueDate = async (row: WorkspaceApplicantRow, newDate: string) => {
-    const gate = getLmisGate(row, "complete");
-    if (!gate.allowed) {
-      toast.error("Cannot Complete LMIS", { description: gate.reason });
-      throw new Error(gate.reason || "Prerequisites not satisfied");
-    }
-    const stepName = row.clearanceStepName || row.lms?.name;
-    if (!stepName) {
-      toast.error("No active LMIS clearance step found for candidate.");
-      throw new Error("No active LMIS clearance step found");
-    }
-
-    try {
-      await completeClearanceStepV2(
-        stepName,
-        row.laborId || undefined,
-        undefined,
-        newDate || undefined
-      );
-      toast.success("Issued date updated");
-      await queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
-      onRefresh();
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to update issue date");
-      throw err;
-    }
-  };
-
   // Modal Save Mutation
   const modalSaveMutation = useMutation({
     mutationFn: async () => {
@@ -531,13 +500,7 @@ export function LMISWorkspace({
       // 3. Step status update
       if (stepName && !isRowDeparted) {
         if (editingRow.lmisStatus === "ISSUED") {
-          // Terminal Issued step: data corrections only
-          await completeClearanceStepV2(
-            stepName,
-            safeLabor,
-            undefined,
-            modalIssuedOn || undefined
-          );
+          // Set by the LMIS Contracts import; the Labor ID above is all that can be corrected.
         } else if (modalStatus === "REJECTED") {
           if (modalRejectionReasons.length === 0) {
             throw new Error("At least one rejection reason is required when LMIS status is REJECTED.");
@@ -920,24 +883,11 @@ export function LMISWorkspace({
       header: "ISSUE DATE",
       accessorKey: "issueDate",
       width: "125px",
-      editable: true,
-      cell: (row) => {
-        const isIssued = (row.lmisStatus || "").toUpperCase() === "ISSUED";
-        if (!isIssued) {
-          return (
-            <span className="font-mono text-xs text-slate-400">
-              {row.issueDate || "—"}
-            </span>
-          );
-        }
-        return (
-          <ExcelDateInput
-            value={row.issueDate}
-            disabled={!canEdit}
-            onSave={(val) => handleUpdateIssueDate(row, val)}
-          />
-        );
-      },
+      cell: (row) => (
+        <span className="font-mono text-xs text-slate-500 dark:text-zinc-400" title="Set by the LMIS Contracts import">
+          {row.issueDate || "—"}
+        </span>
+      ),
     },
     {
       id: "remark",
@@ -1100,7 +1050,6 @@ export function LMISWorkspace({
         open={bulkImportOpen}
         onOpenChange={setBulkImportOpen}
         initialTab={bulkImportTab}
-        workspaceRows={data}
         onImportCompleted={onRefresh}
       />
 
@@ -1316,9 +1265,10 @@ export function LMISWorkspace({
                 <Input
                   type="date"
                   value={modalIssuedOn}
-                  onChange={(e) => setModalIssuedOn(e.target.value)}
+                  disabled
                   className="h-8 text-xs"
                 />
+                <p className="text-[10px] text-slate-500">Set by the LMIS Contracts import.</p>
               </div>
 
               {modalStatus === "REJECTED" && (

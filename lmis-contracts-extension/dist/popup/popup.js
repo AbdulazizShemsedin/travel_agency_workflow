@@ -565,16 +565,19 @@ function stepContractsGridPage(rootDoc) {
 }
 function buildContractsExportPackage(params) {
   return {
-    format: "ethiopian_lmis_contracts_v1",
     source: "ethiopian_lmis_contracts",
-    exported_at: (/* @__PURE__ */ new Date()).toISOString(),
+    format_version: 1,
+    batch_id: `lmis-${crypto.randomUUID()}`,
+    extracted_at: (/* @__PURE__ */ new Date()).toISOString(),
     source_host: params.sourceHost,
     source_url: params.sourceUrl,
     mapping_mode: params.mappingMode,
     confirmed_contracts_table: true,
-    records: params.records.map((r, i) => ({
-      ...r,
-      line: i + 1
+    records: params.records.map((r) => ({
+      labor_name: r.labor_name,
+      labor_id: r.labor_id,
+      job_position: r.job_position,
+      passport_number: r.passport_no
     }))
   };
 }

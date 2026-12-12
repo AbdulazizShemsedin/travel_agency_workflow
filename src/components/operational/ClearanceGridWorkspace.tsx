@@ -563,7 +563,12 @@ export function ClearanceGridWorkspace({
                       const isDateField =
                         colType === "date" || fieldKey.toLowerCase().includes("date");
 
-                      if (!col.editable) {
+                      // The LMIS Contracts import sets an LMIS step's completion date and, once Issued, its reference.
+                      const setByLmisImport =
+                        (row.step_type === "LMIS Clearance" || row.step_type === "Kuwait LMIS") &&
+                        (fieldKey === "date_completed" || (fieldKey === "reference_no" && row.status === "Issued"));
+
+                      if (!col.editable || setByLmisImport) {
                         return (
                           <td
                             key={fieldKey || col.label}

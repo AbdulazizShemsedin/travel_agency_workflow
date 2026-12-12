@@ -10,6 +10,8 @@ function captureFetch(calls: Call[]) {
     if (urlStr.includes("get_csrf_token")) {
       return new Response(JSON.stringify({ message: { csrf_token: "t" } }), { status: 200, headers: { "content-type": "application/json" } });
     }
+    // The live backend has no /v1 routes.
+    if (urlStr.startsWith("/v1/")) return new Response("404 page not found", { status: 404 });
     let body: any = options.body;
     if (typeof body === "string") body = JSON.parse(body);
     calls.push({ url: urlStr, method: options.method, body });

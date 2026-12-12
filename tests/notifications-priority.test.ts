@@ -194,4 +194,10 @@ describe("Notification priority, flight reminders, routing & toast deduplication
       "Clearance step for applicant"
     );
   });
+
+  test("/workspaces links from reminders and push open the workspaces on /applicants", async () => {
+    const { default: nextConfig } = await import("../next.config");
+    const redirects = await nextConfig.redirects?.();
+    assert.deepEqual(redirects, [{ source: "/workspaces", destination: "/applicants", permanent: false }]);
+  });
 });

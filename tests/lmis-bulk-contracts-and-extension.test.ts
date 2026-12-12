@@ -3,11 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-import {
-  LMIS_CONTRACTS_EXPORT_FORMAT,
-  parseLmisContractsInput,
-  previewMatchLmisContractsRows,
-} from "../src/lib/lmis/contractsImport";
+import { parseLmisContractsInput } from "../src/lib/lmis/contractsImport";
+import { getLmisImportV2, importLmisContractsV2, listLmisImportsV2 } from "../src/lib/api/v2/lmisImport";
 import {
   isAuthorizedPortalDomain,
   extractPortalHostname,
@@ -21,7 +18,6 @@ import {
   buildContractsCsvString,
   stepContractsGridPage,
 } from "../lmis-contracts-extension/src/lib/contractsDomScanner";
-import type { WorkspaceApplicantRow } from "../src/types/workspace";
 
 // Minimal lightweight DOM mock supporting querySelector/querySelectorAll/closest/attributes/textContent
 interface MockAttrs {
@@ -192,25 +188,6 @@ function makeDoc(params: { href: string; title: string; bodyChildren: MockElemen
     querySelector: (s: string) => body.querySelector(s),
     querySelectorAll: (s: string) => body.querySelectorAll(s),
   } as unknown as Document;
-}
-
-function makeWorkspaceRow(overrides: Partial<WorkspaceApplicantRow> = {}): WorkspaceApplicantRow {
-  return {
-    applicantId: "APP-00010",
-    fullName: "FOZIYA AMAN BUSSER",
-    passportNumber: "EQ1991143",
-    destinationCountry: "Saudi Arabia",
-    placementId: "PLM-00010",
-    clearanceStepName: "CLR-00010",
-    lmisStatus: "IN PROGRESS",
-    laborId: "",
-    placementStatus: "Processing",
-    stageStatus: "Processing",
-    lms: { name: "CLR-00010", step_type: "LMIS Clearance", status: "In Progress", placement: "PLM-00010" } as any,
-    plc: { name: "PLM-00010", status: "Processing", applicant: "APP-00010" } as any,
-    applicant: { name: "APP-00010", full_name: "FOZIYA AMAN BUSSER", passport_number: "EQ1991143" } as any,
-    ...overrides,
-  };
 }
 
 describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
@@ -464,92 +441,104 @@ describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
     assert.equal(rebuilt.records[0].job_position, "Nanny");
   });
 
-  test("web app parser and pre-matcher handle JSON/CSV handoff, already_issued, conflicts, duplicates, and unmatched rows", () => {
-    const bundle = buildContractsExportPackage({
+  const collected = [
+    {
+      line: 1,
+      labor_name: "FOZIYA AMAN BUSSER",
+      labor_id: "EF13195427",
+      job_position: "House Maid",
+      passport_no: "EQ1991143",
+      return_status: "Active",
+    },
+    {
+      line: 2,
+      labor_name: "ZAHRA ALI",
+      labor_id: "00990115",
+      job_position: "House Maid",
+      passport_no: "EP20002",
+      return_status: "No",
+    },
+  ];
+  const exportCollected = () =>
+    buildContractsExportPackage({
       sourceHost: "lmis.gov.et",
       sourceUrl: "https://lmis.gov.et/contracts",
       mappingMode: "auto",
-      records: [
-        {
-          line: 1,
-          labor_name: "FOZIYA AMAN BUSSER",
-          labor_id: "LBR-990112",
-          job_position: "Housemaid",
-          passport_no: "EQ1991143",
-          return_status: "Active",
-        },
-        {
-          line: 2,
-          labor_name: "ZAHRA ALI",
-          labor_id: "LBR-990115",
-          job_position: "Housemaid",
-          passport_no: "EP20002",
-          return_status: "No",
-        },
-        {
-          line: 3,
-          labor_name: "MARTA GIRMA",
-          labor_id: "LBR-990199",
-          job_position: "Cook",
-          passport_no: "EP30003",
-          return_status: "No",
-        },
-        {
-          line: 4,
-          labor_name: "UNKNOWN WORKER",
-          labor_id: "LBR-990999",
-          job_position: "Housemaid",
-          passport_no: "EP99999",
-          return_status: "No",
-        },
-      ],
+      records: collected,
     });
+  const expectedRecords = [
+    { labor_name: "FOZIYA AMAN BUSSER", labor_id: "EF13195427", job_position: "House Maid", passport_number: "EQ1991143" },
+    { labor_name: "ZAHRA ALI", labor_id: "00990115", job_position: "House Maid", passport_number: "EP20002" },
+  ];
 
-    assert.equal(bundle.format, LMIS_CONTRACTS_EXPORT_FORMAT);
-    const parsedFromJson = parseLmisContractsInput(JSON.stringify(bundle));
-    assert.equal(parsedFromJson.rows.length, 4);
+  test("the extension's copy carries the import contract, with a new batch_id each time and no Return Status", () => {
+    const bundle = exportCollected();
+    assert.equal(bundle.source, "ethiopian_lmis_contracts");
+    assert.equal(bundle.format_version, 1);
+    assert.deepEqual(bundle.records, expectedRecords);
+    assert.notEqual(bundle.batch_id, exportCollected().batch_id);
 
-    // Also verify CSV round-trip
-    const csv = buildContractsCsvString(bundle.records);
-    const parsedFromCsv = parseLmisContractsInput(csv);
-    assert.equal(parsedFromCsv.rows.length, 4);
-    assert.equal(parsedFromCsv.rows[0].labor_id, "LBR-990112");
+    const parsed = parseLmisContractsInput(JSON.stringify(bundle));
+    assert.deepEqual(parsed.parseErrors, []);
+    assert.equal(parsed.batchId, bundle.batch_id);
+    assert.equal(parsed.extractedAt, bundle.extracted_at);
+    assert.deepEqual(parsed.rows, expectedRecords);
+  });
 
-    const workspaceRows: WorkspaceApplicantRow[] = [
-      makeWorkspaceRow({
-        applicantId: "APP-00010",
-        fullName: "FOZIYA AMAN BUSSER",
-        passportNumber: "EQ1991143",
-        lmisStatus: "IN PROGRESS",
-        laborId: "",
-      }),
-      makeWorkspaceRow({
-        applicantId: "APP-00020",
-        fullName: "ZAHRA ALI",
-        passportNumber: "EP20002",
-        lmisStatus: "ISSUED",
-        laborId: "LBR-990115",
-        lms: { name: "CLR-00020", step_type: "LMIS Clearance", status: "Issued", placement: "PLM-00020" } as any,
-      }),
-      makeWorkspaceRow({
-        applicantId: "APP-00030",
-        fullName: "MARTA GIRMA",
-        passportNumber: "EP30003",
-        lmisStatus: "IN PROGRESS",
-        laborId: "LBR-DIFFERENT",
-        lms: { name: "CLR-00030", step_type: "LMIS Clearance", status: "In Progress", placement: "PLM-00030" } as any,
-      }),
-    ];
+  test("the parser reads CSV, TSV and copies from the first extension version", () => {
+    assert.deepEqual(parseLmisContractsInput("\uFEFF" + buildContractsCsvString(collected)).rows, expectedRecords);
 
-    const preview = previewMatchLmisContractsRows(parsedFromJson.rows, workspaceRows);
-    assert.equal(preview.summary.ready_to_issue, 1);
-    assert.equal(preview.summary.already_issued, 1);
-    assert.equal(preview.summary.conflict, 1);
-    assert.equal(preview.summary.unmatched, 1);
-    assert.equal(preview.results[0].status, "ready_to_issue");
-    assert.equal(preview.results[1].status, "already_issued");
-    assert.equal(preview.results[2].status, "conflict");
-    assert.equal(preview.results[3].status, "unmatched");
+    const oldCopy = { format: "ethiopian_lmis_contracts_v1", exported_at: "2026-12-11T12:00:00Z", records: collected };
+    const parsedOld = parseLmisContractsInput(JSON.stringify(oldCopy));
+    assert.equal(parsedOld.batchId, undefined);
+    assert.deepEqual(parsedOld.rows, expectedRecords);
+
+    // An empty first cell must not shift the columns.
+    const tsv = "Labor Name\tLabor ID\tJob Position\tPassport No\n\tEF1\tCook\tep 300-03";
+    assert.deepEqual(parseLmisContractsInput(tsv).rows, [
+      { labor_name: "", labor_id: "EF1", job_position: "Cook", passport_number: "EP30003" },
+    ]);
+
+    assert.equal(parseLmisContractsInput("Name,Clinic\nHANA,Addis").parseErrors.length, 1);
+    const tooMany = JSON.stringify({ records: Array.from({ length: 1001 }, () => collected[0]) });
+    assert.equal(parseLmisContractsInput(tooMany).parseErrors.length, 1);
+  });
+
+  test("import, history and details call the live operations with the documented fields", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: Array<{ url: string; body: any }> = [];
+    const result = { import: null, batch_id: "b1", dry_run: true, summary: { total: 0 }, rows: [] };
+    globalThis.fetch = (async (url: any, init?: any) => {
+      const body = init?.body ? JSON.parse(init.body) : undefined;
+      if (String(url).includes("clearance")) calls.push({ url: String(url), body });
+      const message = body?.op === "list_lmis_imports" ? [] : body?.op ? result : { csrf_token: "t" };
+      return new Response(JSON.stringify({ message }), { headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    try {
+      const params = { batchId: "b1", extractedAt: "2026-12-11T12:00:00Z", records: expectedRecords };
+      await importLmisContractsV2({ ...params, dryRun: true });
+      await importLmisContractsV2(params);
+      await listLmisImportsV2();
+      await getLmisImportV2("LMI-1");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    const sent = {
+      op: "import_lmis_contracts",
+      source: "ethiopian_lmis_contracts",
+      format_version: 1,
+      batch_id: "b1",
+      extracted_at: "2026-12-11T12:00:00Z",
+      records: expectedRecords,
+    };
+    assert.deepEqual(calls.map((c) => c.body), [
+      { ...sent, dry_run: 1 },
+      sent,
+      { op: "list_lmis_imports" },
+      { op: "get_lmis_import", import: "LMI-1" },
+    ]);
+    assert.ok(calls[0].url.endsWith("agency_tracking.api.clearance.write"));
+    assert.ok(calls[2].url.endsWith("agency_tracking.api.clearance.read"));
   });
 
   test("UI removes individual manual LMIS Issued controls and places global bulk import above table", () => {

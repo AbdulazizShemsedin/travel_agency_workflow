@@ -116,7 +116,6 @@ export function TicketingDepartureModal({
   const [flightDate, setFlightDate] = React.useState(placement?.flight_date || "");
   const [flightTime, setFlightTime] = React.useState((placement as any)?.flight_time || "");
   const [ticketCost, setTicketCost] = React.useState<string>(placement?.ticket_cost ? String(placement.ticket_cost) : "");
-  const [overrideReason, setOverrideReason] = React.useState<string>("");
 
   // Reschedule Form State
   const [rescheduleDate, setRescheduleDate] = React.useState("");
@@ -140,7 +139,6 @@ export function TicketingDepartureModal({
     setTicketNumber(placement?.ticket_number || "");
     setFlightDate(placement?.flight_date || "");
     setFlightTime((placement as any)?.flight_time || "");
-    setOverrideReason("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, placement?.name, placement?.ticket_number, placement?.flight_date, (placement as any)?.flight_time]);
 
@@ -175,7 +173,6 @@ export function TicketingDepartureModal({
     const ticketGate = checkAdvanceToTicketedGate({
       placement,
       ticketNumber,
-      overrideReason,
       authUser,
     });
     if (!ticketGate.allowed) {
@@ -195,8 +192,7 @@ export function TicketingDepartureModal({
         ticketNumber.trim(),
         flightDate,
         parsedCost,
-        flightTime ? flightTime.trim() : undefined,
-        overrideReason.trim() || undefined
+        flightTime ? flightTime.trim() : undefined
       );
       if (res?.warning) {
         toast.warning("Warning", { description: res.warning });
@@ -548,39 +544,25 @@ export function TicketingDepartureModal({
           const ticketGate = checkAdvanceToTicketedGate({
             placement,
             ticketNumber: ticketNumber || "DUMMY-CHECK",
-            overrideReason,
-            authUser,
+                  authUser,
           });
           const statusLower = String(placement.status || "").trim().toLowerCase();
-          const needsBeforeStampedOverride =
+          const isBeforeStamped =
             statusLower !== "stamped" &&
             statusLower !== "ticketed" &&
             statusLower !== "departed" &&
             statusLower !== "cancelled";
           return (
           <form onSubmit={handleRecordTicket} className="space-y-4 py-2">
-            {needsBeforeStampedOverride && (
+            {isBeforeStamped && (
               <div className="p-3 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200 space-y-2">
                 <div className="font-bold flex items-center gap-1.5">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
                   <span>Placement is Currently &quot;{placement.status}&quot; (Not Yet Stamped)</span>
                 </div>
                 <p className="text-[11px] leading-relaxed">
-                  {ticketGate.canOverrideWithReason
-                    ? "Ticketing is normally restricted until Embassy is Stamped. As Manager/Admin, provide an override reason below to record ticket details early."
-                    : ticketGate.reason}
+                  {ticketGate.reason}
                 </p>
-                {ticketGate.canOverrideWithReason && (
-                  <div className="space-y-1 pt-1">
-                    <Label className="text-[11px] font-semibold">Override Reason *</Label>
-                    <Input
-                      value={overrideReason}
-                      onChange={(e) => setOverrideReason(e.target.value)}
-                      placeholder="Explain why ticketing is recorded before Stamped..."
-                      className="h-8 text-xs bg-white dark:bg-[#141418]"
-                    />
-                  </div>
-                )}
               </div>
             )}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -642,11 +624,11 @@ export function TicketingDepartureModal({
                   !canTicket ||
                   !ticketNumber.trim() ||
                   !flightDate ||
-                  !checkAdvanceToTicketedGate({ placement, ticketNumber, overrideReason, authUser }).allowed
+                  !checkAdvanceToTicketedGate({ placement, ticketNumber, authUser }).allowed
                 }
                 title={
-                  !checkAdvanceToTicketedGate({ placement, ticketNumber, overrideReason, authUser }).allowed
-                    ? checkAdvanceToTicketedGate({ placement, ticketNumber, overrideReason, authUser }).reason
+                  !checkAdvanceToTicketedGate({ placement, ticketNumber, authUser }).allowed
+                    ? checkAdvanceToTicketedGate({ placement, ticketNumber, authUser }).reason
                     : undefined
                 }
                 className="bg-indigo-900 hover:bg-indigo-950 text-white font-semibold text-xs disabled:opacity-50 disabled:cursor-not-allowed"

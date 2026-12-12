@@ -828,15 +828,14 @@ export function checkClearanceOperationGate(params: ClearanceOperationCheckParam
 
 /**
  * Evaluates `Stamped -> Ticketed` transition gate.
- * Recording tickets before Stamped is blocked unless a Manager or Admin provides `overrideReason`.
+ * Tickets are recorded only on Stamped or Ticketed cases; nobody can override this.
  */
 export function checkAdvanceToTicketedGate(params: {
   placement?: any;
   ticketNumber?: string | null;
-  overrideReason?: string | null;
   authUser?: WorkflowActor;
 }): PrerequisiteCheckResult {
-  const { placement, ticketNumber, overrideReason, authUser } = params;
+  const { placement, ticketNumber, authUser } = params;
   const compatUser = authUser ? toAuthUserCompat(authUser) : null;
   if (authUser !== undefined) {
     if (!compatUser || (!can(compatUser, "manageTicketing") && !can(compatUser, "createTicket"))) {
@@ -850,25 +849,7 @@ export function checkAdvanceToTicketedGate(params: {
     return { allowed: false, reason: `Cannot record ticket: placement is ${plcStatus}.` };
   }
   if (plcLower !== "stamped" && plcLower !== "ticketed") {
-    const isMgmt =
-      authUser !== undefined
-        ? Boolean(
-            compatUser &&
-              (isAdminUser(compatUser) ||
-                (authUser?.roles?.some((r) => extractRoleName(r) === "manager") &&
-                  !isRoleExplicitlyReadOnly(authUser!, "Manager")))
-          )
-        : false;
-    const hasOverride = Boolean(String(overrideReason || "").trim());
-    if (!((isMgmt || (authUser === undefined && hasOverride)) && hasOverride)) {
-      return {
-        allowed: false,
-        canOverrideWithReason: isMgmt,
-        reason: isMgmt
-          ? "Placement has not reached Stamped yet. Enter an override reason (Manager/Admin) to record ticketing early."
-          : "Placement must reach Stamped before ticketing.",
-      };
-    }
+    return { allowed: false, reason: "Placement must reach Stamped before ticketing." };
   }
 
   const effTicket = ticketNumber !== undefined ? ticketNumber : placement?.ticket_number;

@@ -301,6 +301,8 @@ describe("Applicant Process Restoration vs Restart Workflow (Scenarios A through
       if (urlStr.includes("get_csrf_token")) {
         return createMockResponse({ message: "test-csrf-token" });
       }
+      // The live backend has no /v1 routes.
+      if (urlStr.startsWith("/v1/")) return new Response("404 page not found", { status: 404 });
       if (options?.body) {
         sentBody = JSON.parse(options.body);
       }
@@ -355,6 +357,8 @@ describe("Applicant Process Restoration vs Restart Workflow (Scenarios A through
       if (urlStr.includes("get_csrf_token")) {
         return createMockResponse({ message: "test-csrf-token" });
       }
+      // The live backend has no /v1 routes.
+      if (urlStr.startsWith("/v1/")) return new Response("404 page not found", { status: 404 });
       if (options?.body) {
         sentRestoreBody = JSON.parse(options.body);
         sentRestoreBody.__url = urlStr;
