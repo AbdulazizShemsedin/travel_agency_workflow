@@ -909,6 +909,14 @@ export function isMedical2ExemptForGender(gender?: string | null): boolean {
 }
 
 /**
+ * Whether Medical 2 (a pregnancy screening) appears at all: never for a male applicant, unless an
+ * UNFIT result is already recorded, which blocks departure and has to stay visible to be cleared.
+ */
+export function showsMedical2(gender?: string | null, medical2Status?: string | null): boolean {
+  return !isMedical2ExemptForGender(gender) || /^(unfit|fail|failed)$/i.test(String(medical2Status || "").trim());
+}
+
+/**
  * Evaluates `Ticketed -> Departed` transition gate.
  * - Placement must be Ticketed with a valid ticket number and flight date on/before today.
  * - Any recorded Medical 2 UNFIT result blocks departure regardless of gender.

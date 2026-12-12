@@ -4,10 +4,6 @@ import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Users,
-  Building2,
-  CreditCard,
-  FileCheck2,
-  Plane,
   Plus,
   ShieldCheck,
   ShieldAlert,
@@ -24,10 +20,6 @@ import { listEmployeeRosterV2 } from "@/lib/api/v2/employees";
 import { FollowUpWorkspace } from "./workspaces/FollowUpWorkspace";
 import { CVWorkspace } from "./workspaces/CVWorkspace";
 import { MedicalWorkspace } from "./workspaces/MedicalWorkspace";
-import { LMISWorkspace } from "./workspaces/LMISWorkspace";
-import { InjazWorkspace } from "./workspaces/InjazWorkspace";
-import { EmbassyWorkspace } from "./workspaces/EmbassyWorkspace";
-import { DepartureWorkspace } from "./workspaces/DepartureWorkspace";
 import { CountryBanRequestsWorkspace } from "./workspaces/CountryBanRequestsWorkspace";
 import { ApplicantTable } from "@/components/applicant/ApplicantTable";
 import { Button } from "@/components/ui/button";
@@ -65,10 +57,6 @@ export function RoleWorkspaceContainer() {
     { id: "follow_up", label: "Follow-up", icon: ClipboardList, desc: "Milestones & Progress" },
     { id: "cv", label: "CV", icon: FileSpreadsheet, desc: "Candidate Profiles & Bio" },
     { id: "medical", label: "Medical Clearance", icon: HeartPulse, desc: "FIT / UNFIT Determinations" },
-    { id: "lms", label: "LMIS Clearance", icon: FileCheck2, desc: "Ministry & COC" },
-    { id: "injaz", label: "Te'shir / Injaz", icon: CreditCard, desc: "Saudi MOFA & Biometrics" },
-    { id: "embassy", label: "Embassy & Stamping", icon: Building2, desc: "Embassy, Wakala & Stamping" },
-    { id: "departure", label: "Ticket & Departure", icon: Plane, desc: "Flight & Departure" },
     { id: "ban_requests", label: "Ban Requests", icon: ShieldAlert, desc: "Exception Approval Queue" },
   ];
 
@@ -110,28 +98,15 @@ export function RoleWorkspaceContainer() {
       if (prefTab === "directory") prefTab = "medical";
     }
 
-    // 1. LMIS Clearance table: strictly restricted to LMIS roles (Saudi LMIS, Kuwait LMIS) or Admin
+    // 1. LMIS, Te'shir, Embassy and Ticketing roles do their work in Follow-up
     if (hasRoleKeyword(["lms", "lmis"])) {
-      allowed.push("lms");
-      prefTab = "lms";
+      prefTab = "follow_up";
     }
-
-    // 2. Te'shir / Injaz table: strictly restricted to Te'shir roles (Saudi Taeshir, Kuwait Telesign) or Admin
-    if (hasRoleKeyword(["taeshir", "teshir", "te'shir", "injaz", "telesign"])) {
-      allowed.push("injaz");
-      if (prefTab === "directory") prefTab = "injaz";
-    }
-
-    // 3. Embassy & Stamping table: strictly restricted to Embassy roles (Saudi Embassy, Kuwait Embassy) or Admin
-    if (hasRoleKeyword(["embassy"])) {
-      allowed.push("embassy");
-      if (prefTab === "directory") prefTab = "embassy";
-    }
-
-    // 4. Ticket & Departure table: strictly restricted to Ticket role (Ticketer) or Admin
-    if (hasRoleKeyword(["ticket", "ticketer"])) {
-      allowed.push("departure");
-      if (prefTab === "directory") prefTab = "departure";
+    if (
+      prefTab === "directory" &&
+      hasRoleKeyword(["taeshir", "teshir", "te'shir", "injaz", "telesign", "embassy", "ticket"])
+    ) {
+      prefTab = "follow_up";
     }
 
     // 5. Country Ban Requests: accessible to registrars, complaint managers, managers, and admins (not view-only)
@@ -152,7 +127,10 @@ export function RoleWorkspaceContainer() {
   const searchParams = useSearchParams();
   const filterParam = searchParams?.get("status") || searchParams?.get("stage") || searchParams?.get("filter");
   const rawTabParam = searchParams?.get("tab");
-  const tabParam = rawTabParam === "lmis" ? "lms" : rawTabParam;
+  // Old links and saved notifications still name the removed clearance tabs
+  const tabParam = ["lmis", "lms", "injaz", "embassy", "departure"].includes(rawTabParam || "")
+    ? "follow_up"
+    : rawTabParam;
 
   const [activeTab, setActiveTab] = React.useState<string>(() => {
     if (tabParam && availableTabs.some((t) => t.id === tabParam)) return tabParam;
@@ -197,9 +175,9 @@ export function RoleWorkspaceContainer() {
   });
 
   // Fetch live workspace data for active operational stream
-  const isOperationalTab = activeTab === "follow_up" || activeTab === "cv" || activeTab === "lms" || activeTab === "injaz" || activeTab === "embassy" || activeTab === "departure";
+  const isOperationalTab = activeTab === "follow_up" || activeTab === "cv";
   const isTabAllowed = availableTabs.some((t) => t.id === activeTab);
-  const streamType = (isOperationalTab ? activeTab : "lms") as OperationalStreamType;
+  const streamType = (isOperationalTab ? activeTab : "follow_up") as OperationalStreamType;
 
   const {
     data: workspaceData = [],
@@ -247,30 +225,6 @@ export function RoleWorkspaceContainer() {
       return {
         title: "Candidate CV Database",
         subtitle: "Master candidate profiles, biological details, medical verification, and remarks.",
-      };
-    }
-    if (activeTab === "lms") {
-      return {
-        title: "LMIS Clearance",
-        subtitle: "Labor clearance and COC documents.",
-      };
-    }
-    if (activeTab === "injaz") {
-      return {
-        title: "Te'shir & Injaz",
-        subtitle: "MOFA applications and biometric appointments.",
-      };
-    }
-    if (activeTab === "embassy") {
-      return {
-        title: "Embassy & Stamping",
-        subtitle: "Embassy submissions and visa stamping.",
-      };
-    }
-    if (activeTab === "departure") {
-      return {
-        title: "Tickets & Departure",
-        subtitle: "Flight bookings and departures.",
       };
     }
     if (activeTab === "ban_requests") {
@@ -388,58 +342,6 @@ export function RoleWorkspaceContainer() {
         {activeTab === "medical" && isTabAllowed && (
           <div data-tour="medical-workspace-table" className="w-full h-full min-h-0 flex flex-col">
             <MedicalWorkspace
-              corridorFilter={corridorFilter}
-              onCorridorChange={setCorridorFilter}
-            />
-          </div>
-        )}
-
-        {activeTab === "lms" && isTabAllowed && (
-          <div data-tour="lmis-workspace-table" className="w-full h-full min-h-0 flex flex-col">
-            <LMISWorkspace
-              data={workspaceData}
-              isLoading={isLoading || isRefetching}
-              onRefresh={refetch}
-              employees={employees}
-              corridorFilter={corridorFilter}
-              onCorridorChange={setCorridorFilter}
-            />
-          </div>
-        )}
-
-        {activeTab === "injaz" && isTabAllowed && (
-          <div data-tour="injaz-workspace-table" className="w-full h-full min-h-0 flex flex-col">
-            <InjazWorkspace
-              data={workspaceData}
-              isLoading={isLoading || isRefetching}
-              onRefresh={refetch}
-              employees={employees}
-              corridorFilter={corridorFilter}
-              onCorridorChange={setCorridorFilter}
-            />
-          </div>
-        )}
-
-        {activeTab === "embassy" && isTabAllowed && (
-          <div data-tour="embassy-workspace-table" className="w-full h-full min-h-0 flex flex-col">
-            <EmbassyWorkspace
-              data={workspaceData}
-              isLoading={isLoading || isRefetching}
-              onRefresh={refetch}
-              employees={employees}
-              corridorFilter={corridorFilter}
-              onCorridorChange={setCorridorFilter}
-            />
-          </div>
-        )}
-
-        {activeTab === "departure" && isTabAllowed && (
-          <div data-tour="departure-workspace-table" className="w-full h-full min-h-0 flex flex-col">
-            <DepartureWorkspace
-              data={workspaceData}
-              isLoading={isLoading || isRefetching}
-              onRefresh={refetch}
-              employees={employees}
               corridorFilter={corridorFilter}
               onCorridorChange={setCorridorFilter}
             />

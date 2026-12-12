@@ -66,6 +66,8 @@ import {
   updatePlacementParsedFieldsV2,
   V2PlacementRecord,
 } from "@/lib/api/v2/placements";
+import { MusanedContractInfo } from "@/components/applicant/MusanedContractInfo";
+import { isSelectedByMusaned } from "@/lib/musaned/auto-select";
 import { listContractorsV2, V2ContractorRecord } from "@/lib/api/v2/contractors";
 import {
   uploadFileV2,
@@ -338,6 +340,10 @@ export default function PlacementDocumentCenterPage() {
       Boolean((applicant as any)?.is_muayena)
     );
   }, [applicant]);
+
+  // Saudi contract details come only from the Musaned report: shown read-only, nothing to attach.
+  // A Muayena case still needs its contract upload to be created.
+  const musanedOnly = isSelectedByMusaned(destinationCountry) && !(isMuayena && !activePlacement);
 
   // Separate document readiness and Selected -> Processing medical eligibility checks
   const docReadiness = React.useMemo(
@@ -1109,7 +1115,7 @@ export default function PlacementDocumentCenterPage() {
       if (kuwaitAgencyName) payloadToUpdate.kuwait_agency_name = kuwaitAgencyName;
       if (kuwaitAgencyLicense) payloadToUpdate.kuwait_agency_license = kuwaitAgencyLicense;
 
-      if (Object.keys(payloadToUpdate).length > 0) {
+      if (!musanedOnly && Object.keys(payloadToUpdate).length > 0) {
         await updatePlacementParsedFieldsV2(targetPlacement.name, payloadToUpdate);
       }
 
@@ -1712,7 +1718,9 @@ export default function PlacementDocumentCenterPage() {
       !isSavingVisaFields;
 
     const disabledReason = !docReadiness.hasRequiredDocument
-      ? "Upload and save the contract or Kuwait eVisa document before proceeding to Processing."
+      ? musanedOnly
+        ? "Upload the Musaned report on the Applicants list before proceeding to Processing."
+        : "Upload and save the contract or Kuwait eVisa document before proceeding to Processing."
       : hasUnsavedEdits
       ? "Save your extracted field edits before proceeding to Processing."
       : !selectedMedicalEligibility.isEligible
@@ -1921,8 +1929,9 @@ export default function PlacementDocumentCenterPage() {
       {/* Tab 1: Employment Contract Upload & Parsing                   */}
       {/* ------------------------------------------------------------- */}
       {activeTab === "contract" && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 lg:gap-4 items-start">
+        <div className={cn("grid grid-cols-1 gap-3 lg:gap-4 items-start", !musanedOnly && "lg:grid-cols-2")}>
           {/* Left Column: Document Viewer */}
+          {!musanedOnly && (
           <div>
             <Card className="border-slate-200 dark:border-[#222228] bg-white dark:bg-[#121216] flex flex-col">
               <CardHeader className="py-2 px-3">
@@ -2031,10 +2040,12 @@ export default function PlacementDocumentCenterPage() {
               </CardContent>
             </Card>
           </div>
+          )}
 
           {/* Right Column: Upload & Extracted Fields */}
           <div className="space-y-2.5">
             {/* Card 1: Compact Attach Signed Contract */}
+            {!musanedOnly && (
             <Card className="border-slate-200 dark:border-[#222228] bg-white dark:bg-[#121216]">
               <CardHeader className="py-2 px-3">
                 <CardTitle className="text-xs font-bold flex items-center justify-between">
@@ -2175,6 +2186,7 @@ export default function PlacementDocumentCenterPage() {
                   </>
               </CardContent>
             </Card>
+            )}
 
             {/* Card 2: Extracted Contract Terms & Approve Action */}
             <Card className="border-slate-200 dark:border-[#222228] bg-white dark:bg-[#121216]">
@@ -2183,10 +2195,10 @@ export default function PlacementDocumentCenterPage() {
                   <div>
                     <CardTitle className="text-xs font-bold flex items-center gap-1.5">
                       <FileCheck2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                      Extracted Contract Terms
+                      {musanedOnly ? "Contract Information (from Musaned)" : "Extracted Contract Terms"}
                     </CardTitle>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className={cn("flex items-center gap-1.5", musanedOnly && "hidden")}>
                     {isContractDirty && (
                       <Badge variant="outline" className="text-[10px] text-amber-700 bg-amber-50 border-amber-300 dark:bg-amber-950/40 dark:text-amber-400 dark:border-amber-800 py-0.5">
                         Unsaved Edits
@@ -2265,6 +2277,10 @@ export default function PlacementDocumentCenterPage() {
                   </div>
                 )}
 
+                {musanedOnly ? (
+                  <MusanedContractInfo placement={activePlacement} />
+                ) : (
+                  <>
                 {/* Excel-like Editable Grid */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-xs">
                   {/* Signed Date */}
@@ -2461,8 +2477,10 @@ export default function PlacementDocumentCenterPage() {
                     />
                   </div>
                 </div>
+                  </>
+                )}
 
-                  {activePlacement?.contract_file && (
+                  {!musanedOnly && activePlacement?.contract_file && (
                     <div className="p-1.5 px-2 rounded-md bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200/50 dark:border-emerald-800/40 flex items-center">
                       <a
                         href={getFileDownloadUrl(activePlacement.contract_file)}
@@ -2489,18 +2507,24 @@ export default function PlacementDocumentCenterPage() {
                               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                               <span>
                                 {docReadiness.hasContract
-                                  ? "Contract Attached — Ready for Verification"
+                                  ? musanedOnly ? "Contract Details Received — Ready for Verification" : "Contract Attached — Ready for Verification"
                                   : "Kuwait eVisa Saved — Ready for Processing"}
                               </span>
                             </div>
-                            <span className="text-[10px] text-emerald-700/80 dark:text-emerald-400/80 hidden sm:inline">
-                              Approving terms saves extracted details to placement
-                            </span>
+                            {!musanedOnly && (
+                              <span className="text-[10px] text-emerald-700/80 dark:text-emerald-400/80 hidden sm:inline">
+                                Approving terms saves extracted details to placement
+                              </span>
+                            )}
                           </div>
                         ) : (
                           <div className="rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/60 px-2.5 py-1.5 text-xs text-amber-900 dark:text-amber-300 flex items-center gap-1.5">
                             <AlertTriangle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                            <span className="text-[11px] font-semibold">Signed Contract Document Required before approving</span>
+                            <span className="text-[11px] font-semibold">
+                              {musanedOnly
+                                ? "No contract number yet: upload the Musaned report before approving"
+                                : "Signed Contract Document Required before approving"}
+                            </span>
                           </div>
                         )}
                         {renderMedicalEligibilityNotice()}

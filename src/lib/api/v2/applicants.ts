@@ -260,9 +260,15 @@ export function mapEducationLevelToBackend(val?: string | null): BackendEducatio
  * Ensures target_job, education, salary_amount, salary_currency, photograph, etc.
  * are always populated for Frappe's field-floor checks.
  */
-export function normalizeApplicantFields<T extends Record<string, any>>(payload: T): T {
+export function normalizeApplicantFields<T extends Record<string, any>>(
+  payload: T,
+  // partial: an update or a server record. Aliases are still mirrored, but no default is invented
+  // for an absent field, so a one-field save cannot overwrite the rest of the applicant.
+  { partial = false }: { partial?: boolean } = {}
+): T {
   if (!payload || typeof payload !== "object") return payload;
   const result: Record<string, any> = { ...payload };
+  const useDefaults = !partial;
 
   // 0. Full Name / First, Middle, Last Name derivation (always UPPERCASE)
   if (result.full_name) result.full_name = String(result.full_name).toUpperCase().trim();
@@ -314,7 +320,7 @@ export function normalizeApplicantFields<T extends Record<string, any>>(payload:
     result.target_job = jobNormalized;
     result.job_applied = jobNormalized;
     result.occupation = jobNormalized;
-  } else if (result.entry_track !== "Muayena" && result.applicant_type !== "Muayena") {
+  } else if (useDefaults && result.entry_track !== "Muayena" && result.applicant_type !== "Muayena") {
     result.target_job = "HOUSE WORKER";
     result.job_applied = "HOUSE WORKER";
     result.occupation = "HOUSE WORKER";
@@ -327,7 +333,7 @@ export function normalizeApplicantFields<T extends Record<string, any>>(payload:
     result.qualification = canonicalEdu;
     result.highest_education = canonicalEdu;
     result.education = canonicalEdu;
-  } else if (result.entry_track !== "Muayena" && result.applicant_type !== "Muayena") {
+  } else if (useDefaults && result.entry_track !== "Muayena" && result.applicant_type !== "Muayena") {
     result.education = "High School";
     result.highest_education = "High School";
     result.qualification = "High School";
@@ -340,13 +346,14 @@ export function normalizeApplicantFields<T extends Record<string, any>>(payload:
     if (rel.toLowerCase() === "islam") {
       result.religion = "Muslim";
     }
-  } else {
+  } else if (useDefaults) {
     result.religion = "Muslim";
   }
 
-  if (!result.gender) result.gender = "Female";
-  if (!result.marital_status) result.marital_status = "Single";
-  if (!result.visa_type) result.visa_type = "Work";
+  if (useDefaults) {
+    if (!result.marital_status) result.marital_status = "Single";
+    if (!result.visa_type) result.visa_type = "Work";
+  }
 
   // 2.2 Language Levels (Frappe Select options: "", "None", "Basic", "Good", "Fluent")
   const normalizeLanguageLevel = (val: any): string => {
@@ -374,6 +381,9 @@ export function normalizeApplicantFields<T extends Record<string, any>>(payload:
 
 
 
+  // A partial payload that says nothing about experience must not re-derive experience or salary.
+  const knowsExperience = useDefaults || result.experience_country !== undefined;
+
   // 3. Salary Amount & Monthly Salary (Experienced = 1200 SAR, First Timer = 1000 SAR)
   // ONLY an applicant with experience_country filled with an actual country has default 1200 SAR.
   // If experience_country is not filled with a country, the default salary is 1000 SAR.
@@ -393,22 +403,22 @@ export function normalizeApplicantFields<T extends Record<string, any>>(payload:
     const num = Number(rawSalary);
     let validNum = !isNaN(num) && num > 0 ? num : standardSalary;
     // Auto-correct discrepancy: only experienced applicant defaults to 1200, first timers default to 1000
-    if (isExperiencedApplicant && validNum === 1000) {
+    if (knowsExperience && isExperiencedApplicant && validNum === 1000) {
       validNum = 1200;
-    } else if (!isExperiencedApplicant && validNum === 1200) {
+    } else if (knowsExperience && !isExperiencedApplicant && validNum === 1200) {
       validNum = 1000;
     }
     result.salary_amount = validNum;
     result.salary = validNum;
     result.monthly_salary = String(validNum);
-  } else if (result.entry_track !== "Muayena" && result.applicant_type !== "Muayena") {
+  } else if (useDefaults && result.entry_track !== "Muayena" && result.applicant_type !== "Muayena") {
     result.salary_amount = standardSalary;
     result.salary = standardSalary;
     result.monthly_salary = String(standardSalary);
   }
 
   // Clear fictitious experience years if applicant has no experience country
-  if (!isExperiencedApplicant) {
+  if (knowsExperience && !isExperiencedApplicant) {
     if (result.experience_country && !isExperiencedCountry(result.experience_country)) {
       result.experience_country = "";
     }
@@ -429,7 +439,7 @@ export function normalizeApplicantFields<T extends Record<string, any>>(payload:
   }
 
   // 4. Salary Currency
-  if (!result.salary_currency || String(result.salary_currency).trim() === "") {
+  if (useDefaults && (!result.salary_currency || String(result.salary_currency).trim() === "")) {
     const currencyMap: Record<string, string> = {
       "Saudi Arabia": "SAR",
       "Kuwait": "KWD",
@@ -462,10 +472,13 @@ export function normalizeApplicantFields<T extends Record<string, any>>(payload:
   }
 
   // 7. Passport Issue Place
-  const issuePlace = result.passport_issue_place || result.place_of_issue || "ADDIS ABABA";
-  const upperIssue = String(issuePlace).toUpperCase();
-  result.passport_issue_place = upperIssue;
-  result.place_of_issue = upperIssue;
+  const issuePlace =
+    result.passport_issue_place || result.place_of_issue || (useDefaults ? "ADDIS ABABA" : "");
+  if (issuePlace) {
+    const upperIssue = String(issuePlace).toUpperCase();
+    result.passport_issue_place = upperIssue;
+    result.place_of_issue = upperIssue;
+  }
 
   // 7.1 Place of Birth (Prefers visual zone extraction, falls back to city)
   const pob = result.place_of_birth || result.birth_place;
@@ -624,6 +637,7 @@ export async function createApplicantV2(
   payload: V2CreateApplicantPayload
 ): Promise<{ name?: string; message?: string; [key: string]: any }> {
   const cleanPayload = normalizeApplicantFields(payload);
+  if (!cleanPayload.gender) cleanPayload.gender = "Female";
   if (cleanPayload.coc_status !== undefined) {
     cleanPayload.coc_status = toBackendCocStatus(cleanPayload.coc_status);
   }
@@ -654,7 +668,7 @@ export async function getApplicantV2(
 
   // Normalization aliases
   if (result) {
-    const normalized = normalizeApplicantFields(result);
+    const normalized = normalizeApplicantFields(result, { partial: true });
     Object.assign(result, normalized);
     if (result.coc_status !== undefined) {
       result.coc_status = toClientCocStatus(result.coc_status);
@@ -730,7 +744,7 @@ export async function listApplicantsV2(
     : [];
 
   const mapped = rawList.map((item: V2ApplicantDetails) => {
-    const normalized = normalizeApplicantFields(item);
+    const normalized = normalizeApplicantFields(item, { partial: true });
     Object.assign(item, normalized);
     if (item.coc_status !== undefined) {
       item.coc_status = toClientCocStatus(item.coc_status);
@@ -787,7 +801,9 @@ export async function updateApplicantV2(
   overrideBan?: boolean,
   overrideReason?: string
 ): Promise<{ message?: string; [key: string]: any }> {
-  const cleanFields = extraFields ? normalizeApplicantFields(extraFields) : {};
+  const cleanFields: Record<string, any> = extraFields
+    ? normalizeApplicantFields(extraFields, { partial: true })
+    : {};
   if (cleanFields.coc_status !== undefined) {
     cleanFields.coc_status = toBackendCocStatus(cleanFields.coc_status);
   }

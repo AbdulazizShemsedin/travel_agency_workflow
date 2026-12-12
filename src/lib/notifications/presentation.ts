@@ -61,6 +61,15 @@ export function sanitizeInternalRoute(url?: string | null): string | null {
   return trimmed;
 }
 
+/** An upcoming flight or departure, however the backend words it. A completed departure is not one. */
+function isUpcomingFlightAlert(type: string, combined: string): boolean {
+  return (
+    type.startsWith("flight") ||
+    /\bdeparture_(reminder|due|soon|date)\b/.test(type) ||
+    /\b(flight|departure|departs?)\b[^.]{0,20}?\b(today|tomorrow|in\s+\d+\s+days?)\b/.test(combined)
+  );
+}
+
 /**
  * Classifies server-backed notifications according to operational priority order:
  * 1. Critical — Flight today or tomorrow
@@ -85,7 +94,10 @@ export function classifyNotificationPriority(
       ? (alert as any).days_until_flight
       : undefined;
 
+  const isFlightAlert = isUpcomingFlightAlert(type, combined);
+
   const isFlightTodayOrTomorrow =
+    (isFlightAlert && /\b(today|tomorrow|in\s+1\s+day)\b/.test(combined)) ||
     type === "flight_today" ||
     type === "flight_tomorrow" ||
     type === "flight_0d" ||
@@ -105,7 +117,7 @@ export function classifyNotificationPriority(
   }
 
   const isFlightSoon =
-    type.startsWith("flight") ||
+    isFlightAlert ||
     (daysUntilFlight !== undefined && daysUntilFlight >= 2 && daysUntilFlight <= 3) ||
     /\bflight\s+in\s+[23]\s+days?\b/.test(combined) ||
     /\b[23]\s*days?\b.*\bflight\b/.test(combined) ||
@@ -131,11 +143,10 @@ export function classifyNotificationPriority(
     /\bvisa\s*(deadline|expir|valid)|\bmedical\s*(expir|unfit|fit|due)|\bpassport\s*(expir|valid)\b/.test(combined);
 
   if (isVisaOrMedical) {
-    const label = type.includes("passport") || combined.includes("passport")
-      ? "Passport Expiry"
-      : type.includes("visa") || combined.includes("visa")
-      ? "Visa Expiry"
-      : "Medical Alert";
+    // The alert's own type decides; visa and medical texts usually quote the passport number too.
+    const subject = /visa|medical|unfit|passport/.exec(type)?.[0] ?? /visa|medical|passport/.exec(combined)?.[0];
+    const label =
+      subject === "passport" ? "Passport Expiry" : subject === "visa" ? "Visa Expiry" : "Medical Alert";
     return {
       rank: 3,
       key: "high_expiry",
@@ -257,14 +268,14 @@ export function resolveNotificationTarget(
     rawUrl !== "/workspaces" &&
     rawUrl !== "/applicants";
 
-  if (type.startsWith("flight") || /\bflight\b.*\b(today|tomorrow|days?|depart|schedule)\b/.test(combined)) {
+  if (isUpcomingFlightAlert(type, combined) || /\bflight\b.*\b(today|tomorrow|days?|depart|schedule)\b/.test(combined)) {
     const flightUrl =
       rawUrl && (rawUrl.includes("/follow-up") || rawUrl.includes("tab=departure"))
         ? rawUrl
         : "/workspaces?tab=departure";
     return {
       href: flightUrl,
-      label: "Open Ticketing & Departure",
+      label: "Open Follow-up",
       category: "flight",
     };
   }
@@ -272,7 +283,7 @@ export function resolveNotificationTarget(
   if (type.includes("visa_deadline") || type.includes("visa") || /\bvisa\s*(deadline|expir|valid)\b/.test(combined)) {
     return {
       href: hasSpecificRecordUrl ? rawUrl! : "/workspaces?tab=embassy",
-      label: "Open Embassy & Ticketing",
+      label: "Open Follow-up",
       category: "visa",
     };
   }
@@ -296,7 +307,7 @@ export function resolveNotificationTarget(
   if (type.includes("injaz") || type.includes("taeshir")) {
     return {
       href: hasSpecificRecordUrl ? rawUrl! : "/workspaces?tab=injaz",
-      label: "Open Te'shir / Injaz",
+      label: "Open Follow-up",
       category: "injaz",
     };
   }
@@ -304,7 +315,7 @@ export function resolveNotificationTarget(
   if (type.includes("wakala")) {
     return {
       href: hasSpecificRecordUrl ? rawUrl! : "/workspaces?tab=embassy",
-      label: "Open Embassy & Wakala",
+      label: "Open Follow-up",
       category: "wakala",
     };
   }

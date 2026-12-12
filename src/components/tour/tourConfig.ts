@@ -664,9 +664,9 @@ export const PRESENTATION_SECTIONS: TourSection[] = [
   {
     id: "sec-finance",
     title: "Agency Finance & Accounting",
-    subtitle: "Ledgers, Approvals & Reconciliation",
+    subtitle: "Ledgers & Approvals",
     description:
-      "Review the financial transaction ledger, manager approval queue, bank statement CSV reconciliation, and live FX rate synchronization.",
+      "Review the financial transaction ledger, manager approval queue, and live FX rate synchronization.",
     icon: Receipt,
     route: "/expenses-income",
     requiredRole: "viewFinance",
@@ -688,7 +688,7 @@ export const PRESENTATION_SECTIONS: TourSection[] = [
         description:
           "Finance Managers and Admins review pending stage transactions with explicit Approve, Reject (with reason), and Void controls, ensuring full accounting compliance.",
         route: "/expenses-income",
-        targetSelector: '[data-tour="finance-tabs"]',
+        targetSelector: '[data-tour="finance-ledger-table"]',
         placement: "bottom",
       },
     ],

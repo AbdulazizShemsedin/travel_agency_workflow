@@ -44,7 +44,7 @@ import {
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/components/providers/AuthProvider";
-import { isMedical2ExemptForGender } from "@/lib/workflow/prerequisites";
+import { isMedical2ExemptForGender, showsMedical2 } from "@/lib/workflow/prerequisites";
 
 interface MedicalWorkspaceProps {
   corridorFilter?: string;
@@ -240,7 +240,7 @@ export function MedicalWorkspace({
         if (rec.placementStatus !== "Selected") return false;
       } else if (activeTab === "medical_2") {
         // Ticketed stage awaiting pre-departure medical
-        if (rec.placementStatus !== "Ticketed") return false;
+        if (rec.placementStatus !== "Ticketed" || !showsMedical2(rec.gender, rec.medical2Status)) return false;
       } else if (activeTab === "fit") {
         const isMed1Fit = rec.medicalSelectedStatus === "FIT" || rec.isCoveredByRegistrationMedical;
         const isMed2Fit = rec.medical2Status === "FIT";
@@ -385,7 +385,9 @@ export function MedicalWorkspace({
 
   // Counters for tabs
   const countMed1 = mergedRecords.filter((r) => r.placementStatus === "Selected").length;
-  const countMed2 = mergedRecords.filter((r) => r.placementStatus === "Ticketed").length;
+  const countMed2 = mergedRecords.filter(
+    (r) => r.placementStatus === "Ticketed" && showsMedical2(r.gender, r.medical2Status)
+  ).length;
 
   return (
     <div className="space-y-4">
@@ -683,9 +685,7 @@ export function MedicalWorkspace({
                         )
                       ) : isTicketedStage ? (
                         isMedical2ExemptForGender(row.gender) && row.medical2Status !== "UNFIT" ? (
-                          <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 font-semibold text-[10px]">
-                            Not Required (Male)
-                          </Badge>
+                          <span className="text-slate-400 text-xs">—</span>
                         ) : row.medical2Status === "FIT" ? (
                           <Badge className="bg-emerald-600 text-white font-bold text-[10px]">
                             FIT (Pre-Departure)
@@ -783,9 +783,7 @@ export function MedicalWorkspace({
                       ) : isTicketedStage ? (
                         isMedical2ExemptForGender(row.gender) ? (
                           <div className="flex items-center justify-center gap-1.5">
-                            <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                              Exempt (Male)
-                            </span>
+                            {!row.medical2Status && <span className="text-slate-400 text-xs">—</span>}
                             {row.medical2Status && (
                               <Button
                                 type="button"

@@ -431,13 +431,13 @@ export default function DashboardPage() {
         {
           name: "LMIS",
           count: lmisActiveCount,
-          link: "/applicants?tab=lms",
+          link: "/applicants?tab=follow_up",
           color: "text-emerald-700 dark:text-emerald-400 bg-emerald-100/80 dark:bg-emerald-950/80 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-200/80 dark:hover:bg-emerald-900/80",
         },
         {
           name: "INJAZ",
           count: injazActiveCount,
-          link: "/applicants?tab=injaz",
+          link: "/applicants?tab=follow_up",
           color: "text-blue-700 dark:text-blue-400 bg-blue-100/80 dark:bg-blue-950/80 border-blue-300 dark:border-blue-800 hover:bg-blue-200/80 dark:hover:bg-blue-900/80",
         },
       ],

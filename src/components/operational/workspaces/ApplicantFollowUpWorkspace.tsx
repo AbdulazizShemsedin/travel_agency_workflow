@@ -59,8 +59,9 @@ import {
   isClearanceStepTerminal,
   isKuwaitCountry,
   isMedical2ExemptForGender,
+  showsMedical2,
 } from "@/lib/workflow/prerequisites";
-import { resolveSelectedMedicalEligibility } from "@/lib/api/v2/medical";
+import { getCalendarDaysRemaining, resolveSelectedMedicalEligibility } from "@/lib/api/v2/medical";
 import {
   completeClearanceStepV2,
   startClearanceStepV2,
@@ -112,7 +113,6 @@ import { getFileDownloadUrl } from "@/lib/api/v2/documents";
 import { sendApplicantToExtension } from "@/lib/extensionBridge";
 import { downloadInjazDocumentPDF, InjazCandidateData } from "@/lib/pdf/injazDocumentGenerator";
 import { UndoLastStepButton } from "@/components/ui/UndoLastStepButton";
-import { MusanedCaseFieldsCard } from "@/components/applicant/MusanedCaseFieldsCard";
 
 interface ApplicantFollowUpWorkspaceProps {
   isOpen?: boolean;
@@ -679,18 +679,8 @@ export function ApplicantFollowUpWorkspace({
   const embassyStepName = resolvedEmbassyStep?.name || "";
 
   // Days remaining calculation helper
-  const calculateDaysRemaining = (deadlineStr?: string | null) => {
-    if (!deadlineStr || deadlineStr === "—") return null;
-    const deadline = new Date(deadlineStr);
-    if (isNaN(deadline.getTime())) return null;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    deadline.setHours(0, 0, 0, 0);
-    return Math.ceil((deadline.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-  };
-
   const visaDeadline = currentRow.visaDeadline || currentRow.embassy?.visa_valid_until || (currentRow.plc as any)?.visa_deadline;
-  const daysRemaining = calculateDaysRemaining(visaDeadline);
+  const daysRemaining = getCalendarDaysRemaining(visaDeadline);
 
   // Authoritative Backend Completion:
   // The system only deems a stage/card task truly finished AFTER the user officially
@@ -3630,12 +3620,12 @@ export function ApplicantFollowUpWorkspace({
                                   "text-[9px] font-bold px-1 py-0.2 rounded shrink-0 ml-1",
                                   daysRemaining > 15
                                     ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-                                    : daysRemaining > 0
+                                    : daysRemaining >= 0
                                     ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
                                     : "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300"
                                 )}
                               >
-                                {daysRemaining > 0 ? `${daysRemaining}d` : "Expired"}
+                                {daysRemaining > 0 ? `${daysRemaining}d` : daysRemaining === 0 ? "Today" : "Expired"}
                               </span>
                             )}
                           </div>
@@ -4275,23 +4265,15 @@ export function ApplicantFollowUpWorkspace({
                       </div>
 
                       {/* Field 4: Medical 2 Result */}
+                      {showsMedical2(
+                        currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender,
+                        currentRow.medical2Status
+                      ) && (
                       <div className="space-y-0.5">
                         <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
                           Medical 2 Result
                         </Label>
-                        {isMedical2ExemptForGender(
-                          currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
-                        ) ? (
-                          currentRow.medical2Status === "UNFIT" ? (
-                            <div className="h-7 sm:h-7.5 px-2 rounded-md border bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-500 flex items-center justify-between font-bold">
-                              <span>UNFIT (Blocks Departure)</span>
-                            </div>
-                          ) : (
-                            <div className="h-7 sm:h-7.5 px-2 rounded-md border bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 flex items-center justify-between font-semibold">
-                              <span>Not Required (Male)</span>
-                            </div>
-                          )
-                        ) : canEditMedical && placementName && !isPlacementDeparted ? (
+                        {canEditMedical && placementName && !isPlacementDeparted ? (
                           <Select
                             value={currentRow.medical2Status === "FIT" || currentRow.medical2Status === "UNFIT" ? currentRow.medical2Status : "Pending"}
                             disabled={isTicketLocked}
@@ -4345,6 +4327,7 @@ export function ApplicantFollowUpWorkspace({
                           </p>
                         )}
                       </div>
+                      )}
 
                       {/* Field 5: Departure Status */}
                       <div className="space-y-0.5">
@@ -4376,10 +4359,7 @@ export function ApplicantFollowUpWorkspace({
                             onChange={async (e) => {
                               if (isTicketLocked || savingField.departureStatus || isFinishingDepart) return;
                               const val = e.target.value;
-                              const isMed2ExemptRow = isMedical2ExemptForGender(
-                                currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
-                              );
-                              if (val === "Departed" && !isMed2ExemptRow && currentRow.medical2Status === "UNFIT") {
+                              if (val === "Departed" && currentRow.medical2Status === "UNFIT") {
                                 toast.error("Candidate cannot be departed because Medical 2 result is UNFIT.");
                                 return;
                               }
@@ -4412,15 +4392,11 @@ export function ApplicantFollowUpWorkspace({
                             <option
                               value="Departed"
                               disabled={
-                                !isMedical2ExemptForGender(
-                                  currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
-                                ) && currentRow.medical2Status === "UNFIT"
+                                currentRow.medical2Status === "UNFIT"
                               }
                             >
                               Departed
-                              {!isMedical2ExemptForGender(
-                                currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
-                              ) && currentRow.medical2Status === "UNFIT"
+                              {currentRow.medical2Status === "UNFIT"
                                 ? " (Blocked - Medical 2 UNFIT)"
                                 : ""}
                             </option>
@@ -4609,8 +4585,6 @@ export function ApplicantFollowUpWorkspace({
 
             </div>
           </div>
-
-          <MusanedCaseFieldsCard placement={currentRow.plc} compact />
 
         </div>
       </div>
@@ -5604,9 +5578,7 @@ export function ApplicantFollowUpWorkspace({
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2 text-xs">
-            {!isMedical2ExemptForGender(
-              currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
-            ) && currentRow.medical2Status === "UNFIT" && (
+            {currentRow.medical2Status === "UNFIT" && (
               <div className="p-2.5 rounded-md bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/40 text-rose-800 dark:text-rose-300 text-xs flex items-center gap-2">
                 <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
                 <span>Departure blocked: Candidate Medical 2 result is UNFIT. Workflow rules prevent departure of an UNFIT candidate.</span>
@@ -5621,9 +5593,7 @@ export function ApplicantFollowUpWorkspace({
               >
                 {DEPARTURE_OUTCOMES.map((out) => {
                   const med2Blocked =
-                    !isMedical2ExemptForGender(
-                      currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
-                    ) && currentRow.medical2Status === "UNFIT";
+                    currentRow.medical2Status === "UNFIT";
                   return (
                   <option
                     key={out}
@@ -5646,9 +5616,6 @@ export function ApplicantFollowUpWorkspace({
               disabled={
                 isFinishingDepart ||
                 (selectedFlightOutcome === "Departed" &&
-                  !isMedical2ExemptForGender(
-                    currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
-                  ) &&
                   currentRow.medical2Status === "UNFIT")
               }
               onClick={async () => {
@@ -5656,10 +5623,7 @@ export function ApplicantFollowUpWorkspace({
                   toast.error("Candidate placement record not found.");
                   return;
                 }
-                const med2Blocked =
-                  !isMedical2ExemptForGender(
-                    currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
-                  ) && currentRow.medical2Status === "UNFIT";
+                const med2Blocked = currentRow.medical2Status === "UNFIT";
                 if (selectedFlightOutcome === "Departed" && med2Blocked) {
                   toast.error("Cannot depart candidate: Medical 2 result is UNFIT.");
                   return;

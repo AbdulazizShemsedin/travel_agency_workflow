@@ -542,10 +542,6 @@ describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
   });
 
   test("UI removes individual manual LMIS Issued controls and places global bulk import above table", () => {
-    const lmisSrc = fs.readFileSync(
-      path.join(process.cwd(), "src/components/operational/workspaces/LMISWorkspace.tsx"),
-      "utf8"
-    );
     const followUpSrc = fs.readFileSync(
       path.join(process.cwd(), "src/components/operational/workspaces/FollowUpWorkspace.tsx"),
       "utf8"
@@ -571,8 +567,6 @@ describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
       "utf8"
     );
 
-    assert.ok(lmisSrc.includes("Import Issued Records from LMIS"));
-    assert.ok(lmisSrc.includes("LMIS_SELECTABLE_WORKING_STATUSES"));
     assert.ok(followUpSrc.includes("Import Issued Records from LMIS"));
     assert.ok(followUpSrc.includes("LMIS_SELECTABLE_WORKING_STATUSES"));
     assert.ok(appFollowUpSrc.includes("LMIS_SELECTABLE_WORKING_STATUSES"));

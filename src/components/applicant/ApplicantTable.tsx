@@ -46,7 +46,9 @@ import {
   checkCancelCaseGate,
   checkCvGenerationGate,
   checkStandardSelectionGate,
+  showsMedical2,
 } from "@/lib/workflow/prerequisites";
+import { isSelectedByMusaned } from "@/lib/musaned/auto-select";
 import { V2ApplicantDetails, listApplicantsV2, listPlacementsV2, listMyClearanceStepsV2, registerApplicantV2 } from "@/lib/api/v2";
 import {
   cancelApplicantV2,
@@ -264,7 +266,7 @@ export function ApplicantTable() {
   const [ticketingTargetPlacement, setTicketingTargetPlacement] = React.useState<any>(null);
   const [ticketingTargetApplicantName, setTicketingTargetApplicantName] = React.useState<string>("");
   const [ticketingTargetApplicantGender, setTicketingTargetApplicantGender] = React.useState<string>("");
-  const [ticketingInitialTab, setTicketingInitialTab] = React.useState<"ticket" | "reschedule" | "medical2">("ticket");
+  const [ticketingInitialTab, setTicketingInitialTab] = React.useState<"ticket" | "reschedule" | "medical2" | "departure">("ticket");
 
   // ── Muayena Placement Modal State ─────────────────────────────────────────
   const [isMuayenaModalOpen, setIsMuayenaModalOpen] = React.useState(false);
@@ -1725,11 +1727,11 @@ setTicketingTargetApplicantGender(applicant.gender || "");
                                 setTicketingTargetPlacement(plc || null);
                                 setTicketingTargetApplicantName(applicant.full_name || applicant.name);
 setTicketingTargetApplicantGender(applicant.gender || "");
-                                setTicketingInitialTab("medical2");
+                                setTicketingInitialTab(showsMedical2(applicant.gender) ? "medical2" : "departure");
                                 setIsTicketingModalOpen(true);
                               }}
                               className="hidden 2xl:inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold text-emerald-950 dark:text-emerald-200 bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950/80 dark:hover:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 transition cursor-pointer shadow-2xs"
-                              title="Verify Pre-Departure Medical 2 and finalize departure"
+                              title={showsMedical2(applicant.gender) ? "Verify Pre-Departure Medical 2 and finalize departure" : "Confirm departure"}
                             >
                               <HeartPulse className="h-2.5 w-2.5 text-emerald-700 dark:text-emerald-400" />
                               <span>Depart</span>
@@ -1989,8 +1991,9 @@ setTicketingTargetApplicantGender(applicant.gender || "");
                                   </button>
                                 )}
 
-                                {/* Select for an Agency (Staff direct selection requires CV Generated on Standard track) */}
+                                {/* Select for an Agency: corridors without Musaned only; Saudi applicants are selected by the Musaned import */}
                                 {Boolean(
+                                  !isSelectedByMusaned(applicant.destination_country) &&
                                   roles.some((r) =>
                                     ["Admin", "Manager", "System Manager", "Administrator"].includes(r)
                                   ) &&
@@ -2052,13 +2055,13 @@ setTicketingTargetApplicantGender(applicant.gender || "");
                                       setTicketingTargetPlacement(plc || null);
                                       setTicketingTargetApplicantName(applicant.full_name || applicant.name);
 setTicketingTargetApplicantGender(applicant.gender || "");
-                                      setTicketingInitialTab("medical2");
+                                      setTicketingInitialTab(showsMedical2(applicant.gender) ? "medical2" : "departure");
                                       setIsTicketingModalOpen(true);
                                     }}
                                     className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition cursor-pointer"
                                   >
                                     <HeartPulse className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                                    <span>Verify Medical 2 & Depart</span>
+                                    <span>{showsMedical2(applicant.gender) ? "Verify Medical 2 & Depart" : "Confirm Departure"}</span>
                                   </button>
                                 )}
 

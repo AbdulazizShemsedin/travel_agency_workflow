@@ -526,8 +526,8 @@ export default function PastRecordsPage() {
               ticketing_remarks: hasReached("Ticketed") ? ticketingRemarks.trim() || undefined : undefined,
               medical_result: medicalResult || undefined,
               medical_date: medicalDate || undefined,
-              medical_2_result: hasReached("Ticketed") ? medical2Result || undefined : undefined,
-              medical_2_date: hasReached("Ticketed") ? medical2Date || undefined : undefined,
+              medical_2_result: hasReached("Ticketed") && workerGender !== "Male" ? medical2Result || undefined : undefined,
+              medical_2_date: hasReached("Ticketed") && workerGender !== "Male" ? medical2Date || undefined : undefined,
             },
           }
         : {}),
@@ -1204,6 +1204,7 @@ export default function PastRecordsPage() {
                           />
                         </div>
 
+                        {workerGender !== "Male" && (
                         <div className="space-y-1">
                           <Label className="text-xs font-semibold">Medical 2 Result</Label>
                           <Select
@@ -1216,6 +1217,7 @@ export default function PastRecordsPage() {
                             <option value="Pending">Pending</option>
                           </Select>
                         </div>
+                        )}
                       </>
                     )}
                   </CardContent>

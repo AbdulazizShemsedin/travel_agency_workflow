@@ -48,10 +48,11 @@ import {
   checkAdvanceToTicketedGate,
   checkConfirmDepartureGate,
   checkRescheduleGate,
-  isMedical2ExemptForGender,
+  showsMedical2,
   isPlacementCancelled,
   isPlacementDeparted,
 } from "@/lib/workflow/prerequisites";
+import { getCalendarDaysRemaining } from "@/lib/api/v2/medical";
 
 interface TicketingDepartureModalProps {
   isOpen: boolean;
@@ -105,7 +106,10 @@ export function TicketingDepartureModal({
     (placement as any)?.applicant_gender ??
     (placement as any)?.gender ??
     null;
-  const isMed2Exempt = isMedical2ExemptForGender(resolvedGender);
+  const isMed2Exempt = !showsMedical2(
+    resolvedGender,
+    placement?.medical_2_status || (placement as any)?.medical_2_result
+  );
 
   React.useEffect(() => {
     setActiveTab(initialTab === "medical2" && isMed2Exempt ? "departure" : initialTab);
@@ -154,14 +158,8 @@ export function TicketingDepartureModal({
   const visaDeadline = (placement as any)?.visa_deadline || (placement as any)?.visa_valid_until;
   const visaDeadlineInfo = React.useMemo(() => {
     if (!visaDeadline) return null;
-    const deadlineDate = new Date(visaDeadline);
-    const now = new Date();
-    now.setHours(0, 0, 0, 0);
-    deadlineDate.setHours(0, 0, 0, 0);
-    const diffDays = Math.ceil(
-      (deadlineDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)
-    );
-    return { deadline: visaDeadline, diffDays };
+    const diffDays = getCalendarDaysRemaining(visaDeadline);
+    return diffDays === null ? null : { deadline: visaDeadline, diffDays };
   }, [visaDeadline]);
 
   // After every hook: a hook below an early return runs on some renders only (React's hook order).
@@ -479,6 +477,8 @@ export function TicketingDepartureModal({
               >
                 {visaDeadlineInfo.diffDays < 0
                   ? `${Math.abs(visaDeadlineInfo.diffDays)}d expired`
+                  : visaDeadlineInfo.diffDays === 0
+                  ? "expires today"
                   : `${visaDeadlineInfo.diffDays}d remaining`}
               </Badge>
             </div>
@@ -861,11 +861,7 @@ export function TicketingDepartureModal({
                 <ol className="list-decimal pl-4 space-y-0.5 text-[11px] text-amber-800 dark:text-amber-300">
                   <li>Complete and finalize all 3 clearance steps (LMIS, Te'shir, and Embassy Visa Stamping).</li>
                   <li>Record flight ticket details in the <strong>Flight Ticketing</strong> tab to transition this placement to <strong>Ticketed</strong>.</li>
-                  <li>
-                    {isMed2Exempt
-                      ? "Pre-departure Medical 2 is Not Required (Male applicant exempt)."
-                      : "Verify that pre-departure Medical 2 is passed (FIT)."}
-                  </li>
+                  {!isMed2Exempt && <li>Verify that pre-departure Medical 2 is passed (FIT).</li>}
                 </ol>
               </div>
             )}

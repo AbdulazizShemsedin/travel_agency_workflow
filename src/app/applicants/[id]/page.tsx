@@ -39,6 +39,7 @@ import { ApplicantRegistrationForm } from "@/components/applicant/ApplicantRegis
 import { MusanedCaseFieldsCard } from "@/components/applicant/MusanedCaseFieldsCard";
 import { UndoLastStepButton } from "@/components/ui/UndoLastStepButton";
 import { MuayenaPlacementModal } from "@/components/applicant/MuayenaPlacementModal";
+import { isSelectedByMusaned } from "@/lib/musaned/auto-select";
 import { SelectForAgencyModal } from "@/components/applicant/SelectForAgencyModal";
 import { MedicalBadge } from "@/components/ui/MedicalBadge";
 import { useAuth } from "@/components/providers/AuthProvider";
@@ -353,7 +354,8 @@ export default function ApplicantDetailPage() {
   const canChangeCase = isManagerOrAdmin || !isReadOnly();
 
   const canSelectForAgency = React.useMemo(() => {
-    if (!isManagerOrAdmin) return false;
+    // Saudi applicants are selected by the Musaned import, not by hand.
+    if (!isManagerOrAdmin || isSelectedByMusaned(applicant?.destination_country)) return false;
     return checkStandardSelectionGate({
       applicant: applicant
         ? {

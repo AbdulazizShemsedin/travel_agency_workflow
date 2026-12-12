@@ -371,13 +371,9 @@ describe("Follow-up Details Departure Card Status Persistence", () => {
     }
   });
 
-  test("6. FollowUpWorkspace, DepartureWorkspace, and ApplicantFollowUpWorkspace delegate Departed transitions to advancePlacementToDepartedV2", () => {
+  test("6. FollowUpWorkspace and ApplicantFollowUpWorkspace delegate Departed transitions to advancePlacementToDepartedV2", () => {
     const followUpSrc = fs.readFileSync(
       path.join(process.cwd(), "src/components/operational/workspaces/FollowUpWorkspace.tsx"),
-      "utf8"
-    );
-    const departureSrc = fs.readFileSync(
-      path.join(process.cwd(), "src/components/operational/workspaces/DepartureWorkspace.tsx"),
       "utf8"
     );
     const detailSrc = fs.readFileSync(
@@ -388,8 +384,6 @@ describe("Follow-up Details Departure Card Status Persistence", () => {
     assert.equal(followUpSrc.includes("row.rawPlacement"), false);
     assert.equal(followUpSrc.includes("row.stage ||"), false);
     assert.ok(followUpSrc.includes("advancePlacementToDepartedV2({"));
-    assert.ok(departureSrc.includes("advancePlacementToDepartedV2({"));
-    assert.equal(departureSrc.includes('advancePlacementV2(placementName, "Departed")'), false);
     assert.ok(detailSrc.includes("advancePlacementToDepartedV2({"));
     assert.equal(detailSrc.includes('advancePlacementV2(placementName, "Departed")'), false);
   });

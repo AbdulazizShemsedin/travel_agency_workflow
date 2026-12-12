@@ -94,6 +94,7 @@ import {
   isClearanceStepTerminal,
   isKuwaitCountry,
   isMedical2ExemptForGender,
+  showsMedical2,
 } from "@/lib/workflow/prerequisites";
 
 
@@ -1250,7 +1251,12 @@ export function FollowUpWorkspace({
       return;
     }
 
-    if (newStatus === "Departed") {
+    if (newStatus !== "Departed" && newStatus !== "Ticketed") {
+      toast.error("A recorded departure status cannot be moved back from this table.");
+      return;
+    }
+
+    if (newStatus === "Ticketed" || newStatus === "Departed") {
       const rowGender =
         row.gender || row.applicant?.gender || (row.plc as any)?.applicant_gender || (row.plc as any)?.gender || "";
       const permGate = checkConfirmDepartureGate({
@@ -1266,6 +1272,20 @@ export function FollowUpWorkspace({
         return;
       }
       const validation = checkDepartureStageRequirements(row);
+      const savedTicket = String(row.ticketNumber || (row.plc as any)?.ticket_number || "").trim();
+      const savedFlightDate = String(row.flightDate || (row.plc as any)?.flight_date || "").trim();
+      const hasTicketDetails =
+        !["", "—", "TKT-PENDING"].includes(savedTicket.toUpperCase()) && !["", "—"].includes(savedFlightDate);
+      const isStamped = String(row.placementStatus || row.plc?.status || row.stageStatus || "").trim() === "Stamped";
+      if (newStatus === "Ticketed" && isStamped && hasTicketDetails) {
+        try {
+          await advancePlacementV2(placementName, "Ticketed");
+          await handleMutationSuccess(`${row.fullName} marked as Ticketed`);
+        } catch (err) {
+          toast.error(formatCleanErrorMessage(err));
+        }
+        return;
+      }
       setFormTicketNumber(validation.fieldValues.ticketNumber || "");
       setFormAirline(validation.fieldValues.airline || "Ethiopian Airlines");
       setFormFlightNumber(validation.fieldValues.flightNumber || "");
@@ -1278,11 +1298,11 @@ export function FollowUpWorkspace({
           ? "UNFIT"
           : ""
       );
-      setFormDepartureStatus(validation.fieldValues.departureStatus || "Scheduled");
+      setFormDepartureStatus(newStatus === "Ticketed" ? "Ticketed" : validation.fieldValues.departureStatus || "Scheduled");
       setFormTicketRemark(validation.fieldValues.ticketRemark || "");
       setFieldErrors({});
 
-      if (validation.isComplete && permGate.allowed) {
+      if (newStatus === "Departed" && validation.isComplete && permGate.allowed) {
         setStageModalState({
           open: true,
           mode: "confirm",
@@ -1296,7 +1316,7 @@ export function FollowUpWorkspace({
           open: true,
           mode: "edit",
           stage: "DEPARTURE",
-          targetStatus: "Departed",
+          targetStatus: newStatus,
           row,
           validation,
         });
@@ -1462,7 +1482,7 @@ export function FollowUpWorkspace({
         if (!formDepartureDate) errors.departureDate = "Departure Date is required.";
         const departingGender =
           row.gender || row.applicant?.gender || (row.plc as any)?.applicant_gender || (row.plc as any)?.gender || "";
-        if (!isMedical2ExemptForGender(departingGender) && formMedical2Status !== "FIT") errors.medical2Status = "Medical 2 result must be FIT before departing candidate.";
+        if ((stageModalState.targetStatus !== "Ticketed" || formDepartureStatus === "Departed") && !isMedical2ExemptForGender(departingGender) && formMedical2Status !== "FIT") errors.medical2Status = "Medical 2 result must be FIT before departing candidate.";
       }
 
       if (Object.keys(errors).length > 0) {
@@ -1676,7 +1696,8 @@ export function FollowUpWorkspace({
         }
         stageDetailsSaved = true;
 
-        if (andComplete || formDepartureStatus === "Departed") {
+        const ticketingOnly = stageModalState.targetStatus === "Ticketed";
+        if ((andComplete && !ticketingOnly) || formDepartureStatus === "Departed") {
           const effTicket = formTicketNumber.trim() || row.ticketNumber;
           const effMed2 = formMedical2Status || row.medical2Status;
           const effMed2Upper = String(effMed2 || "").toUpperCase().trim();
@@ -1702,6 +1723,7 @@ export function FollowUpWorkspace({
           setStageModalState(null);
         } else {
           if (
+            (!ticketingOnly || andComplete) &&
             formDepartureStatus === "Ticketed" &&
             formTicketNumber.trim() &&
             formDepartureDate &&
@@ -1725,6 +1747,31 @@ export function FollowUpWorkspace({
       setIsSubmittingStageAction(false);
     }
   };
+
+  // Wakala Inline Save (Saudi): recorded on the Embassy step
+  const handleSaveWakalaStatus = async (row: WorkspaceApplicantRow, newStatus: string) => {
+    const stepName =
+      row.embassy?.name ||
+      row.embassyStepName ||
+      (row as any).siblingSteps?.find((s: any) => s.step_type?.toLowerCase().includes("embassy"))?.name;
+
+    if (!stepName) {
+      toast.error(`Cannot update Wakala: ${missingStepReason(row, "Embassy")}`);
+      return;
+    }
+
+    try {
+      await recordWakalaPaymentV2(stepName, newStatus === "Paid" ? "Paid" : "Pending");
+      await handleMutationSuccess(`Wakala marked ${newStatus} for ${row.fullName}`);
+    } catch (err) {
+      toast.error(formatCleanErrorMessage(err));
+    }
+  };
+
+  const wakalaOptions = React.useMemo(() => [
+    { value: "Pending", label: "PENDING", badgeClass: "bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950 dark:text-amber-300" },
+    { value: "Paid", label: "PAID", badgeClass: "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-300" },
+  ], []);
 
   // Options for LMIS working status select dropdown (excluding ISSUED — governed by bulk import)
   const lmisOptions = React.useMemo(() => {
@@ -1996,7 +2043,7 @@ export function FollowUpWorkspace({
       header: isKuwaitCorridor ? "POLICE ASHARA" : isSaudiCorridor ? "WAKALA STATUS" : "WAKALA / ASHARA",
       accessorKey: "wakalaStatus",
       width: "85px",
-      isReadOnly: true,
+      isReadOnly: isKuwaitCorridor,
       cell: (row) => {
         const isKuwait = (row.destinationCountry || "").toLowerCase().includes("kuwait");
         if (isKuwait) {
@@ -2036,7 +2083,33 @@ export function FollowUpWorkspace({
             </div>
           );
         }
-        return getStatusBadge(row.wakalaStatus);
+        // Editable once Taeshir is finished; fixed again when the visa is stamped or the case is over.
+        const taeshirDone =
+          /^completed?$/i.test(String(row.teshirStatus || "")) ||
+          /^completed?$/i.test(String(row.injaz?.status || "")) ||
+          Boolean(row.injaz?.date_completed);
+        const locked =
+          row.embassy?.status === "Stamped" ||
+          ["Stamped", "Ticketed", "Departed", "Cancelled"].includes(String(row.placementStatus || ""));
+        if (
+          !taeshirDone ||
+          locked ||
+          !canEditEmbassy ||
+          !canUserOperateClearanceStep(authUser, "Embassy", row.destinationCountry).allowed
+        ) {
+          return getStatusBadge(row.wakalaStatus);
+        }
+        return (
+          <div onClick={(e) => e.stopPropagation()}>
+            <ExcelSelect
+              value={/^(paid|authorized)$/i.test(String(row.wakalaStatus || "")) ? "Paid" : "Pending"}
+              options={wakalaOptions}
+              onSave={(newVal) => handleSaveWakalaStatus(row, newVal)}
+              ariaLabel="Wakala Status"
+              className="text-[10px]"
+            />
+          </div>
+        );
       },
     },
     // 12. Embassy/Visa Status
@@ -2090,8 +2163,8 @@ export function FollowUpWorkspace({
       accessorKey: "departureStatus",
       width: "75px",
       cell: (row) => {
-        const currentVal = row.departureStatus || "Pending";
         const plcStatus = String(row.placementStatus || row.plc?.status || row.stageStatus || "").trim();
+        const currentVal = plcStatus === "Ticketed" && row.departureStatus !== "Departed" ? "Ticketed" : row.departureStatus || "Pending";
         const isDeparted = currentVal === "Departed" || plcStatus === "Departed";
         const isCancelled = plcStatus === "Cancelled";
         const canDepStage = plcStatus === "Ticketed" || plcStatus === "Stamped";
@@ -2637,12 +2710,14 @@ export function FollowUpWorkspace({
                               {stageModalState.validation.fieldValues.departureDate} {stageModalState.validation.fieldValues.departureTime ? `at ${stageModalState.validation.fieldValues.departureTime}` : ""}
                             </span>
                           </div>
+                          {stageModalState.validation.fieldValues.medical2Status !== "Not Required" && (
                           <div>
                             <span className="text-slate-500 dark:text-zinc-400 block text-[10.5px]">Medical 2 Result:</span>
                             <Badge variant="outline" className="text-emerald-700 border-emerald-300 dark:border-emerald-700 font-semibold">
                               {stageModalState.validation.fieldValues.medical2Status || "FIT"}
                             </Badge>
                           </div>
+                          )}
                           <div>
                             <span className="text-slate-500 dark:text-zinc-400 block text-[10.5px]">Departure Status:</span>
                             <span className="font-semibold text-slate-900 dark:text-white">
@@ -2677,7 +2752,7 @@ export function FollowUpWorkspace({
                         </p>
                         {stageModalState.validation.missingFields.length > 0 && (
                           <div className="mt-2 flex flex-wrap gap-1">
-                            {stageModalState.validation.missingFields.map((field) => (
+                            {stageModalState.validation.missingFields.filter((field) => !(stageModalState.targetStatus === "Ticketed" && field.startsWith("Medical 2"))).map((field) => (
                               <Badge key={field} variant="destructive" className="text-[9.5px] py-0 px-1.5 font-medium">
                                 Missing: {field}
                               </Badge>
@@ -3158,50 +3233,35 @@ export function FollowUpWorkspace({
                           )}
                         </div>
                         <div className="grid grid-cols-2 gap-2">
+                          {showsMedical2(
+                            stageModalState.row?.gender ||
+                              stageModalState.row?.applicant?.gender ||
+                              (stageModalState.row?.plc as any)?.applicant_gender ||
+                              (stageModalState.row?.plc as any)?.gender,
+                            stageModalState.row?.medical2Status
+                          ) && (
                           <div>
                             <Label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
-                              Medical 2 Result{" "}
-                              {isMedical2ExemptForGender(
-                                stageModalState.row?.gender ||
-                                  stageModalState.row?.applicant?.gender ||
-                                  (stageModalState.row?.plc as any)?.applicant_gender ||
-                                  (stageModalState.row?.plc as any)?.gender
-                              ) ? (
-                                <span className="text-emerald-600 font-semibold">(Not Required — Male)</span>
-                              ) : (
-                                <span className="text-rose-500 font-bold">*</span>
-                              )}
+                              Medical 2 Result <span className="text-rose-500 font-bold">*</span>
                             </Label>
-                            {isMedical2ExemptForGender(
-                              stageModalState.row?.gender ||
-                                stageModalState.row?.applicant?.gender ||
-                                (stageModalState.row?.plc as any)?.applicant_gender ||
-                                (stageModalState.row?.plc as any)?.gender
-                            ) ? (
-                              <div className="h-8 px-2.5 flex items-center rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                                Not Required (Male Exempt)
-                              </div>
-                            ) : (
-                              <>
-                                <Select
-                                  value={formMedical2Status}
-                                  onChange={(e) => {
-                                    setFormMedical2Status(e.target.value);
-                                    if (fieldErrors.medical2Status) setFieldErrors((prev) => ({ ...prev, medical2Status: "" }));
-                                  }}
-                                  error={Boolean(fieldErrors.medical2Status)}
-                                  className="h-8 text-xs font-medium"
-                                >
-                                  <option value="FIT">FIT (Required for Departure)</option>
-                                  <option value="UNFIT">UNFIT</option>
-                                  <option value="Pending">Pending</option>
-                                </Select>
-                                {fieldErrors.medical2Status && (
-                                  <p className="text-[10px] text-rose-600 dark:text-rose-400 mt-1 font-medium">{fieldErrors.medical2Status}</p>
-                                )}
-                              </>
+                            <Select
+                              value={formMedical2Status}
+                              onChange={(e) => {
+                                setFormMedical2Status(e.target.value);
+                                if (fieldErrors.medical2Status) setFieldErrors((prev) => ({ ...prev, medical2Status: "" }));
+                              }}
+                              error={Boolean(fieldErrors.medical2Status)}
+                              className="h-8 text-xs font-medium"
+                            >
+                              <option value="FIT">FIT (Required for Departure)</option>
+                              <option value="UNFIT">UNFIT</option>
+                              <option value="Pending">Pending</option>
+                            </Select>
+                            {fieldErrors.medical2Status && (
+                              <p className="text-[10px] text-rose-600 dark:text-rose-400 mt-1 font-medium">{fieldErrors.medical2Status}</p>
                             )}
                           </div>
+                          )}
                           <div>
                             <Label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
                               Departure Status

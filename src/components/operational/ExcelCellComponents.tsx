@@ -188,6 +188,8 @@ export function ExcelSelect({
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const currentVal = value || options[0]?.value || "";
   const selectRef = React.useRef<HTMLSelectElement>(null);
+  // <Select> reports one pick twice (hidden native select + its own call); save it once
+  const saveInFlight = React.useRef(false);
 
   const selectedOpt =
     options.find(
@@ -198,7 +200,8 @@ export function ExcelSelect({
 
   const handleChange = async (newVal: string) => {
     setIsEditing(false);
-    if (newVal === currentVal || disabled) return;
+    if (newVal === currentVal || disabled || saveInFlight.current) return;
+    saveInFlight.current = true;
     try {
       setErrorMsg(null);
       setIsSaving(true);
@@ -206,6 +209,7 @@ export function ExcelSelect({
     } catch (err: any) {
       setErrorMsg(err?.message || "Failed to update option");
     } finally {
+      saveInFlight.current = false;
       setIsSaving(false);
     }
   };

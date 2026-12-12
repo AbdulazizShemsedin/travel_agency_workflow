@@ -923,3 +923,46 @@ Integrated all requirements from the 2026-09-12 backend release notes across Fin
 - **Medical result is no longer treated as a stage**: `ApplicantFollowUpWorkspace.tsx` disabled every card and reported "has not reached Processing" for Stamped/Ticketed/Departed cases with an UNFIT or expired medical result. Only the stage (or a Cancelled case) disables the grid now; a Processing case with a medical hold shows its own notice and per-card gates still apply.
 - **Accurate missing-step messages**: `FollowUpWorkspace.tsx` inline status saves and the pre-departure UNFIT text in `medical.ts` no longer claim a later-stage case is before Processing.
 - **Verified**: `npx tsc --noEmit` clean, 254/254 tests pass. Not yet checked in the running app.
+
+## Feature Testing Fixes (2026-12-12)
+- **Partial applicant saves no longer overwrite data**: `updateApplicantV2` and the reads normalize only what they are given. Before this, saving one field also sent default gender (Female), religion, marital status, visa type, salary, job, education and cleared experience. Records saved earlier this way may be wrong on the server and need checking.
+- **Experience Abroad "Other"**: the whole row opens the text box (`ui/select.tsx`).
+- **Medical 2**: not shown for male applicants (field, column, tab, list counts, button labels, past records), unless an UNFIT result is already recorded.
+- **Alerts and countdowns**: departure-worded reminders toast and link like flight reminders; visa and medical alerts quoting a passport number keep their own label; visa countdowns use calendar days and a visa expiring today is not shown as expired.
+- **Verified**: `npx tsc --noEmit` clean, 258/258 tests. Browser checks ran against a local stand-in backend with invented records (Other input, Applicant ID, male/female Medical 2, alert panel, Musaned preview and confirm).
+- **Not verified (backend-owned)**: that the server generates the CV 30-day, visa expiry and 3/2/1-day departure alerts, and that a Musaned import stores rows and registers new agencies. No server watchdog for the CV, visa or departure alerts is documented in `BUSINESS_AND_SYSTEM_DOCUMENTATION.md` §10.
+
+## Agency Selection from the Musaned Import (2026-12-12)
+- **Selection is now driven by the import**: after a confirmed import, `src/lib/musaned/auto-select.ts` calls `portal_api.select_candidate` for each matched CV Generated Saudi applicant with a registered agency and no case, then applies the report again so the new case is filled. The backend stays the authority; refusals are listed on the results screen.
+- **"Select for an Agency"** is hidden for Saudi applicants (list menu and detail page). It remains for other corridors, which have no Musaned report. This is a UI rule only; the backend still accepts manual selection.
+- **Who can import and select**: the backend decides. A user who may import but not select sees the reason per applicant.
+- **Verified**: `npx tsc --noEmit` clean, 260/260 tests, browser check against a local stand-in backend. Not verified against the real backend, including whether the second import fills the new case.
+
+## Saudi Contract View is Read-Only (2026-12-12)
+- **Placement Document Center, Saudi**: no document viewer, no contract attachment and no term editing. `MusanedContractInfo` shows what the Musaned import saved on the placement; approval and Proceed to Processing remain. Previously attached contract files are not linked from this page.
+- **Unchanged**: Kuwait, and a Muayena case with no placement yet (its upload creates the case).
+- **Verified**: `npx tsc --noEmit` clean, 260/260 tests, browser check against a local stand-in backend. Not verified: which of these fields the real Musaned report fills.
+
+## Inline Wakala Status on the Follow-up Table (2026-12-12)
+- **Saudi rows with a finished Taeshir step** have a PENDING / PAID dropdown in the Wakala column, saved with `record_wakala_payment` on the Embassy step. It needs Embassy edit rights and is fixed once the visa is stamped or the case is cancelled. Kuwait Police Ashara is unchanged.
+- **Verified**: `npx tsc --noEmit` clean, 260/260 tests, browser check against a local stand-in backend. Not verified against the real backend.
+
+## Follow-up Departure Status Fix (2026-12-12)
+
+- Picking **Ticketed** in the follow-up table did nothing (only Departed was handled). It now opens the ticket window and saves `record_ticket_details`, ticketing remarks and `advance_placement` to Ticketed. Medical 2 is not asked for when only ticketing.
+- A case in Ticketed status now reads "Ticketed" in the DEPARTURE column.
+- Verified in a browser against a local stand-in backend (not production). `npx tsc --noEmit` clean.
+
+## Departure Dropdown and Finance Cleanup (2026-12-12)
+
+- Follow-up table: picking **Ticketed** on a Stamped case with a saved ticket number and flight date calls `advance_placement` directly; without them the ticket window opens (the server requires a ticket number). The window keeps its Medical 2 and Departure Status fields.
+- Table dropdowns (`ExcelSelect`) now save once per pick; `<Select>` reports each change twice, which sent every save twice.
+- Finance page: removed the Bank Statement Matching tab (CSV upload, line matching, its batch settlement panel). Batch settlement remains on the Commissions page. Tour text updated.
+- Verified in a browser against a local stand-in backend (not production). `npx tsc --noEmit` clean, 260 tests pass.
+
+## Clearance Tabs Removed from Applicants (2026-12-12)
+
+- Removed the LMIS Clearance, Te'shir / Injaz, Embassy & Stamping and Ticket & Departure tabs, their four workspace files and `VisaValidUntil`. Follow-up covers these stages.
+- Old `?tab=lms|lmis|injaz|embassy|departure` links open Follow-up; clearance and ticketing roles now start there.
+- No longer available from a table: the visa valid-until column, officer reassignment from those screens, and per-row undo (undo stays on the applicant pages).
+- Verified in a browser against a stand-in backend as Administrator and as Ticketer. `npx tsc --noEmit` clean, 260 tests pass.

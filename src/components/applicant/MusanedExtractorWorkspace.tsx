@@ -28,6 +28,7 @@ import {
   V2MusanedImportRow,
 } from "@/lib/api/v2/documents";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
+import { selectMusanedMatches, MusanedSelectionOutcome } from "@/lib/musaned/auto-select";
 
 function formatUpdateEntries(record?: Record<string, unknown> | null): [string, string][] {
   if (!record || typeof record !== "object") return [];
@@ -121,6 +122,8 @@ export function MusanedExtractorWorkspace() {
   const [previewResponse, setPreviewResponse] = React.useState<V2MusanedImportResponse | null>(null);
   const [finalResponse, setFinalResponse] = React.useState<V2MusanedImportResponse | null>(null);
   const [rowStatusFilter, setRowStatusFilter] = React.useState<string>("all");
+  const [selections, setSelections] = React.useState<MusanedSelectionOutcome[]>([]);
+  const [selectionError, setSelectionError] = React.useState<string | null>(null);
 
   const resetWorkflow = React.useCallback(() => {
     confirmLockRef.current = false;
@@ -131,6 +134,8 @@ export function MusanedExtractorWorkspace() {
     setPreviewResponse(null);
     setFinalResponse(null);
     setRowStatusFilter("all");
+    setSelections([]);
+    setSelectionError(null);
   }, []);
 
   const processSelectedFile = async (file: File) => {
@@ -195,6 +200,19 @@ export function MusanedExtractorWorkspace() {
 
     try {
       const result = await importMusanedReportV2(uploadedFileUrl);
+
+      // The import is saved at this point, so a selection problem is shown beside the results.
+      try {
+        const outcomes = await selectMusanedMatches(result.rows || []);
+        setSelections(outcomes);
+        // Applying the report again fills the new cases; it never overwrites existing values.
+        if (outcomes.some((o) => o.status === "selected")) {
+          await importMusanedReportV2(uploadedFileUrl);
+        }
+      } catch (err: unknown) {
+        setSelectionError(formatCleanErrorMessage(err));
+      }
+
       setFinalResponse(result);
       setStep("results");
 
@@ -321,6 +339,7 @@ export function MusanedExtractorWorkspace() {
               <ul className="list-disc pl-5 space-y-1 text-[11px]">
                 <li>Rows match candidates by passport number. Empty fields are filled; existing conflicting values are never overwritten and are shown as conflicts.</li>
                 <li>Missing partner agencies from the PRO column are auto-registered for authorized roles (Admin / Manager / edit-agency roles), or flagged as <code>not_registered</code> otherwise.</li>
+                <li>Confirming also selects each matched <strong>CV Generated</strong> Saudi applicant for the agency in their row.</li>
                 <li>Departed/cancelled placements and non-Saudi cases are left untouched; no new placements are created for unmatched candidates.</li>
               </ul>
             </div>
@@ -429,6 +448,31 @@ export function MusanedExtractorWorkspace() {
                 </div>
               </div>
             </div>
+
+            {step === "review" && (
+              <p className="text-xs text-slate-600 dark:text-zinc-400">
+                Confirming also selects matched <strong>CV Generated</strong> applicants for the agency in their row
+                and moves them to <strong>Selected</strong>.
+              </p>
+            )}
+
+            {step === "results" && (selections.length > 0 || selectionError) && (
+              <div className="rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/60 dark:bg-blue-950/20 p-3 text-xs space-y-1">
+                <p className="font-bold text-slate-900 dark:text-white">Agency selection</p>
+                {selectionError && (
+                  <p className="text-rose-700 dark:text-rose-400">Applicants were not selected: {selectionError}</p>
+                )}
+                {selections.map((o) => (
+                  <p
+                    key={o.applicant}
+                    className={o.status === "selected" ? "text-emerald-800 dark:text-emerald-300" : "text-amber-800 dark:text-amber-300"}
+                  >
+                    {o.name}
+                    {o.status === "selected" ? ` selected for ${o.agency}` : ` not selected: ${o.reason}`}
+                  </p>
+                ))}
+              </div>
+            )}
 
             {/* Agency Registration & Unmapped Columns Notices */}
             {(agenciesCreated.length > 0 || agenciesNotRegistered.length > 0 || unmappedColumns.length > 0) && (

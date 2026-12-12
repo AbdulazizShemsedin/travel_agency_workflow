@@ -447,8 +447,9 @@ function InternalInlineOtherDropdown({
                   return (
                     <div
                       key={`other-row-${opt.value}-${idx}`}
+                      onClick={handleActivateOther}
                       className={cn(
-                        "rounded-lg transition-colors",
+                        "rounded-lg transition-colors cursor-pointer",
                         (isSelected || editingOther)
                           ? "bg-emerald-50/70 dark:bg-emerald-950/35 border border-emerald-200/80 dark:border-emerald-800/60"
                           : "hover:bg-slate-100 dark:hover:bg-[#1d1d25]",
@@ -460,7 +461,6 @@ function InternalInlineOtherDropdown({
                           type="button"
                           role="option"
                           aria-selected={isSelected}
-                          onClick={handleActivateOther}
                           className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-zinc-100 shrink-0 py-1 cursor-pointer"
                         >
                           <span className="flex h-3.5 w-3.5 items-center justify-center shrink-0">
