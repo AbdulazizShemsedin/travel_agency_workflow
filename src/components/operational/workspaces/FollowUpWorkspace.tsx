@@ -501,6 +501,18 @@ function getStatusBadge(status?: string | null) {
   );
 }
 
+/** Why a row has no clearance step to update. A later-stage case is never told it has not reached Processing. */
+function missingStepReason(row: WorkspaceApplicantRow, stepLabel: string): string {
+  const stage = row.stageStatus || "Intake";
+  if (["Processing", "Stamped", "Ticketed", "Departed"].includes(stage)) {
+    return `No ${stepLabel} step was found for "${row.fullName}" (stage: ${stage}). Refresh the list and try again.`;
+  }
+  if (stage === "Cancelled") {
+    return `The case for "${row.fullName}" is Cancelled.`;
+  }
+  return `Candidate "${row.fullName}" is in the "${stage}" stage. Clearance steps are only created once an applicant is advanced to Processing.`;
+}
+
 /**
  * Determines whether a candidate is eligible for Te'shir (.xls) export.
  * Rule: Candidate must strictly have reached the Processing stage (LMIS and Te'shir) or later
@@ -936,9 +948,7 @@ export function FollowUpWorkspace({
       )?.name;
 
     if (!stepName) {
-      toast.error(
-        `Cannot update LMIS status: Candidate "${row.fullName}" is in the "${row.stageStatus || "Intake"}" stage and has not reached the "Processing (LMIS and Teashir)" stage yet. Clearance steps are only initialized once an applicant is advanced to Processing.`
-      );
+      toast.error(`Cannot update LMIS status: ${missingStepReason(row, "LMIS")}`);
       return;
     }
 
@@ -1005,7 +1015,7 @@ export function FollowUpWorkspace({
       )?.name;
 
     if (!stepName) {
-      toast.error(`Cannot update Te'shir/Telesign: Candidate "${row.fullName}" has not reached the clearance processing stage yet.`);
+      toast.error(`Cannot update Te'shir/Telesign: ${missingStepReason(row, "Te'shir/Telesign")}`);
       return;
     }
 
@@ -1112,7 +1122,7 @@ export function FollowUpWorkspace({
       (row as any).siblingSteps?.find((s: any) => s.step_type?.toLowerCase().includes("embassy"))?.name;
 
     if (!stepName) {
-      toast.error(`Cannot update Embassy: Candidate "${row.fullName}" has not reached the embassy clearance stage yet.`);
+      toast.error(`Cannot update Embassy: ${missingStepReason(row, "Embassy")}`);
       return;
     }
 

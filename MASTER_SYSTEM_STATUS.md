@@ -918,3 +918,8 @@ Integrated all requirements from the 2026-09-12 backend release notes across Fin
 - **Ticketing**: only on Stamped or Ticketed cases, with no Manager override.
 - **Medical 2**: not required for men when completing the departure stage from Follow-up.
 - **Reminder links**: `/workspaces?tab=…` redirects to `/applicants?tab=…`.
+
+## Follow-Up Stage Gating Fix (2026-12-12)
+- **Medical result is no longer treated as a stage**: `ApplicantFollowUpWorkspace.tsx` disabled every card and reported "has not reached Processing" for Stamped/Ticketed/Departed cases with an UNFIT or expired medical result. Only the stage (or a Cancelled case) disables the grid now; a Processing case with a medical hold shows its own notice and per-card gates still apply.
+- **Accurate missing-step messages**: `FollowUpWorkspace.tsx` inline status saves and the pre-departure UNFIT text in `medical.ts` no longer claim a later-stage case is before Processing.
+- **Verified**: `npx tsc --noEmit` clean, 254/254 tests pass. Not yet checked in the running app.

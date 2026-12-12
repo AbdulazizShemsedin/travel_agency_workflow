@@ -415,7 +415,7 @@ export function resolveSelectedMedicalEligibility(
       daysRemaining: null,
       reasonCode: "selection_unfit",
       summaryTitle: "Pre-departure medical UNFIT",
-      summaryDetail: "Medical result is UNFIT. Candidate cannot proceed to Processing.",
+      summaryDetail: "Pre-departure medical result is UNFIT. Candidate cannot depart.",
     };
   }
 

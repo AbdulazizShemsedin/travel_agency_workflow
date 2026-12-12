@@ -317,10 +317,8 @@ export function ApplicantFollowUpWorkspace({
       return false;
     }
 
-    const medEligibility = resolveSelectedMedicalEligibility(currentRow?.applicant, currentRow?.plc);
-    if ((currentRow?.applicant || currentRow?.plc) && !medEligibility.isEligible) {
-      return false;
-    }
+    // Medical fitness is not a stage: a Ticketed candidate with an UNFIT or expired result has still
+    // reached Processing. Each card's own gate blocks the actions the medical result forbids.
 
     // Check placement status
     const plcStatus = String(currentRow?.plc?.status || currentRow?.placementStatus || "").trim();
@@ -343,6 +341,9 @@ export function ApplicantFollowUpWorkspace({
 
     return false;
   }, [currentRow, placementSteps]);
+
+  const isCaseCancelled =
+    currentStageName === "Cancelled" || String(currentRow?.plc?.status || "").trim() === "Cancelled";
 
   // --- DIALOG STATES ---
   // LMIS Rejection Dialog
@@ -809,7 +810,8 @@ export function ApplicantFollowUpWorkspace({
   // Kuwait: Kuwait LMIS -> Telesign -> Kuwait Embassy.
   const isEmbassyAccessible = isPlacementAdvanced || isEmbassyStartedOrDone || (isLmisConfirmedFinished && isTeShirSatisfied);
   const isEmbassyLocked = !isEmbassyAccessible;
-  const isClearanceMedBlocked = !resolveSelectedMedicalEligibility(currentRow.applicant, currentRow.plc).isEligible;
+  const medicalEligibility = resolveSelectedMedicalEligibility(currentRow.applicant, currentRow.plc);
+  const isClearanceMedBlocked = !medicalEligibility.isEligible;
 
   // Flight Ticket & Departure requires Embassy to be Stamped
   const isTicketAccessible = isEmbassyConfirmedFinished || ["ticketed", "departed"].includes(
@@ -1791,14 +1793,20 @@ export function ApplicantFollowUpWorkspace({
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex items-center gap-2 flex-wrap">
                     <h4 className="text-xs sm:text-sm font-bold uppercase tracking-wide text-amber-950 dark:text-amber-100">
-                      Follow-Up Stages Disabled • Candidate Has Not Reached Processing Stage
+                      {isCaseCancelled
+                        ? "Follow-Up Stages Disabled • Case Is Cancelled"
+                        : "Follow-Up Stages Disabled • Candidate Has Not Reached Processing Stage"}
                     </h4>
                     <Badge variant="outline" className="text-[10px] font-bold border-amber-400 dark:border-amber-700 bg-white dark:bg-[#16161d] text-amber-900 dark:text-amber-200 uppercase px-2 py-0 h-4.5">
-                      Current Stage: {currentStageName}
+                      Current Stage: {isCaseCancelled ? "Cancelled" : currentStageName}
                     </Badge>
                   </div>
                   <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-300">
-                    All operational cards (LMIS, Te&apos;shir, Embassy, and Ticket &amp; Departure) are disabled because this applicant has not reached the <strong>Processing</strong> stage. The applicant is currently in the <strong>{currentStageName}</strong> stage. Please proceed accordingly through earlier stages (Registration, CV Generation, Foreign Agency Selection, or Muayena Placement Contract Attachment) before updating follow-up clearance records.
+                    {isCaseCancelled ? (
+                      <>All operational cards (LMIS, Te&apos;shir, Embassy, and Ticket &amp; Departure) are disabled because this case is <strong>Cancelled</strong>.</>
+                    ) : (
+                      <>All operational cards (LMIS, Te&apos;shir, Embassy, and Ticket &amp; Departure) are disabled because this applicant has not reached the <strong>Processing</strong> stage. The applicant is currently in the <strong>{currentStageName}</strong> stage. Please proceed accordingly through earlier stages (Registration, CV Generation, Foreign Agency Selection, or Muayena Placement Contract Attachment) before updating follow-up clearance records.</>
+                    )}
                   </p>
                   {currentStageName === "Selected" && placementName && (
                     <div className="pt-2 flex items-center gap-2 flex-wrap">
@@ -1843,6 +1851,16 @@ export function ApplicantFollowUpWorkspace({
                     </div>
                   )}
                 </div>
+              </div>
+            )}
+
+            {/* Medical hold: the stage was reached, but the result blocks clearance work */}
+            {hasReachedProcessing && currentStageName === "Processing" && isClearanceMedBlocked && (
+              <div className="mb-2.5 p-3 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-900 dark:text-rose-200 text-xs flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <p>
+                  <strong>{medicalEligibility.summaryTitle}.</strong> Clearance actions are on hold until the medical result is FIT and valid.
+                </p>
               </div>
             )}
 
