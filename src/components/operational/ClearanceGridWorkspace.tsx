@@ -34,6 +34,7 @@ import { useAuth } from "@/components/providers/AuthProvider";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Select } from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -198,6 +199,17 @@ export function ClearanceGridWorkspace({
       for (const [rowName, fields] of Object.entries(cellChanges)) {
         const row = rows.find((r) => r.name === rowName);
         if (!row) continue;
+        const isLmisRow =
+          row.step_type === "LMIS Clearance" || row.step_type === "Kuwait LMIS";
+        if (
+          isLmisRow &&
+          (String(fields.status || "").toLowerCase() === "issued" ||
+            String(fields.lmis_status || "").toUpperCase() === "ISSUED")
+        ) {
+          throw new Error(
+            "LMIS Issued status can only be assigned through 'Import Issued Records from LMIS'."
+          );
+        }
         payload.push({
           name: rowName,
           modified: row.modified,
@@ -414,21 +426,23 @@ export function ClearanceGridWorkspace({
 
           <div className="flex items-center gap-1.5">
             <Filter className="h-3.5 w-3.5 text-slate-400" />
-            <select
-              value={statusFilter}
-              onChange={(e) => {
-                setStatusFilter(e.target.value);
-                setPage(0);
-              }}
-              className="h-8 px-2.5 text-xs rounded-md border border-slate-200 dark:border-[#26262e] bg-white dark:bg-[#121217] text-slate-700 dark:text-zinc-200"
-            >
-              <option value="All">All Statuses</option>
-              <option value="Pending">Pending</option>
-              <option value="In Progress">In Progress</option>
-              <option value="Submitted">Submitted</option>
-              <option value="Complete">Complete / Issued / Stamped</option>
-              <option value="Rejected">Rejected</option>
-            </select>
+            <div className="min-w-[175px]">
+              <Select
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setPage(0);
+                }}
+                className="h-8 text-xs"
+              >
+                <option value="All">All Statuses</option>
+                <option value="Pending">Pending</option>
+                <option value="In Progress">In Progress</option>
+                <option value="Submitted">Submitted</option>
+                <option value="Complete">Complete / Issued / Stamped</option>
+                <option value="Rejected">Rejected</option>
+              </Select>
+            </div>
           </div>
         </div>
 
@@ -461,7 +475,7 @@ export function ClearanceGridWorkspace({
       )}
 
       {/* Main Excel Grid Table Container */}
-      <div className="rounded-xl border border-slate-200 dark:border-[#222228] bg-white dark:bg-[#121217] overflow-x-auto lg:overflow-hidden shadow-xs">
+      <div className="rounded-xl border border-slate-200 dark:border-[#222228] bg-white dark:bg-[#121217] overflow-x-auto shadow-xs">
         {isColsLoading || isRowsLoading ? (
           <div className="py-20 flex flex-col items-center justify-center gap-2 text-slate-400">
             <Loader2 className="h-6 w-6 animate-spin text-emerald-800 dark:text-emerald-400" />
@@ -549,7 +563,12 @@ export function ClearanceGridWorkspace({
                       const isDateField =
                         colType === "date" || fieldKey.toLowerCase().includes("date");
 
-                      if (!col.editable) {
+                      // The LMIS Contracts import sets an LMIS step's completion date and, once Issued, its reference.
+                      const setByLmisImport =
+                        (row.step_type === "LMIS Clearance" || row.step_type === "Kuwait LMIS") &&
+                        (fieldKey === "date_completed" || (fieldKey === "reference_no" && row.status === "Issued"));
+
+                      if (!col.editable || setByLmisImport) {
                         return (
                           <td
                             key={fieldKey || col.label}
@@ -625,37 +644,44 @@ export function ClearanceGridWorkspace({
 
                       // Any Column with Options (including status, lmis_status, coc_status)
                       if (col.options && col.options.length > 0) {
+                        const isLmisStepRow =
+                          row.step_type === "LMIS Clearance" || row.step_type === "Kuwait LMIS";
                         const isLockedLmis =
-                          fieldKey === "lmis_status" &&
+                          (fieldKey === "lmis_status" || (isLmisStepRow && fieldKey === "status")) &&
                           (row.status === "Issued" || row.lmis_status === "ISSUED");
+                        const selectableOptions =
+                          isLmisStepRow && (fieldKey === "lmis_status" || fieldKey === "status")
+                            ? col.options.filter(
+                                (opt) => opt.toUpperCase() !== "ISSUED"
+                              )
+                            : col.options;
 
                         return (
                           <td key={fieldKey || col.label} className="py-1 px-2 whitespace-nowrap">
                             <div className="relative min-w-[120px]">
-                              <select
+                              <Select
                                 value={currentValue || ""}
                                 disabled={isLockedLmis}
                                 onChange={(e) =>
                                   handleCellChange(row.name, fieldKey, e.target.value)
                                 }
+                                error={Boolean(cellError)}
                                 className={cn(
-                                  "h-7 w-full text-xs rounded border px-2 py-0.5 bg-white dark:bg-[#121217] font-semibold text-slate-900 dark:text-zinc-100",
-                                  isStaged
-                                    ? "border-emerald-600 ring-1 ring-emerald-500/20"
-                                    : "border-slate-200 dark:border-[#2a2a35]",
-                                  cellError && "border-rose-500 ring-1 ring-rose-500/30",
-                                  isLockedLmis && "opacity-60 cursor-not-allowed bg-slate-50 dark:bg-zinc-900"
+                                  "h-7 text-xs font-semibold",
+                                  isStaged && "border-emerald-600 ring-1 ring-emerald-500/20"
                                 )}
                               >
-                                {currentValue && !col.options.includes(currentValue) && (
-                                  <option value={currentValue}>{currentValue} (Current)</option>
+                                {currentValue && !selectableOptions.includes(currentValue) && (
+                                  <option value={currentValue} disabled>
+                                    {currentValue} (Read-only)
+                                  </option>
                                 )}
-                                {col.options.map((opt) => (
+                                {selectableOptions.map((opt) => (
                                   <option key={opt} value={opt}>
                                     {opt}
                                   </option>
                                 ))}
-                              </select>
+                              </Select>
                               {cellError && (
                                 <span className="text-[10px] text-rose-600 font-medium block mt-0.5">
                                   {cellError}
@@ -683,17 +709,15 @@ export function ClearanceGridWorkspace({
 
                         return (
                           <td key={fieldKey || col.label} className="py-1 px-2 whitespace-nowrap">
-                            <select
+                            <Select
                               value={currentValue || "Pending"}
                               onChange={(e) =>
                                 handleCellChange(row.name, fieldKey, e.target.value)
                               }
+                              error={Boolean(cellError)}
                               className={cn(
-                                "h-7 w-full text-xs rounded border px-2 py-0.5 bg-white dark:bg-[#121217] font-medium",
-                                isStaged
-                                  ? "border-emerald-600 ring-1 ring-emerald-500/20"
-                                  : "border-slate-200 dark:border-[#2a2a35]",
-                                cellError && "border-rose-500"
+                                "h-7 text-xs font-medium",
+                                isStaged && "border-emerald-600 ring-1 ring-emerald-500/20"
                               )}
                             >
                               {options.map((opt) => (
@@ -701,7 +725,7 @@ export function ClearanceGridWorkspace({
                                   {opt}
                                 </option>
                               ))}
-                            </select>
+                            </Select>
                             {cellError && (
                               <span className="text-[10px] text-rose-600 font-medium block mt-0.5">
                                 {cellError}
@@ -840,17 +864,19 @@ export function ClearanceGridWorkspace({
               <label className="text-[11px] font-semibold text-slate-700 dark:text-zinc-300">
                 Target Status *
               </label>
-              <select
-                value={reopenTargetStatus}
-                onChange={(e) => setReopenTargetStatus(e.target.value)}
-                className="w-full h-8 px-2 mt-1 text-xs rounded border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#15151c]"
-              >
-                <option value="In Progress">In Progress</option>
-                <option value="Pending">Pending</option>
-                {selectedStepType.includes("Embassy") && (
-                  <option value="Submitted">Submitted</option>
-                )}
-              </select>
+              <div className="mt-1">
+                <Select
+                  value={reopenTargetStatus}
+                  onChange={(e) => setReopenTargetStatus(e.target.value)}
+                  className="h-8 text-xs"
+                >
+                  <option value="In Progress">In Progress</option>
+                  <option value="Pending">Pending</option>
+                  {selectedStepType.includes("Embassy") && (
+                    <option value="Submitted">Submitted</option>
+                  )}
+                </Select>
+              </div>
             </div>
 
             <div>

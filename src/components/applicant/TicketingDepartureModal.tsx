@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { toast } from "sonner";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Ticket,
   Plane,
@@ -26,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { Select } from "@/components/ui/select";
 import {
   recordTicketDetailsV2,
   recordRescheduleV2,
@@ -35,16 +37,28 @@ import {
   undoFlightOutcomeV2,
   undoRescheduleV2,
   clearPredepartureMedicalResultV2,
+  getPlacementV2,
   V2PlacementRecord,
 } from "@/lib/api/v2/placements";
+import { getApplicantV2 } from "@/lib/api/v2/applicants";
 import { ConfirmationModal } from "@/components/ui/ConfirmationModal";
 import { cn } from "@/lib/utils";
+import { useAuth } from "@/components/providers/AuthProvider";
+import {
+  checkAdvanceToTicketedGate,
+  checkConfirmDepartureGate,
+  checkRescheduleGate,
+  isMedical2ExemptForGender,
+  isPlacementCancelled,
+  isPlacementDeparted,
+} from "@/lib/workflow/prerequisites";
 
 interface TicketingDepartureModalProps {
   isOpen: boolean;
   onClose: () => void;
   placement: V2PlacementRecord | null;
   applicantName: string;
+  applicantGender?: string | null;
   initialTab?: "ticket" | "reschedule" | "medical2" | "departure";
   onSuccess?: () => void;
 }
@@ -52,17 +66,50 @@ interface TicketingDepartureModalProps {
 export function TicketingDepartureModal({
   isOpen,
   onClose,
-  placement,
+  placement: placementProp,
   applicantName,
+  applicantGender,
   initialTab = "ticket",
   onSuccess,
 }: TicketingDepartureModalProps) {
   const [activeTab, setActiveTab] = React.useState<"ticket" | "reschedule" | "medical2" | "departure">(initialTab);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
+  const queryClient = useQueryClient();
+  const { authUser, can } = useAuth();
+  const canTicket = can("manageTicketing") || can("createTicket");
+  const canDepart = can("manageTicketing") || can("createDeparture");
+  const canRecordMed2 = can("manageMedical") || can("manageTicketing");
+
+  // The placement as it is now: the row the window was opened from can be minutes old, and every
+  // step here (ticket, Medical 2, departure) changes it.
+  const { data: freshPlacement, refetch: refetchPlacement } = useQuery({
+    queryKey: ["placement", placementProp?.name],
+    queryFn: () => getPlacementV2(placementProp!.name),
+    enabled: isOpen && Boolean(placementProp?.name),
+    staleTime: 0,
+  });
+  const placement = (freshPlacement && freshPlacement.name === placementProp?.name ? freshPlacement : placementProp) as V2PlacementRecord;
+  const { data: fetchedApplicant } = useQuery({
+    queryKey: ["applicant", placement?.applicant],
+    queryFn: () => getApplicantV2(placement!.applicant).catch(() => null),
+    enabled:
+      isOpen &&
+      Boolean(placement?.applicant) &&
+      !applicantGender &&
+      !(placement as any)?.applicant_gender &&
+      !(placement as any)?.gender,
+  });
+  const resolvedGender =
+    applicantGender ??
+    fetchedApplicant?.gender ??
+    (placement as any)?.applicant_gender ??
+    (placement as any)?.gender ??
+    null;
+  const isMed2Exempt = isMedical2ExemptForGender(resolvedGender);
 
   React.useEffect(() => {
-    setActiveTab(initialTab);
-  }, [initialTab, isOpen]);
+    setActiveTab(initialTab === "medical2" && isMed2Exempt ? "departure" : initialTab);
+  }, [initialTab, isOpen, isMed2Exempt]);
 
   // Ticketing Form State
   const [ticketNumber, setTicketNumber] = React.useState(placement?.ticket_number || "");
@@ -86,7 +133,23 @@ export function TicketingDepartureModal({
   const [medical2ExamDate, setMedical2ExamDate] = React.useState(new Date().toISOString().split("T")[0]);
   const [isUnfitConfirmOpen, setIsUnfitConfirmOpen] = React.useState(false);
 
-  if (!placement) return null;
+  // The form shows this placement's saved ticket (the window is mounted once and reused for every row).
+  React.useEffect(() => {
+    if (!isOpen) return;
+    setTicketNumber(placement?.ticket_number || "");
+    setFlightDate(placement?.flight_date || "");
+    setFlightTime((placement as any)?.flight_time || "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, placement?.name, placement?.ticket_number, placement?.flight_date, (placement as any)?.flight_time]);
+
+  // After any change here: this window, the tables and the Undo buttons read the new state.
+  const afterChange = async () => {
+    await refetchPlacement();
+    queryClient.invalidateQueries({ queryKey: ["placement"] });
+    queryClient.invalidateQueries({ queryKey: ["placements"] });
+    queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
+    onSuccess?.();
+  };
 
   const visaDeadline = (placement as any)?.visa_deadline || (placement as any)?.visa_valid_until;
   const visaDeadlineInfo = React.useMemo(() => {
@@ -101,10 +164,22 @@ export function TicketingDepartureModal({
     return { deadline: visaDeadline, diffDays };
   }, [visaDeadline]);
 
+  // After every hook: a hook below an early return runs on some renders only (React's hook order).
+  if (!placement) return null;
+
   // 1. Record Ticket Details
   const handleRecordTicket = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!ticketNumber.trim() || !flightDate) {
+    const ticketGate = checkAdvanceToTicketedGate({
+      placement,
+      ticketNumber,
+      authUser,
+    });
+    if (!ticketGate.allowed) {
+      toast.error("Ticketing Blocked", { description: ticketGate.reason });
+      return;
+    }
+    if (!flightDate) {
       toast.error("Required Fields Missing", { description: "Please provide ticket number and flight date." });
       return;
     }
@@ -122,11 +197,23 @@ export function TicketingDepartureModal({
       if (res?.warning) {
         toast.warning("Warning", { description: res.warning });
       }
-      toast.success("Ticket Details Recorded", {
-        description: res?.message || `Flight details logged for candidate ${applicantName}. Stage moved to Ticketed.`,
-      });
-      onSuccess?.();
-      setActiveTab("medical2");
+      // Saving the ticket does not move the case; Stamped -> Ticketed is its own step.
+      let moved = placement.status !== "Stamped";
+      if (placement.status === "Stamped") {
+        try {
+          await advancePlacementV2(placement.name, "Ticketed");
+          moved = true;
+        } catch (advErr: any) {
+          toast.error("Ticket saved, but the case did not move to Ticketed", { description: advErr?.message });
+        }
+      }
+      if (moved) {
+        toast.success("Ticket Details Recorded", {
+          description: placement.status === "Stamped" ? `Flight details saved for ${applicantName}. Stage moved to Ticketed.` : `Flight details saved for ${applicantName}.`,
+        });
+      }
+      await afterChange();
+      if (moved) setActiveTab(isMed2Exempt ? "departure" : "medical2");
     } catch (err: any) {
       toast.error("Ticketing Failed", {
         description: err?.message || "Failed to record ticket details. Please try again.",
@@ -139,6 +226,18 @@ export function TicketingDepartureModal({
   // 2. Record Flight Reschedule
   const handleRecordReschedule = async (e: React.FormEvent) => {
     e.preventDefault();
+    const rescheduleGate = checkRescheduleGate({
+      placement,
+      ticketNumber: placement?.ticket_number,
+      flightDate: placement?.flight_date,
+      authUser,
+    });
+    if (!rescheduleGate.allowed) {
+      toast.error("Reschedule Blocked", {
+        description: rescheduleGate.reason || "Cannot reschedule flight.",
+      });
+      return;
+    }
     if (!rescheduleDate) {
       toast.error("Required Field Missing", { description: "Please specify the new rescheduled flight date." });
       return;
@@ -164,7 +263,7 @@ export function TicketingDepartureModal({
       toast.success("Flight Reschedule Recorded", {
         description: res?.message || `Flight rescheduled to ${rescheduleDate}.`,
       });
-      onSuccess?.();
+      await afterChange();
       onClose();
     } catch (err: any) {
       toast.error("Reschedule Failed", {
@@ -181,7 +280,7 @@ export function TicketingDepartureModal({
     try {
       await undoRescheduleV2(placement.name);
       toast.success("Reschedule Undone", { description: "Flight details restored to earlier flight." });
-      onSuccess?.();
+      await afterChange();
       onClose();
     } catch (err: any) {
       toast.error("Failed to undo reschedule", { description: err?.message });
@@ -192,11 +291,19 @@ export function TicketingDepartureModal({
 
   // Clear Pre-departure Medical 2 Result (N9)
   const handleClearMedical2 = async () => {
+    if (!canRecordMed2 || isPlacementDeparted(placement) || isPlacementCancelled(placement)) {
+      toast.error("Action Blocked", {
+        description: !canRecordMed2
+          ? "You do not have permission to modify Medical 2."
+          : `Medical 2 cannot be altered once placement is ${placement.status}.`,
+      });
+      return;
+    }
     setIsSubmitting(true);
     try {
       await clearPredepartureMedicalResultV2(placement.name);
       toast.success("Medical 2 Cleared", { description: "Pre-departure medical screening result reset." });
-      onSuccess?.();
+      await afterChange();
       onClose();
     } catch (err: any) {
       toast.error("Failed to clear medical result", { description: err?.message });
@@ -213,7 +320,7 @@ export function TicketingDepartureModal({
       toast.success("Local Return Recorded", {
         description: "Candidate did not board flight. Case remains Ticketed until rescheduled.",
       });
-      onSuccess?.();
+      await afterChange();
       onClose();
     } catch (err: any) {
       toast.error("Failed to record Local return", { description: err?.message });
@@ -241,7 +348,7 @@ export function TicketingDepartureModal({
           ? "Candidate returned within 90 days. A replacement is owed."
           : "Candidate returned 90 days or more after departure. No replacement owed.",
       });
-      onSuccess?.();
+      await afterChange();
       onClose();
     } catch (err: any) {
       toast.error("Failed to record International return", { description: err?.message });
@@ -256,7 +363,7 @@ export function TicketingDepartureModal({
     try {
       await undoFlightOutcomeV2(placement.name);
       toast.success("Flight Outcome Undone");
-      onSuccess?.();
+      await afterChange();
       onClose();
     } catch (err: any) {
       toast.error("Failed to undo flight outcome", { description: err?.message });
@@ -267,13 +374,21 @@ export function TicketingDepartureModal({
 
   // 3. Record Pre-Departure Medical 2
   const executeRecordMedical2 = async () => {
+    if (!canRecordMed2 || isPlacementDeparted(placement) || isPlacementCancelled(placement)) {
+      toast.error("Action Blocked", {
+        description: !canRecordMed2
+          ? "You do not have permission to record Medical 2."
+          : `Medical 2 cannot be altered once placement is ${placement.status}.`,
+      });
+      return;
+    }
     setIsSubmitting(true);
     try {
       const res = await recordPredepartureMedicalResultV2(placement.name, medical2Status, medical2ExamDate);
       toast.success("Medical 2 Recorded", {
         description: res?.message || `Pre-departure medical status set to ${medical2Status}.`,
       });
-      onSuccess?.();
+      await afterChange();
       if (medical2Status === "FIT") {
         setActiveTab("departure");
       } else {
@@ -299,9 +414,15 @@ export function TicketingDepartureModal({
 
   // 4. Finalize Departure
   const handleConfirmDeparture = async () => {
-    if (placement.status !== "Ticketed") {
-      toast.error("Placement Not Ready for Departure", {
-        description: `Current placement stage is "${placement.status}". All clearance steps (LMIS, Te'shir, Embassy) must be completed and flight ticket recorded before advancing to Departed.`,
+    const depGate = checkConfirmDepartureGate({
+      placement,
+      gender: resolvedGender,
+      flightDate: placement?.flight_date || flightDate,
+      authUser,
+    });
+    if (!depGate.allowed) {
+      toast.error("Departure Blocked", {
+        description: depGate.reason || "Departure prerequisites are unmet.",
       });
       return;
     }
@@ -311,7 +432,7 @@ export function TicketingDepartureModal({
       toast.success("Placement Departed", {
         description: res?.message || `Candidate officially Departed. 90-day free-replacement window anchored.`,
       });
-      onSuccess?.();
+      await afterChange();
       onClose();
     } catch (err: any) {
       toast.error("Departure Clearance Failed", {
@@ -390,18 +511,20 @@ export function TicketingDepartureModal({
             <RefreshCw className="h-3.5 w-3.5" />
             Reschedule
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("medical2")}
-            className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition-all ${
-              activeTab === "medical2"
-                ? "bg-indigo-900 text-white dark:bg-indigo-700"
-                : "text-slate-600 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-[#171720]"
-            }`}
-          >
-            <HeartPulse className="h-3.5 w-3.5" />
-            Medical 2 Check
-          </button>
+          {!isMed2Exempt && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("medical2")}
+              className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition-all ${
+                activeTab === "medical2"
+                  ? "bg-indigo-900 text-white dark:bg-indigo-700"
+                  : "text-slate-600 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-[#171720]"
+              }`}
+            >
+              <HeartPulse className="h-3.5 w-3.5" />
+              Medical 2 Check
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setActiveTab("departure")}
@@ -417,8 +540,31 @@ export function TicketingDepartureModal({
         </div>
 
         {/* Tab 1: Ticketing Form */}
-        {activeTab === "ticket" && (
+        {activeTab === "ticket" && (() => {
+          const ticketGate = checkAdvanceToTicketedGate({
+            placement,
+            ticketNumber: ticketNumber || "DUMMY-CHECK",
+                  authUser,
+          });
+          const statusLower = String(placement.status || "").trim().toLowerCase();
+          const isBeforeStamped =
+            statusLower !== "stamped" &&
+            statusLower !== "ticketed" &&
+            statusLower !== "departed" &&
+            statusLower !== "cancelled";
+          return (
           <form onSubmit={handleRecordTicket} className="space-y-4 py-2">
+            {isBeforeStamped && (
+              <div className="p-3 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+                <div className="font-bold flex items-center gap-1.5">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                  <span>Placement is Currently &quot;{placement.status}&quot; (Not Yet Stamped)</span>
+                </div>
+                <p className="text-[11px] leading-relaxed">
+                  {ticketGate.reason}
+                </p>
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">Ticket / E-Ticket Number *</Label>
@@ -473,19 +619,44 @@ export function TicketingDepartureModal({
               <Button
                 type="submit"
                 size="sm"
-                disabled={isSubmitting || !ticketNumber.trim() || !flightDate}
-                className="bg-indigo-900 hover:bg-indigo-950 text-white font-semibold text-xs"
+                disabled={
+                  isSubmitting ||
+                  !canTicket ||
+                  !ticketNumber.trim() ||
+                  !flightDate ||
+                  !checkAdvanceToTicketedGate({ placement, ticketNumber, authUser }).allowed
+                }
+                title={
+                  !checkAdvanceToTicketedGate({ placement, ticketNumber, authUser }).allowed
+                    ? checkAdvanceToTicketedGate({ placement, ticketNumber, authUser }).reason
+                    : undefined
+                }
+                className="bg-indigo-900 hover:bg-indigo-950 text-white font-semibold text-xs disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isSubmitting ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : null}
                 Record Ticket & Advance
               </Button>
             </div>
           </form>
-        )}
+          );
+        })()}
 
         {/* Tab 2: Reschedule Form */}
-        {activeTab === "reschedule" && (
+        {activeTab === "reschedule" && (() => {
+          const rescheduleGate = checkRescheduleGate({
+            placement,
+            ticketNumber: placement?.ticket_number,
+            flightDate: placement?.flight_date,
+            authUser,
+          });
+          return (
           <form onSubmit={handleRecordReschedule} className="space-y-4 py-2">
+            {!rescheduleGate.allowed && (
+              <div className="p-3 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+                <span>{rescheduleGate.reason}</span>
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">New Flight Date *</Label>
@@ -508,14 +679,14 @@ export function TicketingDepartureModal({
               </div>
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">Reschedule Cause *</Label>
-                <select
+                <Select
                   value={rescheduleCause}
                   onChange={(e) => setRescheduleCause(e.target.value as any)}
-                  className="flex h-9 w-full rounded-lg border border-slate-300 dark:border-[#26262d] bg-white dark:bg-[#141418] px-3 py-1.5 text-xs text-slate-900 dark:text-zinc-100"
+                  className="h-9 text-xs"
                 >
                   <option value="Internal">Internal (Agency Responsibility)</option>
                   <option value="Airport">Airport / Airline Cause (Non-Billed)</option>
-                </select>
+                </Select>
               </div>
             </div>
 
@@ -573,8 +744,9 @@ export function TicketingDepartureModal({
                 <Button
                   type="submit"
                   size="sm"
-                  disabled={isSubmitting || !rescheduleDate}
-                  className="bg-indigo-900 hover:bg-indigo-950 text-white font-semibold text-xs"
+                  disabled={isSubmitting || !rescheduleDate || !rescheduleGate.allowed}
+                  title={!rescheduleGate.allowed ? rescheduleGate.reason : undefined}
+                  className="bg-indigo-900 hover:bg-indigo-950 text-white font-semibold text-xs disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isSubmitting ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : null}
                   Confirm Flight Reschedule
@@ -582,30 +754,60 @@ export function TicketingDepartureModal({
               </div>
             </div>
           </form>
-        )}
+          );
+        })()}
 
         {/* Tab 3: Pre-Departure Medical 2 Form */}
         {activeTab === "medical2" && (
+          isMed2Exempt ? (
+            <div className="py-4">
+              <div className="p-3 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30 text-xs text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-2">
+                <div>
+                  <span className="font-bold">Not Required (Male Applicant Exempt)</span>
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5">
+                    Male candidates do not use Pre-Departure Medical 2. Proceed to Final Departure.
+                  </p>
+                </div>
+                <Badge variant="outline" className="border-emerald-400 text-emerald-800 dark:text-emerald-200 shrink-0 text-[10px]">
+                  Not Required
+                </Badge>
+              </div>
+            </div>
+          ) : (
           <form onSubmit={handleRecordMedical2} className="space-y-4 py-2">
             <div className="p-3 rounded-lg border border-indigo-200 dark:border-indigo-900/40 bg-indigo-50/40 dark:bg-indigo-950/20 text-xs space-y-1">
               <div className="font-bold text-indigo-950 dark:text-indigo-300">
                 Pre-Departure Medical 2 Screening (~72h before flight)
               </div>
               <p className="text-slate-600 dark:text-zinc-400 text-[11px]">
-                Final medical fitness screening prior to airport departure. UNFIT status automatically terminates and cancels both the candidate and placement.
+                Final medical fitness screening prior to airport departure. UNFIT holds the case at Ticketed (it is not cancelled) until the result is cleared or the case is dealt with.
               </p>
             </div>
 
+            {isMed2Exempt && (
+              <div className="p-3 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30 text-xs text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-2">
+                <div>
+                  <span className="font-bold">Not Required (Male Applicant Exempt)</span>
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5">
+                    Male candidates are exempt from Pre-Departure Medical 2. You may proceed directly to the Final Departure tab without recording FIT.
+                  </p>
+                </div>
+                <Badge variant="outline" className="border-emerald-400 text-emerald-800 dark:text-emerald-200 shrink-0 text-[10px]">
+                  Not Required
+                </Badge>
+              </div>
+            )}
+
             <div className="space-y-1.5 max-w-xs">
               <Label className="text-xs font-semibold">Medical Result *</Label>
-              <select
+              <Select
                 value={medical2Status}
                 onChange={(e) => setMedical2Status(e.target.value as "FIT" | "UNFIT")}
-                className="flex h-9 w-full rounded-lg border border-slate-300 dark:border-[#26262d] bg-white dark:bg-[#141418] px-3 py-1.5 text-xs text-slate-900 dark:text-zinc-100"
+                className="h-9 text-xs"
               >
                 <option value="FIT">FIT — Clear for Travel</option>
                 <option value="UNFIT">UNFIT — Failed Screening</option>
-              </select>
+              </Select>
             </div>
 
             <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-[#202028]">
@@ -641,6 +843,7 @@ export function TicketingDepartureModal({
               </div>
             </div>
           </form>
+          )
         )}
 
         {/* Tab 4: Final Departure Clearance & Outcomes */}
@@ -658,12 +861,23 @@ export function TicketingDepartureModal({
                 <ol className="list-decimal pl-4 space-y-0.5 text-[11px] text-amber-800 dark:text-amber-300">
                   <li>Complete and finalize all 3 clearance steps (LMIS, Te'shir, and Embassy Visa Stamping).</li>
                   <li>Record flight ticket details in the <strong>Flight Ticketing</strong> tab to transition this placement to <strong>Ticketed</strong>.</li>
-                  <li>Verify that pre-departure Medical 2 is passed (FIT).</li>
+                  <li>
+                    {isMed2Exempt
+                      ? "Pre-departure Medical 2 is Not Required (Male applicant exempt)."
+                      : "Verify that pre-departure Medical 2 is passed (FIT)."}
+                  </li>
                 </ol>
               </div>
             )}
 
-            {placement.status === "Ticketed" && (
+            {placement.status === "Ticketed" && (() => {
+              const depGate = checkConfirmDepartureGate({
+                placement,
+                gender: resolvedGender,
+                flightDate: placement?.flight_date || flightDate,
+                authUser,
+              });
+              return (
               <>
                 <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-900/40 bg-emerald-50/40 dark:bg-emerald-950/20 space-y-2 text-xs">
                   <div className="flex items-center gap-2 font-bold text-emerald-950 dark:text-emerald-300">
@@ -678,13 +892,19 @@ export function TicketingDepartureModal({
                     <li>Anchors the <strong>90-day free-replacement guarantee window</strong> for Foreign Agency complaints.</li>
                     <li>Finalizes the placement pipeline.</li>
                   </ul>
+                  {!depGate.allowed && (
+                    <div className="rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-2.5 text-[11px] font-semibold text-rose-800 dark:text-rose-300">
+                      {depGate.reason}
+                    </div>
+                  )}
                   <div className="pt-2">
                     <Button
                       type="button"
                       size="sm"
                       onClick={handleConfirmDeparture}
-                      disabled={isSubmitting}
-                      className="bg-emerald-900 hover:bg-emerald-950 text-white font-semibold text-xs h-8"
+                      disabled={isSubmitting || !depGate.allowed || !canDepart}
+                      title={!depGate.allowed ? depGate.reason : undefined}
+                      className="bg-emerald-900 hover:bg-emerald-950 text-white font-semibold text-xs h-8 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {isSubmitting ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : <Plane className="h-3.5 w-3.5 mr-1.5" />}
                       Confirm Final Departure
@@ -714,14 +934,15 @@ export function TicketingDepartureModal({
                     variant="outline"
                     size="sm"
                     onClick={handleRecordLocalReturn}
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || !canDepart}
                     className="h-8 text-xs font-semibold text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-800"
                   >
                     Record Local Return
                   </Button>
                 </div>
               </>
-            )}
+              );
+            })()}
 
             {placement.status === "Departed" && (
               <div className="space-y-4">
@@ -818,14 +1039,14 @@ export function TicketingDepartureModal({
           // Handled in executeRecordMedical2
         }
       }}
-      title="Disqualify Candidate (Medical 2 UNFIT)?"
+      title="Record Medical 2 UNFIT?"
       description={
         <span>
-          Warning: Setting Pre-Departure Medical 2 to UNFIT will immediately disqualify{" "}
-          <strong>{applicantName}</strong> from traveling and automatically cancel both the candidate and placement record. This action cannot be undone. Are you sure you want to proceed?
+          Setting Pre-Departure Medical 2 to UNFIT will place{" "}
+          <strong>{applicantName}</strong> on hold at Ticketed and block departure until a passing FIT result is recorded or cleared. Confirm recording UNFIT?
         </span>
       }
-      confirmLabel="Confirm UNFIT Disqualification"
+      confirmLabel="Confirm UNFIT Hold"
       cancelLabel="Go Back"
       variant="danger"
       isLoading={isSubmitting}

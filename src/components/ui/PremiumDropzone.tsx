@@ -6,7 +6,6 @@ import {
   FileText,
   Camera,
   User,
-  Video,
   FileSpreadsheet,
   Trash2,
   Crop,
@@ -15,18 +14,21 @@ import {
   Loader2,
   Eye,
   RefreshCw,
-  Film,
   FileUp,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { getFileDownloadUrl, getFileInfoV2 } from "@/lib/api/v2/documents";
+
+// A stored file is named by its ID (file_ + 20 hex). The ID is never shown; its name is looked up.
+const FILE_ID_RE = /^file_[0-9a-f]{20}$/;
+const fileNameCache = new Map<string, string>();
 
 export type DropzoneVariant =
   | "passport"
   | "portrait"
   | "full_body"
-  | "video"
   | "document"
   | "spreadsheet"
   | "compact";
@@ -80,7 +82,8 @@ export function PremiumDropzone({
   const [isHovered, setIsHovered] = React.useState(false);
   const [dragError, setDragError] = React.useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
-  const [isVideoPlaying, setIsVideoPlaying] = React.useState(false);
+  const [imageError, setImageError] = React.useState(false);
+  const [, setNamesLoaded] = React.useState(0);
 
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const dragCounterRef = React.useRef(0);
@@ -94,25 +97,24 @@ export function PremiumDropzone({
       case "portrait":
       case "full_body":
         return "image/png, image/jpeg, image/jpg, image/webp";
-      case "video":
-        return "video/mp4, video/webm, video/quicktime, video/*";
       case "spreadsheet":
         return ".csv, text/csv";
       case "document":
       case "compact":
       default:
-        return ".pdf, image/png, image/jpeg, image/webp";
+        return ".pdf, .docx, .doc, .odt, .rtf, .txt, image/png, image/jpeg, image/jpg, image/webp, application/pdf, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/msword";
     }
   }, [accept, variant]);
 
   // Compute preview URL whenever value changes
   React.useEffect(() => {
+    setImageError(false);
     if (!value) {
       setPreviewUrl(null);
       return;
     }
     if (typeof value === "string") {
-      setPreviewUrl(value);
+      setPreviewUrl(getFileDownloadUrl(value));
     } else if (value instanceof File) {
       const url = URL.createObjectURL(value);
       setPreviewUrl(url);
@@ -120,16 +122,63 @@ export function PremiumDropzone({
     }
   }, [value]);
 
-  // Extract display file name & size
+  // Extract display file name & size - never displays raw technical file IDs to users
+  // A stored file's name comes from the server.
+  const storedId = typeof value === "string" && FILE_ID_RE.test(value.trim()) ? value.trim() : "";
+  const nameIsId = Boolean(fileName && FILE_ID_RE.test(fileName));
+  const needsName = Boolean(storedId) && (!fileName || nameIsId);
+  React.useEffect(() => {
+    if (!needsName || fileNameCache.has(storedId)) return;
+    let live = true;
+    getFileInfoV2([storedId]).then((info) => {
+      const name = info?.[storedId]?.name;
+      if (name) fileNameCache.set(storedId, name);
+      if (live) setNamesLoaded((n) => n + 1);
+    });
+    return () => {
+      live = false;
+    };
+  }, [needsName, storedId]);
+  const storedName = storedId ? fileNameCache.get(storedId) || "" : "";
+
   const displayFileName = React.useMemo(() => {
-    if (fileName) return fileName;
+    if (fileName && !nameIsId) return fileName;
+    if (storedName) return storedName;
     if (value instanceof File) return value.name;
     if (typeof value === "string") {
-      const parts = value.split("/");
-      return parts[parts.length - 1] || "Uploaded File";
+      const s = value.trim();
+      const parts = s.split("/");
+      const lastPart = parts[parts.length - 1] || "";
+      // Strip any query parameters
+      const cleanName = lastPart.split("?")[0].split("#")[0];
+
+      // If the cleanName is a technical file ID (e.g. starts with "file_" or is a hash without extension),
+      // provide a human-readable fallback based on the component's variant.
+      const isFileId =
+        cleanName.startsWith("file_") ||
+        s.includes("file_id=") ||
+        (!cleanName.includes(".") && cleanName.length >= 12);
+
+      if (isFileId) {
+        switch (variant) {
+          case "passport":
+            return "Passport Scan";
+          case "portrait":
+            return "Passport Photo";
+          case "full_body":
+            return "Full Body Photo";
+          case "spreadsheet":
+            return "Bank Statement CSV";
+          case "document":
+          case "compact":
+          default:
+            return label || "Attached Document";
+        }
+      }
+      return cleanName || "Uploaded File";
     }
     return "";
-  }, [fileName, value]);
+  }, [fileName, nameIsId, storedName, value, variant, label]);
 
   const displayFileSize = React.useMemo(() => {
     if (fileSize !== undefined) {
@@ -150,13 +199,9 @@ export function PremiumDropzone({
     (file: File) => {
       setDragError(null);
 
-      // Check file size (500MB for video per Oct 21 backend spec, 20MB for everything else unless explicitly specified)
-      const isVideo = variant === "video";
-      const effectiveMaxSizeMB = isVideo
-        ? 500
-        : maxSizeMB !== undefined && maxSizeMB > 0 && isFinite(maxSizeMB)
-        ? maxSizeMB
-        : 20;
+      // Check file size (20MB unless explicitly specified)
+      const effectiveMaxSizeMB =
+        maxSizeMB !== undefined && maxSizeMB > 0 && isFinite(maxSizeMB) ? maxSizeMB : 20;
       const maxBytes = effectiveMaxSizeMB * 1024 * 1024;
       if (file.size > maxBytes) {
         setDragError(`File exceeds ${effectiveMaxSizeMB}MB limit`);
@@ -294,17 +339,6 @@ export function PremiumDropzone({
             </div>
           </div>
         );
-      case "video":
-        return (
-          <div className="relative flex items-center justify-center">
-            <div className="h-14 w-16 rounded-xl border border-rose-500/30 bg-rose-50/50 dark:bg-rose-950/40 flex flex-col items-center justify-center shadow-xs transition-transform group-hover:scale-105">
-              <Film className="h-7 w-7 text-rose-700 dark:text-rose-400" />
-            </div>
-            <div className="absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full bg-rose-800 text-white shadow-md">
-              <Video className="h-3.5 w-3.5" />
-            </div>
-          </div>
-        );
       case "spreadsheet":
         return (
           <div className="relative flex items-center justify-center">
@@ -346,8 +380,6 @@ export function PremiumDropzone({
         return "Upload Passport Photo";
       case "full_body":
         return "Upload Full Body Photo";
-      case "video":
-        return "Upload Video Interview";
       case "spreadsheet":
         return "Upload Bank Statement CSV";
       case "compact":
@@ -367,37 +399,56 @@ export function PremiumDropzone({
         return "Standard 35x45mm ID photo (up to 20MB)";
       case "full_body":
         return "Full-length standing photo (up to 20MB)";
-      case "video":
-        return "MP4, WebM, or MOV video (up to 500MB)";
       case "spreadsheet":
         return "CSV with date, reference & amount (up to 20MB)";
       case "compact":
-        return "PDF or image (up to 20MB)";
+        return "PDF, Word (.docx, .doc), or image (up to 20MB)";
       case "document":
       default:
-        return "PDF, PNG, JPG or WebP (up to 20MB)";
+        return "PDF, Word (.docx, .doc), or image (up to 20MB)";
     }
   }, [description, variant]);
 
-  const isImagePreview =
-    previewUrl &&
-    variant !== "video" &&
-    (variant === "passport" ||
-      variant === "portrait" ||
-      variant === "full_body" ||
-      (!/\.(pdf|csv|mp4|webm|mov|m4v)(\?.*)?$/i.test(previewUrl)));
+  const detectedType = React.useMemo(() => {
+    if (value instanceof File) {
+      if (value.type.startsWith("image/")) return "image";
+      if (value.type === "application/pdf" || value.name.toLowerCase().endsWith(".pdf")) return "document";
+      if (value.type.includes("csv") || value.name.toLowerCase().endsWith(".csv")) return "spreadsheet";
+      if (
+        value.type.includes("word") ||
+        value.name.toLowerCase().endsWith(".docx") ||
+        value.name.toLowerCase().endsWith(".odt") ||
+        value.name.toLowerCase().endsWith(".doc")
+      ) {
+        return "document";
+      }
+    }
 
-  const isVideoPreview =
-    previewUrl &&
-    (variant === "video" ||
-      /\.(mp4|webm|mov|m4v|ogg|ogv)(\?.*)?$/i.test(previewUrl) ||
-      (typeof previewUrl === "string" && previewUrl.includes("video")));
+    const checkStr = `${fileName || ""} ${displayFileName || ""} ${typeof value === "string" ? value : ""}`.toLowerCase();
+    if (/\.(jpg|jpeg|png|webp|gif|bmp|svg)(\?.*)?$/i.test(checkStr) || checkStr.includes(".jpg") || checkStr.includes(".jpeg") || checkStr.includes(".png") || checkStr.includes(".webp")) {
+      return "image";
+    }
+    if (/\.(pdf|docx|odt|doc|txt|rtf)(\?.*)?$/i.test(checkStr) || checkStr.includes(".pdf") || checkStr.includes(".docx") || checkStr.includes(".odt")) {
+      return "document";
+    }
+    if (/\.(csv|xls|xlsx)(\?.*)?$/i.test(checkStr) || checkStr.includes(".csv")) {
+      return "spreadsheet";
+    }
 
-  const isDocumentPreview =
-    previewUrl && (previewUrl.endsWith(".pdf") || variant === "document" || variant === "compact");
+    // Default by variant
+    if (variant === "portrait" || variant === "full_body") return "image";
+    if (variant === "spreadsheet") return "spreadsheet";
+    if (variant === "document" || variant === "compact") return "document";
+    if (variant === "passport") return "image";
 
-  const isSpreadsheetPreview =
-    previewUrl && (previewUrl.endsWith(".csv") || variant === "spreadsheet");
+    return "document";
+  }, [value, fileName, displayFileName, variant]);
+
+  const isImagePreview = Boolean(previewUrl && detectedType === "image");
+  const isSpreadsheetPreview = Boolean(previewUrl && detectedType === "spreadsheet");
+  const isDocumentPreview = Boolean(
+    previewUrl && (detectedType === "document" || (!isImagePreview && !isSpreadsheetPreview))
+  );
 
   return (
     <div
@@ -517,15 +568,28 @@ export function PremiumDropzone({
                   variant === "document" && "h-40 w-full max-w-sm"
                 )}
               >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={previewUrl}
-                  alt={displayFileName || "Preview"}
-                  className={cn(
-                    "h-full w-full object-contain transition-transform duration-300 group-hover/img:scale-105",
-                    variant === "full_body" && "object-cover"
-                  )}
-                />
+                {imageError ? (
+                  <div className="flex flex-col items-center justify-center p-3 text-center text-slate-400 dark:text-zinc-500">
+                    <Camera className="h-8 w-8 stroke-[1.5] mb-1 opacity-60 text-slate-400" />
+                    <span className="text-[10px] font-medium text-slate-600 dark:text-zinc-300">
+                      {displayFileName || "Attached Photo"}
+                    </span>
+                    <span className="text-[9px] text-slate-400 dark:text-zinc-500 mt-0.5">
+                      Preview unavailable
+                    </span>
+                  </div>
+                ) : (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    src={previewUrl}
+                    alt={displayFileName || "Preview"}
+                    onError={() => setImageError(true)}
+                    className={cn(
+                      "h-full w-full object-contain transition-transform duration-300 group-hover/img:scale-105",
+                      variant === "full_body" && "object-cover"
+                    )}
+                  />
+                )}
                 {/* Floating Quick Action Overlay */}
                 <div className="absolute inset-0 bg-slate-950/40 backdrop-blur-xs opacity-0 group-hover/img:opacity-100 transition-opacity flex items-center justify-center gap-2">
                   <a
@@ -563,42 +627,7 @@ export function PremiumDropzone({
               </div>
             )}
 
-            {/* 2. Video Preview */}
-            {isVideoPreview && (
-              <div
-                className="relative w-full max-w-lg rounded-xl overflow-hidden border border-slate-200 dark:border-[#22222a] bg-black shadow-md flex flex-col items-center"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <video
-                  src={previewUrl}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  className="w-full max-h-[260px] sm:max-h-[300px] object-contain bg-black"
-                  onPlay={() => setIsVideoPlaying(true)}
-                  onPause={() => setIsVideoPlaying(false)}
-                />
-                <div className="w-full px-3 py-1.5 bg-slate-900/95 border-t border-slate-800 flex items-center justify-between text-xs text-slate-300">
-                  <span className="flex items-center gap-1.5 font-medium text-[11px] text-emerald-400">
-                    <Film className="h-3.5 w-3.5" />
-                    Candidate Video Interview
-                  </span>
-                  {typeof previewUrl === "string" && (
-                    <a
-                      href={previewUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(e) => e.stopPropagation()}
-                      className="text-[11px] text-slate-300 hover:text-white flex items-center gap-1 transition-colors"
-                    >
-                      <Eye className="h-3 w-3" /> Full Size
-                    </a>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* 3. Document / Spreadsheet / PDF Preview */}
+            {/* 2. Document / Spreadsheet / PDF Preview */}
             {(isDocumentPreview || isSpreadsheetPreview) && !isImagePreview && (
               <div className="flex items-center gap-3 p-3 rounded-xl bg-white dark:bg-[#1a1a22] border border-slate-200/80 dark:border-[#262630] shadow-xs w-full max-w-md">
                 <div

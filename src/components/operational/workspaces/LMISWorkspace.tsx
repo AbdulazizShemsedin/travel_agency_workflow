@@ -16,18 +16,21 @@ import {
   Edit3,
   FileDown,
   Puzzle,
+  Upload,
+  History,
 } from "lucide-react";
+import { LmisBulkImportModal } from "../LmisBulkImportModal";
 import { OperationalColumn, WorkspaceApplicantRow } from "@/types/workspace";
 import { OperationalTable } from "../OperationalTable";
 import {
   ExcelTextInput,
   ExcelSelect,
-  ExcelDateInput,
 } from "../ExcelCellComponents";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -40,22 +43,34 @@ import { cn } from "@/lib/utils";
 import { hasAnyV2Role } from "@/lib/auth/v2Roles";
 import {
   startClearanceStepV2,
-  completeClearanceStepV2,
   rejectClearanceStepV2,
   reassignClearanceStepV2,
   recordPoliceAsharaV2,
   reopenClearanceStepV2,
   setLmisStatusV2,
   LMIS_WORKING_STATUSES,
+  LMIS_SELECTABLE_WORKING_STATUSES,
   LMIS_REJECTION_REASONS,
+  setStepRemarksV2,
 } from "@/lib/api/v2/clearance";
-import { updateApplicantForLmisV2, updateApplicantV2 } from "@/lib/api/v2/applicants";
+import {
+  updateApplicantForLmisV2,
+  toClientCocStatus,
+  toBackendCocStatus,
+  CLIENT_COC_STATUS_OPTIONS,
+} from "@/lib/api/v2/applicants";
 import { updatePlacementForLmisV2 } from "@/lib/api/v2/placements";
 import { renderCvPdfV2 } from "@/lib/api/v2/cv";
 import { sendApplicantToExtension } from "@/lib/extensionBridge";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { UndoLastStepButton } from "@/components/ui/UndoLastStepButton";
+import { MedicalBadge } from "@/components/ui/MedicalBadge";
+import {
+  checkClearanceOperationGate,
+  isClearanceStepTerminal,
+  isKuwaitCountry,
+} from "@/lib/workflow/prerequisites";
 
 interface LMISWorkspaceProps {
   data: WorkspaceApplicantRow[];
@@ -75,7 +90,7 @@ export function LMISWorkspace({
   onCorridorChange,
 }: LMISWorkspaceProps) {
   const queryClient = useQueryClient();
-  const { authUser, roles } = useAuth();
+  const { authUser, roles, can } = useAuth();
 
   const authUserV2 = authUser
     ? {
@@ -105,9 +120,9 @@ export function LMISWorkspace({
       ["manager", "agency admin"].includes(String(r).trim().toLowerCase())
     );
 
-  const canEdit =
-    isAdmin ||
-    hasAnyV2Role(authUserV2, ["Saudi LMIS", "Kuwait LMIS", "Clearance Officer"]);
+  const canEdit = can("editLms");
+
+
 
   const isKuwait = Boolean(
     corridorFilter.toLowerCase() === "kuwait" ||
@@ -126,7 +141,7 @@ export function LMISWorkspace({
   const [modalNationalId, setModalNationalId] = React.useState("");
   const [modalEmergencyName, setModalEmergencyName] = React.useState("");
   const [modalEmergencyPhone, setModalEmergencyPhone] = React.useState("");
-  const [modalCocStatus, setModalCocStatus] = React.useState("Not Started");
+  const [modalCocStatus, setModalCocStatus] = React.useState("No COC");
   const [modalEmployee, setModalEmployee] = React.useState("");
   const [modalOtherStatus, setModalOtherStatus] = React.useState("");
   const [modalTakenByAgency, setModalTakenByAgency] = React.useState("");
@@ -148,6 +163,10 @@ export function LMISWorkspace({
   const [policeAsharaDate, setPoliceAsharaDate] = React.useState("");
   const [policeAsharaStatus, setPoliceAsharaStatus] = React.useState<string>("Pending");
   const [policeAsharaRemark, setPoliceAsharaRemark] = React.useState("");
+
+  // Bulk LMIS Contracts Import Modal state
+  const [bulkImportOpen, setBulkImportOpen] = React.useState(false);
+  const [bulkImportTab, setBulkImportTab] = React.useState<"import" | "history">("import");
 
   // Reopen Step Modal state
   const [isReopenModalOpen, setIsReopenModalOpen] = React.useState(false);
@@ -206,7 +225,7 @@ export function LMISWorkspace({
         ""
     );
     setModalCocStatus(
-      editingRow.cocStatus || (editingRow.applicant as any)?.coc_status || "Not Started"
+      toClientCocStatus(editingRow.cocStatus || (editingRow.applicant as any)?.coc_status) || "No COC"
     );
     setModalEmployee(lms?.assigned_officer || lms?.employee || "");
     setModalOtherStatus(lms?.lmis_other_status || "");
@@ -243,12 +262,12 @@ export function LMISWorkspace({
     }
   };
 
-  // In-cell quick update helper: Remark (Applicant.remarks)
-  const handleUpdateRemark = async (applicantId: string, remark: string) => {
+  // In-cell quick update helper: Remark (the LMIS step's remark)
+  const handleUpdateRemark = async (row: WorkspaceApplicantRow, remark: string) => {
     try {
-      await updateApplicantV2(applicantId, {
-        remarks: remark,
-      });
+      const stepName = row.lms?.name;
+      if (!stepName) throw new Error("No clearance step found for this candidate.");
+      await setStepRemarksV2(stepName, remark.trim());
       toast.success("Remark saved");
       await queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
       await queryClient.invalidateQueries({ queryKey: ["applicants"] });
@@ -259,8 +278,37 @@ export function LMISWorkspace({
     }
   };
 
+  const getLmisGate = React.useCallback(
+    (row: WorkspaceApplicantRow, action: "start" | "update" | "complete" = "update") => {
+      const dest = row.destinationCountry || (isKuwait ? "Kuwait" : "Saudi Arabia");
+      const canonicalStep = isKuwaitCountry(dest) ? "Kuwait LMIS" : "LMIS Clearance";
+      return checkClearanceOperationGate({
+        action,
+        stepType: canonicalStep,
+        destinationCountry: dest,
+        placement: row.plc,
+        applicant: row.applicant,
+        step: row.lms,
+        allSteps: [row.lms, row.injaz, row.embassy].filter(Boolean) as any[],
+        authUser,
+      });
+    },
+    [authUser, isKuwait]
+  );
+
   // In-cell quick update helper: LMIS clearance step status
   const handleUpdateStatus = async (row: WorkspaceApplicantRow, newStatus: string) => {
+    if (newStatus === "ISSUED" || newStatus === "Issued") {
+      toast.error("Manual Issued transition disabled", {
+        description: "LMIS status Issued can only be assigned through 'Import Issued Records from LMIS'.",
+      });
+      return;
+    }
+    const gate = getLmisGate(row, "update");
+    if (!gate.allowed) {
+      toast.error("Action Blocked", { description: gate.reason });
+      throw new Error(gate.reason || "Prerequisites not satisfied");
+    }
     if (row.lmisStatus === "ISSUED") {
       toast.error("An issued step cannot be relabelled.");
       return;
@@ -306,6 +354,11 @@ export function LMISWorkspace({
 
   const handleConfirmOther = async () => {
     if (!otherRow) return;
+    const gate = getLmisGate(otherRow, "update");
+    if (!gate.allowed) {
+      toast.error("Action Blocked", { description: gate.reason });
+      return;
+    }
     if (!otherStatusText.trim()) {
       toast.error("Please enter a custom status description.");
       return;
@@ -341,6 +394,11 @@ export function LMISWorkspace({
 
   const handleConfirmRejection = async () => {
     if (!rejectionRow) return;
+    const gate = getLmisGate(rejectionRow, "update");
+    if (!gate.allowed) {
+      toast.error("Action Blocked", { description: gate.reason });
+      return;
+    }
     if (selectedRejectionReasons.length === 0) {
       toast.error("Please select at least one rejection reason.");
       return;
@@ -372,30 +430,6 @@ export function LMISWorkspace({
     }
   };
 
-  // In-cell quick update helper: Issue Date
-  const handleUpdateIssueDate = async (row: WorkspaceApplicantRow, newDate: string) => {
-    const stepName = row.clearanceStepName || row.lms?.name;
-    if (!stepName) {
-      toast.error("No active LMIS clearance step found for candidate.");
-      throw new Error("No active LMIS clearance step found");
-    }
-
-    try {
-      await completeClearanceStepV2(
-        stepName,
-        row.laborId || undefined,
-        undefined,
-        newDate || undefined
-      );
-      toast.success("Issued date updated");
-      await queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
-      onRefresh();
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to update issue date");
-      throw err;
-    }
-  };
-
   // Modal Save Mutation
   const modalSaveMutation = useMutation({
     mutationFn: async () => {
@@ -406,17 +440,22 @@ export function LMISWorkspace({
         editingRow.placementStatus === "Departed" ||
         editingRow.ticketStatus === "Departed";
       const isStepTerminal =
-        ["Issued", "Complete", "Completed", "Stamped", "Rejected", "Cancelled"].includes(
-          stepStatus || ""
-        ) || isRowDeparted;
+        isClearanceStepTerminal(editingRow.lms, editingRow.lms?.step_type, editingRow.destinationCountry) ||
+        isRowDeparted;
+
+      const opGate = getLmisGate(editingRow, "update");
+      if (!opGate.allowed && !isStepTerminal) {
+        throw new Error(opGate.reason || "Cannot update LMIS clearance step.");
+      }
+      if (!canEdit) {
+        throw new Error("Permission Denied: You do not have permission to edit LMIS records.");
+      }
+      if (isRowDeparted || ["Rejected", "Cancelled"].includes(stepStatus || "")) {
+        throw new Error("Step or placement is terminal and cannot be edited without reopening.");
+      }
 
       // 1. Scoped narrow LMIS fields (strictly no insurance/lmis payment/coc exam date)
-      const cleanCoc =
-        modalCocStatus === "Passed"
-          ? "Issued"
-          : ["Pending", "Issued", "Not Started"].includes(modalCocStatus)
-          ? modalCocStatus
-          : "Not Started";
+      const cleanCoc = toBackendCocStatus(modalCocStatus);
       const cleanLabor = modalLaborRefNo.trim();
       const safeLabor =
         cleanLabor && !cleanLabor.toUpperCase().startsWith("APP-")
@@ -461,13 +500,7 @@ export function LMISWorkspace({
       // 3. Step status update
       if (stepName && !isRowDeparted) {
         if (editingRow.lmisStatus === "ISSUED") {
-          // Terminal Issued step: data corrections only
-          await completeClearanceStepV2(
-            stepName,
-            safeLabor,
-            undefined,
-            modalIssuedOn || undefined
-          );
+          // Set by the LMIS Contracts import; the Labor ID above is all that can be corrected.
         } else if (modalStatus === "REJECTED") {
           if (modalRejectionReasons.length === 0) {
             throw new Error("At least one rejection reason is required when LMIS status is REJECTED.");
@@ -494,15 +527,8 @@ export function LMISWorkspace({
             modalTakenByPhone.trim() || undefined
           );
         } else if (modalStatus === "ISSUED") {
-          await setLmisStatusV2(
-            stepName,
-            "ISSUED",
-            undefined,
-            safeLabor,
-            modalIssuedOn || undefined,
-            undefined,
-            modalTakenByAgency.trim() || undefined,
-            modalTakenByPhone.trim() || undefined
+          throw new Error(
+            "LMIS status Issued can only be assigned through 'Import Issued Records from LMIS'."
           );
         } else if (modalStatus && modalStatus !== "Pending") {
           await setLmisStatusV2(
@@ -693,26 +719,26 @@ export function LMISWorkspace({
       editable: true,
       cell: (row) => (
         <ExcelSelect
-          value={row.cocStatus || (row.applicant as any)?.coc_status || "Not Started"}
+          value={toClientCocStatus(row.cocStatus || (row.applicant as any)?.coc_status) || "No COC"}
           disabled={!canEdit}
           options={[
             {
-              value: "Not Started",
-              label: "Not Started",
+              value: "No COC",
+              label: "No COC",
               badgeClass: "bg-slate-100 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300",
             },
             {
-              value: "Pending",
-              label: "Pending",
+              value: "On process",
+              label: "On process",
               badgeClass: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300",
             },
             {
-              value: "Issued",
-              label: "Issued",
+              value: "Have COC",
+              label: "Have COC",
               badgeClass: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300",
             },
           ]}
-          onSave={(val) => handleUpdateApplicantField(row.applicantId, { coc_status: val })}
+          onSave={(val) => handleUpdateApplicantField(row.applicantId, { coc_status: toBackendCocStatus(val) })}
         />
       ),
     },
@@ -748,34 +774,13 @@ export function LMISWorkspace({
       width: "90px",
       align: "center",
       isReadOnly: true,
-      cell: (row) => {
-        const raw = (row.medicalStatus || "").toUpperCase().trim();
-        const isFit =
-          raw === "FIT" ||
-          raw === "PASSED" ||
-          (raw.includes("FIT") && !raw.includes("UNFIT"));
-        const isUnfit = raw === "UNFIT" || raw === "FAILED";
-
-        if (isFit) {
-          return (
-            <Badge className="bg-emerald-600 hover:bg-emerald-600 text-white font-bold text-[10px]">
-              FIT
-            </Badge>
-          );
-        }
-        if (isUnfit) {
-          return (
-            <Badge className="bg-rose-600 hover:bg-rose-600 text-white font-bold text-[10px]">
-              UNFIT
-            </Badge>
-          );
-        }
-        return (
-          <Badge className="bg-amber-500/20 text-amber-800 dark:text-amber-300 font-bold text-[10px] border border-amber-300 dark:border-amber-700">
-            Pending
-          </Badge>
-        );
-      },
+      cell: (row) => (
+        <MedicalBadge
+          medicalCurrent={row.medicalCurrent}
+          fallbackStatus={row.medicalStatus}
+          size="sm"
+        />
+      ),
     },
     {
       id: "status",
@@ -786,9 +791,16 @@ export function LMISWorkspace({
       editable: true,
       cell: (row) => {
         const isIssued = (row.lmisStatus || "").toUpperCase() === "ISSUED";
+        if (isIssued) {
+          return (
+            <Badge className="bg-emerald-600 text-white font-semibold text-[10px] border-0">
+              ISSUED
+            </Badge>
+          );
+        }
         const isPending = !row.lmisStatus || row.lmisStatus === "Pending";
         const options = [
-          ...(isPending || !LMIS_WORKING_STATUSES.includes(row.lmisStatus as any)
+          ...(isPending || !LMIS_SELECTABLE_WORKING_STATUSES.includes(row.lmisStatus as any)
             ? [
                 {
                   value: "Pending",
@@ -797,22 +809,21 @@ export function LMISWorkspace({
                 },
               ]
             : []),
-          ...LMIS_WORKING_STATUSES.map((st) => ({
+          ...LMIS_SELECTABLE_WORKING_STATUSES.map((st) => ({
             value: st,
             label: st,
             badgeClass:
-              st === "ISSUED"
-                ? "bg-emerald-600 text-white font-semibold text-[10px]"
-                : st === "REJECTED"
+              st === "REJECTED"
                 ? "bg-rose-600 text-white font-semibold text-[10px]"
                 : "bg-slate-700 text-white font-semibold text-[10px]",
           })),
         ];
 
+        const rowGate = getLmisGate(row, "update");
         return (
           <ExcelSelect
             value={row.lmisStatus || "Pending"}
-            disabled={!canEdit || isIssued}
+            disabled={!canEdit || !rowGate.allowed}
             options={options}
             onSave={(val) => handleUpdateStatus(row, val)}
           />
@@ -872,13 +883,10 @@ export function LMISWorkspace({
       header: "ISSUE DATE",
       accessorKey: "issueDate",
       width: "125px",
-      editable: true,
       cell: (row) => (
-        <ExcelDateInput
-          value={row.issueDate}
-          disabled={!canEdit}
-          onSave={(val) => handleUpdateIssueDate(row, val)}
-        />
+        <span className="font-mono text-xs text-slate-500 dark:text-zinc-400" title="Set by the LMIS Contracts import">
+          {row.issueDate || "—"}
+        </span>
       ),
     },
     {
@@ -889,10 +897,10 @@ export function LMISWorkspace({
       editable: true,
       cell: (row) => (
         <ExcelTextInput
-          value={row.remark}
+          value={row.lmisRemark || ""}
           disabled={!canEdit}
           placeholder="Add remark..."
-          onSave={(val) => handleUpdateRemark(row.applicantId, val)}
+          onSave={(val) => handleUpdateRemark(row, val)}
         />
       ),
     },
@@ -981,8 +989,49 @@ export function LMISWorkspace({
     },
   ];
 
+  const lmisHeaderActions = canEdit ? (
+    <div className="flex items-center gap-2">
+      <Button
+        type="button"
+        size="sm"
+        onClick={() => {
+          setBulkImportTab("import");
+          setBulkImportOpen(true);
+        }}
+        className="h-8 px-3 text-xs font-semibold bg-emerald-800 hover:bg-emerald-900 text-white gap-1.5 shadow-2xs cursor-pointer"
+        title="Bulk import Issued records extracted from Ethiopian LMIS Contracts table"
+      >
+        <Upload className="h-3.5 w-3.5" />
+        <span>Import Issued Records from LMIS</span>
+      </Button>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          setBulkImportTab("history");
+          setBulkImportOpen(true);
+        }}
+        className="h-8 px-2.5 text-xs font-semibold gap-1.5 border-slate-200 dark:border-zinc-700"
+        title="View previous bulk LMIS Contracts import batches"
+      >
+        <History className="h-3.5 w-3.5 text-slate-500" />
+        <span>Import History</span>
+      </Button>
+    </div>
+  ) : undefined;
+
   return (
     <>
+      {canEdit && (
+        <div className="mb-3 rounded-xl border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/50 dark:bg-emerald-950/20 px-4 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
+          <div className="text-slate-700 dark:text-zinc-300">
+            <strong className="text-emerald-900 dark:text-emerald-300">LMIS Follow-up Bulk Issued Import:</strong>{" "}
+            Applicants appearing in the Ethiopian LMIS <strong>Contracts</strong> table are processed together via{" "}
+            <strong>Import Issued Records from LMIS</strong>. Current LMIS <strong>Issued</strong> status is displayed read-only.
+          </div>
+        </div>
+      )}
       <OperationalTable
         title="LMIS / Labor Market Information System"
         subtitle="Ministry of Labor quota clearance, COC credentials, and document compliance."
@@ -994,6 +1043,14 @@ export function LMISWorkspace({
         onRefresh={onRefresh}
         corridorFilter={corridorFilter}
         onCorridorChange={onCorridorChange}
+        extraHeaderActions={lmisHeaderActions}
+      />
+
+      <LmisBulkImportModal
+        open={bulkImportOpen}
+        onOpenChange={setBulkImportOpen}
+        initialTab={bulkImportTab}
+        onImportCompleted={onRefresh}
       />
 
       {/* ------------------------------------------------------------- */}
@@ -1061,53 +1118,61 @@ export function LMISWorkspace({
 
               <div className="space-y-1">
                 <Label className="text-xs font-semibold">COC Status</Label>
-                <select
-                  value={modalCocStatus}
+                <Select
+                  value={toClientCocStatus(modalCocStatus) || "No COC"}
                   onChange={(e) => setModalCocStatus(e.target.value)}
-                  className="w-full h-8 px-2 text-xs border rounded-md bg-white dark:bg-[#15151a] font-medium"
+                  className="h-8 text-xs font-medium"
                 >
-                  <option value="Not Started">Not Started</option>
-                  <option value="Pending">Pending</option>
-                  <option value="Issued">Issued</option>
-                </select>
+                  {CLIENT_COC_STATUS_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </Select>
               </div>
 
               <div className="space-y-1">
                 <Label className="text-xs font-semibold">LMIS Working Status</Label>
-                <select
-                  value={modalStatus}
-                  onChange={(e) => setModalStatus(e.target.value)}
-                  disabled={editingRow?.lmisStatus === "ISSUED"}
-                  className="w-full h-8 px-2 text-xs border rounded-md bg-white dark:bg-[#15151a] font-bold"
-                >
-                  <option value="Pending">Pending</option>
-                  {LMIS_WORKING_STATUSES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
-                {editingRow?.lmisStatus === "ISSUED" && (
+                {editingRow?.lmisStatus === "ISSUED" ? (
+                  <div className="h-8 px-2.5 rounded-md border border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30 flex items-center justify-between text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                    <span>✓ ISSUED</span>
+                    <span className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400">Read-only</span>
+                  </div>
+                ) : (
+                  <Select
+                    value={modalStatus}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setModalStatus(nextVal);
+                      if (nextVal !== "OTHER") {
+                        setModalOtherStatus("");
+                      }
+                    }}
+                    allowOther
+                    otherOptionValue="OTHER"
+                    customValue={modalOtherStatus}
+                    onCustomValueChange={setModalOtherStatus}
+                    otherPlaceholder="Custom status (max 140 chars)"
+                    className="h-8 text-xs font-bold"
+                  >
+                    <option value="Pending">Pending</option>
+                    {LMIS_SELECTABLE_WORKING_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+                {editingRow?.lmisStatus === "ISSUED" ? (
                   <p className="text-[10px] text-amber-600 mt-0.5">
                     An issued step cannot be relabelled.
                   </p>
+                ) : (
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    Issued status is assigned exclusively via bulk LMIS Contracts import.
+                  </p>
                 )}
               </div>
-
-              {modalStatus === "OTHER" && (
-                <div className="space-y-1 sm:col-span-2">
-                  <Label className="text-xs font-semibold text-violet-700">
-                    Custom Status Description * (up to 140 characters)
-                  </Label>
-                  <Input
-                    maxLength={140}
-                    value={modalOtherStatus}
-                    onChange={(e) => setModalOtherStatus(e.target.value)}
-                    placeholder="Enter custom working status..."
-                    className="h-8 text-xs border-violet-300 focus:border-violet-600"
-                  />
-                </div>
-              )}
 
               {["NO FILE & TAKEN", "HAVE FILE & TAKEN", "TAKEN"].includes(modalStatus) && (
                 <div className="grid grid-cols-2 gap-2 sm:col-span-2 p-2.5 rounded-lg border border-slate-200 dark:border-[#26262f] bg-slate-50/50 dark:bg-[#15151a]">
@@ -1200,9 +1265,10 @@ export function LMISWorkspace({
                 <Input
                   type="date"
                   value={modalIssuedOn}
-                  onChange={(e) => setModalIssuedOn(e.target.value)}
+                  disabled
                   className="h-8 text-xs"
                 />
+                <p className="text-[10px] text-slate-500">Set by the LMIS Contracts import.</p>
               </div>
 
               {modalStatus === "REJECTED" && (
@@ -1266,16 +1332,16 @@ export function LMISWorkspace({
                   </div>
                   <div>
                     <Label className="text-[11px]">Ashara Status</Label>
-                    <select
+                    <Select
                       value={policeAsharaStatus}
                       onChange={(e) => setPoliceAsharaStatus(e.target.value)}
-                      className="w-full h-7 px-2 text-xs border rounded-md bg-white dark:bg-[#15151a]"
+                      className="h-7 text-xs"
                     >
                       <option value="Pending">Pending</option>
                       <option value="Scheduled">Scheduled</option>
                       <option value="Completed">Completed</option>
                       <option value="Failed">Failed (Disqualified)</option>
-                    </select>
+                    </Select>
                   </div>
                 </div>
               </div>
@@ -1312,7 +1378,15 @@ export function LMISWorkspace({
               <Button
                 type="button"
                 size="sm"
-                disabled={modalSaveMutation.isPending}
+                disabled={
+                  modalSaveMutation.isPending ||
+                  !canEdit ||
+                  Boolean(
+                    editingRow &&
+                    !getLmisGate(editingRow, "update").allowed &&
+                    !isClearanceStepTerminal(editingRow.lms, editingRow.lms?.step_type, editingRow.destinationCountry)
+                  )
+                }
                 onClick={() => modalSaveMutation.mutate()}
                 className="h-8 px-4 text-xs font-semibold bg-emerald-800 hover:bg-emerald-900 text-white shadow-xs"
               >
@@ -1335,14 +1409,14 @@ export function LMISWorkspace({
           <div className="space-y-3 py-2 text-xs">
             <div className="space-y-1">
               <Label className="text-xs font-semibold">Target Status</Label>
-              <select
+              <Select
                 value={reopenTargetStatus}
                 onChange={(e) => setReopenTargetStatus(e.target.value as any)}
-                className="w-full h-8 px-2 text-xs border rounded-md bg-white dark:bg-[#15151a]"
+                className="h-8 text-xs"
               >
                 <option value="In Progress">In Progress</option>
                 <option value="Pending">Pending</option>
-              </select>
+              </Select>
             </div>
             <div className="space-y-1">
               <Label className="text-xs font-semibold">Audit Reason *</Label>

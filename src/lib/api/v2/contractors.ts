@@ -2,11 +2,11 @@
  * V2 Foreign Contractor & Agency API
  * 
  * Authoritative Backend Endpoints:
- * - POST /api/method/agency_tracking.contractor_api.list_contractors
- * - POST /api/method/agency_tracking.contractor_api.create_contractor
+ * - POST /api/method/agency_tracking.api.contractor.read?op=list_contractors
+ * - POST /api/method/agency_tracking.api.contractor.write?op=create_contractor
  */
 
-import { requestV2 } from "./client";
+import { requestV2, ApiV2Error } from "./client";
 
 export interface V2ContractorCommissionRate {
   name?: string;
@@ -23,9 +23,6 @@ export interface V2ContractorRecord {
   contractor_name: string;
   company_name?: string;
   country: string;
-  user?: string;
-  user_email?: string;
-  user_first_name?: string;
   communication_manager?: string;
   contact_person?: string;
   phone?: string;
@@ -49,8 +46,6 @@ export interface V2CreateContractorPayload {
   contractor_name?: string;
   company_name?: string;
   country?: string;
-  user_email?: string;
-  user_first_name?: string;
   communication_manager?: string;
   contact_person?: string;
   phone?: string;
@@ -83,7 +78,7 @@ export async function listContractorsV2(
 ): Promise<V2ContractorRecord[] | { data: V2ContractorRecord[]; total_count: number }> {
   const filtersParam = typeof filters === "object" ? JSON.stringify(filters) : filters;
   const result = await requestV2<any>(
-    "/api/method/agency_tracking.contractor_api.list_contractors",
+    "/api/method/agency_tracking.api.contractor.read?op=list_contractors",
     {
       method: "POST",
       body: {
@@ -112,71 +107,39 @@ export async function listContractorsV2(
 }
 
 /**
- * Registers a new foreign agency and creates its linked portal user.
+ * Registers a new partner agency (internal directory record; no portal login user).
  */
 export async function createContractorV2(
   payload: V2CreateContractorPayload
 ): Promise<{ name?: string; contractor_name?: string; company_name?: string; message?: string; [key: string]: any }> {
+  if (!payload.country || !payload.country.trim()) {
+    throw new ApiV2Error("Destination country is required to register a foreign agency.", 400);
+  }
+
+  const trimmedEmail = (payload.email || "").trim().toLowerCase();
+  const trimmedContactPerson = (payload.contact_person || "").trim();
   const result = await requestV2<any>(
-    "/api/method/agency_tracking.contractor_api.create_contractor",
+    "/api/method/agency_tracking.api.contractor.write?op=create_contractor",
     {
       method: "POST",
       body: {
-        contractor_name: payload.contractor_name || payload.company_name || "New Agency",
-        country: payload.country || "Saudi Arabia",
-        user_email: payload.user_email || payload.email || `agency_${Date.now()}@agency.com`,
-        user_first_name: payload.user_first_name || payload.contact_person || "Agency Contact",
+        contractor_name: payload.contractor_name || payload.company_name,
+        country: payload.country.trim(),
+        ...(trimmedEmail ? { email: trimmedEmail } : {}),
+        ...(trimmedContactPerson ? { contact_person: trimmedContactPerson } : {}),
         ...(payload.communication_manager ? { communication_manager: payload.communication_manager } : {}),
+        ...(payload.notes?.trim() ? { notes: payload.notes.trim() } : {}),
+        ...(payload.phone?.trim() ? { phone: payload.phone.trim() } : {}),
+        ...(payload.whatsapp?.trim() ? { whatsapp: payload.whatsapp.trim() } : {}),
       },
     }
   );
-
-  const contractorName = result?.name || payload.contractor_name || payload.company_name;
-  const userEmail = result?.user || payload.user_email || payload.email;
-
-  // Persist telephone & notes on Contractor and phone & mobile_no on User so phone info appears when editing
-  try {
-    const contractorUpdates: Record<string, any> = {};
-    if (payload.phone) contractorUpdates.telephone = payload.phone;
-    if (payload.telephone) contractorUpdates.telephone = payload.telephone;
-    if (payload.notes) contractorUpdates.notes = payload.notes;
-
-    if (contractorName && Object.keys(contractorUpdates).length > 0) {
-      await requestV2("/api/method/frappe.client.set_value", {
-        method: "POST",
-        body: {
-          doctype: "Contractor",
-          name: contractorName,
-          fieldname: contractorUpdates,
-        },
-      });
-    }
-
-    if (userEmail && (payload.phone || payload.whatsapp || payload.contact_person)) {
-      const userUpdates: Record<string, any> = {};
-      if (payload.phone) userUpdates.phone = payload.phone;
-      if (payload.whatsapp) userUpdates.mobile_no = payload.whatsapp;
-      if (payload.contact_person) userUpdates.first_name = payload.contact_person;
-
-      await requestV2("/api/method/frappe.client.set_value", {
-        method: "POST",
-        body: {
-          doctype: "User",
-          name: userEmail,
-          fieldname: userUpdates,
-        },
-      });
-    }
-  } catch (extraErr) {
-    console.warn("[createContractorV2] Warning updating extra contact info:", extraErr);
-  }
 
   return result;
 }
 
 /**
- * Updates an existing Contractor record and its linked foreign agency contact details
- * via the dedicated whitelisted contractor_api.update_contractor endpoint.
+ * Updates an existing Contractor record via contractor.write?op=update_contractor.
  */
 export async function updateContractorV2(
   name: string,
@@ -190,25 +153,24 @@ export async function updateContractorV2(
     whatsapp?: string;
     email?: string;
     notes?: string;
-    user?: string;
     [key: string]: any;
   }
 ): Promise<any> {
   return await requestV2(
-    "/api/method/agency_tracking.contractor_api.update_contractor",
+    "/api/method/agency_tracking.api.contractor.write?op=update_contractor",
     {
       method: "POST",
       body: {
         name,
         contractor_name: payload.contractor_name || payload.company_name,
-        company_name: payload.company_name,
         country: payload.country,
-        contact_person: payload.contact_person,
-        communication_manager: payload.communication_manager,
-        phone: payload.phone,
-        whatsapp: payload.whatsapp,
-        email: payload.email,
-        notes: payload.notes,
+        ...(payload.contact_person !== undefined ? { contact_person: payload.contact_person.trim() } : {}),
+        ...(payload.communication_manager !== undefined ? { communication_manager: payload.communication_manager } : {}),
+        ...(payload.phone !== undefined ? { phone: payload.phone } : {}),
+        ...(payload.whatsapp !== undefined ? { whatsapp: payload.whatsapp.trim() } : {}),
+        ...(payload.email !== undefined ? { email: payload.email.trim().toLowerCase() } : {}),
+        // Staff notes (blank clears them).
+        ...(payload.notes !== undefined ? { notes: payload.notes ?? "" } : {}),
         ...(payload.batch_mode !== undefined ? { batch_mode: payload.batch_mode } : {}),
         ...(payload.batch_threshold !== undefined ? { batch_threshold: payload.batch_threshold } : {}),
       },
@@ -222,11 +184,10 @@ export async function updateContractorV2(
  */
 export async function getContractorV2(name: string): Promise<V2ContractorRecord | null> {
   const result = await requestV2<any>(
-    "/api/method/agency_tracking.contractor_api.get_contractor",
+    "/api/method/agency_tracking.api.contractor.read?op=get_contractor",
     {
       method: "POST",
       body: {
-        contractor_name: name,
         name,
       },
     }
@@ -259,11 +220,11 @@ export async function updateContractorBatchConfigV2(
     body.batch_mode = config.batch_mode;
   }
   if (config.batch_threshold !== undefined) {
-    body.batch_threshold = config.batch_threshold;
+    body.batch_threshold = Math.max(1, parseInt(String(config.batch_threshold), 10) || 10);
   }
 
   const res = await requestV2(
-    "/api/method/agency_tracking.contractor_api.update_contractor",
+    "/api/method/agency_tracking.api.contractor.write?op=update_contractor",
     {
       method: "POST",
       body,
@@ -288,7 +249,7 @@ export async function getCommissionRatesV2(
 ): Promise<V2ContractorCommissionRate[]> {
   try {
     const result = await requestV2<V2ContractorCommissionRate[] | { message: V2ContractorCommissionRate[] }>(
-      "/api/method/agency_tracking.contractor_api.get_commission_rates",
+      "/api/method/agency_tracking.api.contractor.read?op=get_commission_rates",
       {
         method: "POST",
         body: { contractor },
@@ -324,7 +285,6 @@ export async function getCommissionRatesV2(
  * Authoritative Backend Endpoint: contractor_api.set_commission_rates
  * Roles: Manager, Admin, Finance Manager, Registrar, System Manager
  * Note: This is a full replacement, not a merge. Always send the complete desired table.
- * Falls back to persisting via frappe.client.save on Contractor DocType if the endpoint is not yet enabled on the server.
  */
 function normalizeRateCurrency(currency: string | undefined, country: string): string {
   const allowed = ["SAR", "KWD", "USD", "ETB", "AED", "QAR"];
@@ -367,7 +327,7 @@ export async function setCommissionRatesV2(
 
   try {
     const result = await requestV2<V2ContractorCommissionRate[] | { message: V2ContractorCommissionRate[] }>(
-      "/api/method/agency_tracking.contractor_api.set_commission_rates",
+      "/api/method/agency_tracking.api.contractor.write?op=set_commission_rates",
       {
         method: "POST",
         body: {

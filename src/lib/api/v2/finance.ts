@@ -2,33 +2,34 @@
  * V2 Finance & Commission Lifecycle API
  * 
  * Authoritative Backend Endpoints:
- * - POST /api/method/agency_tracking.finance_api.log_stage_expense
- * - POST /api/method/agency_tracking.finance_api.log_stage_income
- * - POST /api/method/agency_tracking.finance_api.approve_transaction
- * - POST /api/method/agency_tracking.finance_api.reject_transaction
- * - POST /api/method/agency_tracking.finance_api.void_transaction
- * - POST /api/method/agency_tracking.finance_api.get_fx_rate
- * - POST /api/method/agency_tracking.finance_api.set_fx_rate
- * - POST /api/method/agency_tracking.finance_api.get_owed_commissions
- * - POST /api/method/agency_tracking.finance_api.create_commission_batch
- * - POST /api/method/agency_tracking.finance_api.get_batch_invoice_pdf
- * - POST /api/method/agency_tracking.finance_api.upload_batch_payment_proof
- * - POST /api/method/agency_tracking.finance_api.settle_batch_items
- * - POST /api/method/agency_tracking.finance_api.settle_batch
- * - POST /api/method/agency_tracking.finance_api.trigger_early_commission_accrual
- * - POST /api/method/agency_tracking.reconciliation_api.upload_bank_statement
- * - POST /api/method/agency_tracking.reconciliation_api.manually_match_line
- * - POST /api/method/agency_tracking.report_api.get_employee_financial_report
- * - POST /api/method/agency_tracking.report_api.get_pending_approval_queue
+ * - POST /api/method/agency_tracking.api.transaction.write?op=log_stage_expense
+ * - POST /api/method/agency_tracking.api.transaction.write?op=log_stage_income
+ * - POST /api/method/agency_tracking.api.transaction.write?op=approve_transaction
+ * - POST /api/method/agency_tracking.api.transaction.write?op=reject_transaction
+ * - POST /api/method/agency_tracking.api.transaction.write?op=void_transaction
+ * - POST /api/method/agency_tracking.api.settings.read?op=get_fx_rate
+ * - POST /api/method/agency_tracking.api.settings.write?op=set_fx_rate
+ * - POST /api/method/agency_tracking.api.transaction.read?op=get_owed_commissions
+ * - POST /api/method/agency_tracking.api.batch.write?op=create_commission_batch
+ * - POST /api/method/agency_tracking.api.batch.read?op=get_batch_invoice_pdf
+ * - POST /api/method/agency_tracking.api.batch.write?op=upload_batch_payment_proof
+ * - POST /api/method/agency_tracking.api.batch.write?op=settle_batch_items
+ * - POST /api/method/agency_tracking.api.batch.write?op=settle_batch
+ * - POST /api/method/agency_tracking.api.transaction.write?op=trigger_early_commission_accrual
+ * - POST /api/method/agency_tracking.api.reconciliation.write?op=upload_bank_statement
+ * - POST /api/method/agency_tracking.api.reconciliation.write?op=manually_match_line
+ * - POST /api/method/agency_tracking.api.report.read?op=get_employee_financial_report
+ * - POST /api/method/agency_tracking.api.report.read?op=get_pending_approval_queue
  */
 
 import { requestV2 } from "./client";
+import { cleanFileId } from "./documents";
 
 export type V2SupportedCurrency = "SAR" | "KWD" | "USD" | "ETB" | "AED" | "QAR";
 
 export interface V2TransactionRecord {
   name: string;
-  transaction_type: "Expense" | "Income";
+  transaction_type: "Expense" | "Income" | "Commission" | string;
   amount: number;
   currency: V2SupportedCurrency;
   status: "Pending" | "Approved" | "Rejected" | "Voided";
@@ -46,15 +47,24 @@ export interface V2TransactionRecord {
 
 export interface V2OwedCommissionItem {
   name: string;
+  transaction?: string;
   transaction_name?: string;
+  placement?: string;
   applicant?: string;
   applicant_name?: string;
   full_name?: string;
+  passport_number?: string;
+  target_job?: string;
   contractor?: string;
   contractor_name?: string;
   amount: number;
+  amount_original?: number;
   currency: V2SupportedCurrency;
+  currency_original?: V2SupportedCurrency;
+  write_off_original?: number;
+  net_amount_original?: number;
   accrual_date?: string;
+  creation?: string;
   destination_country?: string;
   status?: string;
   [key: string]: any;
@@ -67,13 +77,31 @@ export interface V2CommissionBatchItem {
   placement?: string;
   applicant?: string;
   applicant_name?: string;
+  full_name?: string;
+  passport_number?: string;
   amount: number;
   amount_original?: number;
   amount_birr?: number;
   currency: string;
+  status?: "Pending" | "Paid" | "Released" | string;
   payment_reference?: string;
   settled?: number | boolean;
   settlement_date?: string;
+  bank_statement_line?: string;
+  write_off_original?: number;
+  net_amount_original?: number;
+  [key: string]: any;
+}
+
+export interface V2CommissionWriteOffRow {
+  name: string;
+  amount_original: number;
+  currency_original: string;
+  reason: string;
+  write_off_date?: string;
+  status: "Approved" | "Voided" | string;
+  commission_batch_request?: string | null;
+  commission_transaction?: string;
   [key: string]: any;
 }
 
@@ -84,12 +112,14 @@ export interface V2CommissionBatchWriteOff {
   amount_birr?: number;
   reason?: string;
   transaction?: string;
+  commission_transaction?: string;
   write_off_date?: string;
   write_off_amount?: number;
   write_off_amount_original?: number;
   write_off_amount_birr?: number;
   write_off_reason?: string;
   write_off_transaction?: string;
+  status?: string;
   [key: string]: any;
 }
 
@@ -155,7 +185,7 @@ export async function logStageExpenseV2(
     : undefined;
 
   return requestV2(
-    "/api/method/agency_tracking.finance_api.log_stage_expense",
+    "/api/method/agency_tracking.api.transaction.write?op=log_stage_expense",
     {
       method: "POST",
       body: {
@@ -187,7 +217,7 @@ export async function logStageIncomeV2(
     : undefined;
 
   return requestV2(
-    "/api/method/agency_tracking.finance_api.log_stage_income",
+    "/api/method/agency_tracking.api.transaction.write?op=log_stage_income",
     {
       method: "POST",
       body: {
@@ -209,7 +239,7 @@ export async function approveTransactionV2(
   transactionName: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.finance_api.approve_transaction",
+    "/api/method/agency_tracking.api.transaction.write?op=approve_transaction",
     {
       method: "POST",
       body: { transaction_name: transactionName },
@@ -225,7 +255,7 @@ export async function rejectTransactionV2(
   rejectionReason: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.finance_api.reject_transaction",
+    "/api/method/agency_tracking.api.transaction.write?op=reject_transaction",
     {
       method: "POST",
       body: {
@@ -244,7 +274,7 @@ export async function voidTransactionV2(
   voidReason: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.finance_api.void_transaction",
+    "/api/method/agency_tracking.api.transaction.write?op=void_transaction",
     {
       method: "POST",
       body: {
@@ -263,7 +293,7 @@ export async function getFxRateV2(
   asOfDate?: string
 ): Promise<{ rate?: number; currency: string; message?: any }> {
   return requestV2(
-    "/api/method/agency_tracking.finance_api.get_fx_rate",
+    "/api/method/agency_tracking.api.settings.read?op=get_fx_rate",
     {
       method: "POST",
       body: {
@@ -283,7 +313,7 @@ export async function setFxRateV2(
   rateDate?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.finance_api.set_fx_rate",
+    "/api/method/agency_tracking.api.settings.write?op=set_fx_rate",
     {
       method: "POST",
       body: {
@@ -310,7 +340,7 @@ export async function getOwedCommissionsV2(
   if (currency) body.currency = currency;
 
   const result = await requestV2<V2OwedCommissionItem[] | { items?: V2OwedCommissionItem[] }>(
-    "/api/method/agency_tracking.finance_api.get_owed_commissions",
+    "/api/method/agency_tracking.api.transaction.read?op=get_owed_commissions",
     {
       method: "POST",
       body,
@@ -334,14 +364,14 @@ export async function createCommissionBatchV2(
   includeUnpaidFromPrevious?: boolean
 ): Promise<V2CommissionBatch> {
   const result = await requestV2<V2CommissionBatch | { message: V2CommissionBatch }>(
-    "/api/method/agency_tracking.finance_api.create_commission_batch",
+    "/api/method/agency_tracking.api.batch.write?op=create_commission_batch",
     {
       method: "POST",
       body: {
         contractor,
         destination_country: destinationCountry,
         ...(transactionNames && transactionNames.length > 0
-          ? { transaction_names: JSON.stringify(transactionNames) }
+          ? { transaction_names: transactionNames }
           : {}),
         ...(currency ? { currency } : {}),
         ...(typeof requestedAdvanceAmount === "number" ? { requested_advance_amount: requestedAdvanceAmount } : {}),
@@ -368,7 +398,7 @@ export async function getOwedCommissionsByCurrencyV2(
   if (destinationCountry) body.destination_country = destinationCountry;
 
   const result = await requestV2<any>(
-    "/api/method/agency_tracking.finance_api.get_owed_commissions_by_currency",
+    "/api/method/agency_tracking.api.transaction.read?op=get_owed_commissions_by_currency",
     {
       method: "POST",
       body,
@@ -438,7 +468,7 @@ export async function listTransactionsV2(
   if (filters?.withTotal) body.with_total = filters.withTotal;
 
   const result = await requestV2<any>(
-    "/api/method/agency_tracking.finance_api.list_transactions",
+    "/api/method/agency_tracking.api.transaction.read?op=list_transactions",
     {
       method: "POST",
       body,
@@ -462,54 +492,42 @@ export async function listTransactionsV2(
 }
 
 /**
- * Lists Commission Batch Requests from the system.
+ * Lists Commission Batches from the system using authoritative endpoint.
+ * Authoritative Backend Endpoint: finance_api.list_commission_batches (New October 2026)
+ * Roles: Finance Manager / Admin
  */
 export async function listCommissionBatchesV2(
-  filters?: Record<string, any>
+  filters?: {
+    contractor?: string;
+    status?: string;
+    destination_country?: string;
+    [key: string]: any;
+  }
 ): Promise<V2CommissionBatch[]> {
-  const result = await requestV2<any[]>("/api/method/frappe.client.get_list", {
-    method: "POST",
-    body: {
-      doctype: "Commission Batch Request",
-      fields: JSON.stringify([
-        "name",
-        "title",
-        "contractor",
-        "destination_country",
-        "currency",
-        "status",
-        "advance_amount",
-        "advance_reference",
-        "advance_received_on",
-        "balance_due_birr",
-        "settled_on",
-        "settlement_reference",
-        "owner",
-        "creation",
-        "modified",
-      ]),
-      filters: filters ? JSON.stringify(filters) : undefined,
-      order_by: "creation desc",
-      limit_page_length: 50,
-    },
-  });
-  if (!Array.isArray(result)) return [];
-  return result.map((b: any) => {
-    // Virtual fields (total_amount_original, total_amount_birr, advance_amount_birr, etc.)
-    // are not permitted in frappe.client.get_list. The full doc (with virtuals) is fetched
-    // separately via getCommissionBatchV2 when a batch is selected.
-    // For the list view, approximate total from real DB columns:
-    //   balance_due_birr + advance_amount = total_amount_birr (from docs: balance_due_birr = total − advance)
-    const advanceAmt = Number(b.advance_amount ?? 0) || 0;
-    const balanceDue = Number(b.balance_due_birr ?? 0) || 0;
-    const derivedTotal = advanceAmt + balanceDue;
-    return {
+  try {
+    const res = await requestV2<any>(
+      "/api/method/agency_tracking.api.batch.read?op=list_commission_batches",
+      {
+        method: "POST",
+        body: {
+          ...(filters?.contractor ? { contractor: filters.contractor } : {}),
+          ...(filters?.status ? { status: filters.status } : {}),
+          ...(filters?.destination_country ? { destination_country: filters.destination_country } : {}),
+        },
+      }
+    );
+    const payload = (res && "message" in res && (res as any).message) ? (res as any).message : res;
+    const rawList = Array.isArray(payload) ? payload : (payload && Array.isArray(payload.batches)) ? payload.batches : [];
+    return rawList.map((b: any) => ({
       ...b,
       contractor_name: b.contractor_name || b.contractor,
-      total_amount: derivedTotal,
+      total_amount: b.total_amount_birr ?? b.total_amount ?? 0,
       currency: b.currency || "ETB",
-    };
-  });
+    }));
+  } catch (err: any) {
+    // Honest error propagation
+    throw err;
+  }
 }
 
 /**
@@ -518,48 +536,36 @@ export async function listCommissionBatchesV2(
 export async function getCommissionBatchV2(
   batchName: string
 ): Promise<V2CommissionBatch | null> {
-  try {
-    const res = await requestV2<any>(
-      "/api/method/agency_tracking.finance_api.get_commission_batch",
-      {
-        method: "POST",
-        body: { batch_name: batchName },
-      }
-    );
-    const batch = res && "name" in res ? res : res?.message;
-    if (batch) {
-      if (Array.isArray(batch.items_detail) && batch.items_detail.length > 0) {
-        const detailByItem = new Map<string, any>(
-          batch.items_detail.map((d: any) => [String(d.item || d.transaction), d])
-        );
-        batch.items = (batch.items || []).map((it: any) => {
-          const key = String(it.name || it.transaction || "");
-          const d = detailByItem.get(key) || detailByItem.get(String(it.transaction || "")) || {};
-          return {
-            ...it,
-            applicant: d.applicant || it.applicant,
-            applicant_name: d.full_name || it.applicant_name,
-            full_name: d.full_name || it.full_name,
-            placement: d.placement || it.placement,
-            amount_original: d.amount_original ?? it.amount_original,
-            amount_birr: d.amount_birr ?? it.amount_birr,
-          };
-        });
-      }
-      return batch as V2CommissionBatch;
+  const res = await requestV2<any>(
+    "/api/method/agency_tracking.api.batch.read?op=get_commission_batch",
+    {
+      method: "POST",
+      body: { batch_name: batchName },
     }
-  } catch (err) {
-    console.warn("[finance_api.get_commission_batch] failed, falling back to frappe.client.get:", err);
+  );
+  const batch = res && "name" in res ? res : res?.message;
+  if (batch) {
+    if (Array.isArray(batch.items_detail) && batch.items_detail.length > 0) {
+      const detailByItem = new Map<string, any>(
+        batch.items_detail.map((d: any) => [String(d.item || d.transaction), d])
+      );
+      batch.items = (batch.items || []).map((it: any) => {
+        const key = String(it.name || it.transaction || "");
+        const d = detailByItem.get(key) || detailByItem.get(String(it.transaction || "")) || {};
+        return {
+          ...it,
+          applicant: d.applicant || it.applicant,
+          applicant_name: d.full_name || it.applicant_name,
+          full_name: d.full_name || it.full_name,
+          placement: d.placement || it.placement,
+          amount_original: d.amount_original ?? it.amount_original,
+          amount_birr: d.amount_birr ?? it.amount_birr,
+        };
+      });
+    }
+    return batch as V2CommissionBatch;
   }
-
-  const result = await requestV2<any>("/api/method/frappe.client.get", {
-    method: "POST",
-    body: {
-      doctype: "Commission Batch Request",
-      name: batchName,
-    },
-  });
-  return result || null;
+  return null;
 }
 
 /**
@@ -567,7 +573,7 @@ export async function getCommissionBatchV2(
  */
 export async function getBatchInvoicePdfV2(batchName: string): Promise<Blob> {
   return requestV2<Blob>(
-    "/api/method/agency_tracking.finance_api.get_batch_invoice_pdf",
+    "/api/method/agency_tracking.api.batch.read?op=get_batch_invoice_pdf",
     {
       method: "POST",
       body: { batch_name: batchName },
@@ -583,8 +589,9 @@ export async function getBatchInvoicePdfV2(batchName: string): Promise<Blob> {
  */
 export async function uploadBatchPaymentProofV2(
   batchName: string,
-  fileUrl: string
+  fileIdOrUrl: string
 ): Promise<{ matched_items: string[]; unmatched_names: string[]; [key: string]: any }> {
+  const cleanId = cleanFileId(fileIdOrUrl);
   const result = await requestV2<{
     message?: {
       matched_items?: string[];
@@ -594,12 +601,12 @@ export async function uploadBatchPaymentProofV2(
     unmatched_names?: string[];
     [key: string]: any;
   }>(
-    "/api/method/agency_tracking.finance_api.upload_batch_payment_proof",
+    "/api/method/agency_tracking.api.batch.write?op=upload_batch_payment_proof",
     {
       method: "POST",
       body: {
         batch_name: batchName,
-        file_url: fileUrl,
+        file_id: cleanId,
       },
     }
   );
@@ -619,11 +626,11 @@ export async function settleBatchItemsV2(
   itemNames: string[]
 ): Promise<{ message?: any; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.finance_api.settle_batch_items",
+    "/api/method/agency_tracking.api.batch.write?op=settle_batch_items",
     {
       method: "POST",
       body: {
-        item_names: JSON.stringify(itemNames),
+        item_names: itemNames,
       },
     }
   );
@@ -639,11 +646,11 @@ export async function unsettleBatchItemsV2(
   reason?: string
 ): Promise<{ message?: any; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.finance_api.unsettle_batch_items",
+    "/api/method/agency_tracking.api.batch.write?op=unsettle_batch_items",
     {
       method: "POST",
       body: {
-        item_names: JSON.stringify(itemNames),
+        item_names: itemNames,
         ...(reason ? { reason } : {}),
       },
     }
@@ -658,7 +665,7 @@ export async function settleBatchV2(
   settlementReference: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.finance_api.settle_batch",
+    "/api/method/agency_tracking.api.batch.write?op=settle_batch",
     {
       method: "POST",
       body: {
@@ -679,7 +686,7 @@ export async function undoBatchAdvanceV2(
   batchName: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.finance_api.undo_batch_advance",
+    "/api/method/agency_tracking.api.batch.write?op=undo_batch_advance",
     {
       method: "POST",
       body: { batch_name: batchName },
@@ -701,7 +708,7 @@ export async function writeOffBatchV2(
   writeOffDate?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.finance_api.write_off_batch",
+    "/api/method/agency_tracking.api.batch.write?op=write_off_batch",
     {
       method: "POST",
       body: {
@@ -721,12 +728,12 @@ export interface V2MoneySettings {
 
 /**
  * Fetches the system-wide money configuration (whether Birr conversion is enabled).
- * Endpoint: POST /api/method/agency_tracking.finance_api.get_money_settings
+ * Endpoint: POST /api/method/agency_tracking.api.settings.read?op=get_money_settings
  */
 export async function getMoneySettingsV2(): Promise<V2MoneySettings> {
   try {
     const res = await requestV2<V2MoneySettings | { message?: V2MoneySettings }>(
-      "/api/method/agency_tracking.finance_api.get_money_settings",
+      "/api/method/agency_tracking.api.settings.read?op=get_money_settings",
       { method: "POST" }
     );
     const data = res && "birr_conversion" in res ? res : (res as any)?.message;
@@ -742,7 +749,7 @@ export async function getMoneySettingsV2(): Promise<V2MoneySettings> {
 
 /**
  * Dedicated endpoint to retrieve a batch's write-off history.
- * Method: POST /api/method/agency_tracking.finance_api.list_batch_write_offs
+ * Method: POST /api/method/agency_tracking.api.batch.read?op=list_batch_write_offs
  * Param: batch_name
  * Returns: [{ amount_original, amount_birr, reason, transaction, write_off_date }, ...]
  */
@@ -750,7 +757,7 @@ export async function listBatchWriteOffsV2(
   batchName: string
 ): Promise<V2CommissionBatchWriteOff[]> {
   const res = await requestV2<V2CommissionBatchWriteOff[] | { message?: V2CommissionBatchWriteOff[] }>(
-    "/api/method/agency_tracking.finance_api.list_batch_write_offs",
+    "/api/method/agency_tracking.api.batch.read?op=list_batch_write_offs",
     {
       method: "POST",
       body: { batch_name: batchName },
@@ -771,11 +778,11 @@ export async function releaseUnpaidItemsV2(
   itemNames: string[]
 ): Promise<{ message?: string; released_count?: number; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.finance_api.release_unpaid_items",
+    "/api/method/agency_tracking.api.batch.write?op=release_unpaid_items",
     {
       method: "POST",
       body: {
-        item_names: Array.isArray(itemNames) ? JSON.stringify(itemNames) : itemNames,
+        item_names: Array.isArray(itemNames) ? itemNames : JSON.parse(String(itemNames || "[]")),
       },
     }
   );
@@ -788,7 +795,7 @@ export async function triggerEarlyCommissionAccrualV2(
   placementName: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.finance_api.trigger_early_commission_accrual",
+    "/api/method/agency_tracking.api.transaction.write?op=trigger_early_commission_accrual",
     {
       method: "POST",
       body: { placement_name: placementName },
@@ -797,18 +804,127 @@ export async function triggerEarlyCommissionAccrualV2(
 }
 
 /**
- * Uploads a bank statement CSV for automatic line-to-batch matching.
+ * Adds workers' commissions to an existing Commission Batch Request.
+ * Authoritative Backend Endpoint: finance_api.add_workers_to_batch (New October 2026)
+ * Roles: Finance Manager, Admin
+ * Accepts workers who are owed, not on any batch, in the batch's currency, and not waiting for an exchange rate.
+ * Write-offs come with them, and batch total, balance, and invoice update.
  */
-export async function uploadBankStatementV2(
-  fileUrl: string,
-  currency?: string
-): Promise<{ message?: string; matched?: number; unmatched?: number; [key: string]: any }> {
-  return await requestV2(
-    "/api/method/agency_tracking.reconciliation_api.upload_bank_statement",
+export async function addWorkersToBatchV2(
+  batchName: string,
+  commissionNames: string[]
+): Promise<V2CommissionBatch> {
+  const result = await requestV2<V2CommissionBatch | { message?: V2CommissionBatch }>(
+    "/api/method/agency_tracking.api.batch.write?op=add_workers_to_batch",
     {
       method: "POST",
       body: {
-        file_url: fileUrl,
+        batch_name: batchName,
+        commission_names: Array.isArray(commissionNames) ? commissionNames : [commissionNames],
+      },
+    }
+  );
+  const batch = (result && "name" in result) ? result : (result as any)?.message || result;
+  return batch as V2CommissionBatch;
+}
+
+/**
+ * Takes workers off an existing Commission Batch Request.
+ * Authoritative Backend Endpoint: finance_api.remove_workers_from_batch (New October 2026)
+ * Roles: Finance Manager, Admin
+ * Removed worker returns to owed list with their write-offs. A paid worker cannot be removed.
+ * Returns { released_items, affected_batches }.
+ */
+export async function removeWorkersFromBatchV2(
+  batchName: string,
+  commissionNames: string[]
+): Promise<{ released_items: string[]; affected_batches: string[]; [key: string]: any }> {
+  const result = await requestV2<{
+    released_items?: string[];
+    affected_batches?: string[];
+    message?: any;
+    [key: string]: any;
+  }>(
+    "/api/method/agency_tracking.api.batch.write?op=remove_workers_from_batch",
+    {
+      method: "POST",
+      body: {
+        batch_name: batchName,
+        commission_names: Array.isArray(commissionNames) ? commissionNames : [commissionNames],
+      },
+    }
+  );
+  const payload = result?.message || result;
+  return {
+    released_items: Array.isArray(payload.released_items) ? payload.released_items : [],
+    affected_batches: Array.isArray(payload.affected_batches) ? payload.affected_batches : [],
+    ...payload,
+  };
+}
+
+/**
+ * Writes off an agreed expense/discount on one worker's commission.
+ * Authoritative Backend Endpoint: finance_api.write_off_commission (New October 2026)
+ * Roles: Finance Manager, Admin
+ * commission: worker's commission row name (from get_owed_commissions) or batch item transaction.
+ * Amount is in the commission's own currency. Reason required. Date today or earlier (never future).
+ */
+export async function writeOffCommissionV2(
+  commission: string,
+  writeOffAmount: number,
+  writeOffReason: string,
+  writeOffDate?: string
+): Promise<V2CommissionWriteOffRow> {
+  const result = await requestV2<V2CommissionWriteOffRow | { message?: V2CommissionWriteOffRow }>(
+    "/api/method/agency_tracking.api.transaction.write?op=write_off_commission",
+    {
+      method: "POST",
+      body: {
+        commission,
+        write_off_amount: writeOffAmount,
+        write_off_reason: writeOffReason,
+        ...(writeOffDate ? { write_off_date: writeOffDate } : {}),
+      },
+    }
+  );
+  const row = (result && "name" in result) ? result : (result as any)?.message || result;
+  return row as V2CommissionWriteOffRow;
+}
+
+/**
+ * Lists the write-offs recorded on a single worker's commission.
+ * Authoritative Backend Endpoint: finance_api.list_commission_write_offs (New October 2026)
+ * Returns rows with: { amount_original, currency_original, reason, write_off_date, status, commission_batch_request, name }
+ */
+export async function listCommissionWriteOffsV2(
+  commission: string
+): Promise<V2CommissionWriteOffRow[]> {
+  const res = await requestV2<V2CommissionWriteOffRow[] | { message?: V2CommissionWriteOffRow[] }>(
+    "/api/method/agency_tracking.api.transaction.read?op=list_commission_write_offs",
+    {
+      method: "POST",
+      body: { commission },
+    }
+  );
+  if (Array.isArray(res)) return res;
+  if (res && Array.isArray((res as any).message)) return (res as any).message;
+  return [];
+}
+
+/**
+ * Uploads a bank statement CSV for automatic line-to-batch matching.
+ */
+export async function uploadBankStatementV2(
+  fileIdOrUrl: string,
+  currency?: string
+): Promise<{ message?: string; matched?: number; unmatched?: number; [key: string]: any }> {
+  const cleanId = cleanFileId(fileIdOrUrl);
+  return await requestV2(
+    "/api/method/agency_tracking.api.reconciliation.write?op=upload_bank_statement",
+    {
+      method: "POST",
+      body: {
+        file_id: cleanId,
         ...(currency ? { currency } : {}),
       },
     }
@@ -823,7 +939,7 @@ export async function manuallyMatchLineV2(
   batchName: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return await requestV2(
-    "/api/method/agency_tracking.reconciliation_api.manually_match_line",
+    "/api/method/agency_tracking.api.reconciliation.write?op=manually_match_line",
     {
       method: "POST",
       body: {
@@ -844,7 +960,7 @@ export async function unmatchLineV2(
   reason?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return await requestV2(
-    "/api/method/agency_tracking.reconciliation_api.unmatch_line",
+    "/api/method/agency_tracking.api.reconciliation.write?op=unmatch_line",
     {
       method: "POST",
       body: {
@@ -853,6 +969,67 @@ export async function unmatchLineV2(
       },
     }
   );
+}
+
+/**
+ * Bank statement line representing reconciled or unreconciled bank transactions.
+ * Supported contract fields:
+ * - statement_date, reference, amount, currency, match_status, uploaded_on
+ * - contractor and batch_title (when matched)
+ * The internal line `name` is only used for programmatic RPC identification, never displayed as raw text.
+ */
+export interface V2StatementLine {
+  name: string;
+  statement_date?: string;
+  reference?: string;
+  amount: number;
+  currency: string;
+  match_status: "Unmatched" | "Matched" | "Manually Matched" | string;
+  uploaded_on?: string;
+  contractor?: string;
+  batch_title?: string;
+}
+
+
+export interface V2ListStatementLinesParams {
+  match_status?: "Unmatched" | "Matched" | "Manually Matched" | string;
+  limit_start?: number;
+  limit_page_length?: number;
+  with_total?: number;
+}
+
+/**
+ * Lists bank statement lines with status and details.
+ * Authoritative Backend Endpoint: reconciliation_api.list_statement_lines (New October 2026, item B1)
+ * Roles: Finance Manager / Admin
+ */
+export async function listStatementLinesV2(
+  params?: V2ListStatementLinesParams
+): Promise<{ lines: V2StatementLine[]; total_count?: number }> {
+  const res = await requestV2<any>(
+    "/api/method/agency_tracking.api.reconciliation.read?op=list_statement_lines",
+    {
+      method: "POST",
+      body: params || {},
+    }
+  );
+  const payload = (res && "message" in res && (res as any).message) ? (res as any).message : res;
+  if (Array.isArray(payload)) {
+    return { lines: payload, total_count: payload.length };
+  }
+  if (payload && Array.isArray(payload.lines)) {
+    return {
+      lines: payload.lines,
+      total_count: payload.total_count ?? payload.lines.length,
+    };
+  }
+  if (payload && Array.isArray(payload.data)) {
+    return {
+      lines: payload.data,
+      total_count: payload.total_count ?? payload.data.length,
+    };
+  }
+  return { lines: [], total_count: 0 };
 }
 
 /**
@@ -866,7 +1043,7 @@ export async function updateBatchAdvanceV2(
   requestedAdvanceAmount: number
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.finance_api.update_batch_advance",
+    "/api/method/agency_tracking.api.batch.write?op=update_batch_advance",
     {
       method: "POST",
       body: {
@@ -890,7 +1067,7 @@ export interface V2FetchFxRatesNowResponse {
 export async function fetchFxRatesNowV2(): Promise<V2FetchFxRatesNowResponse> {
   try {
     const result = await requestV2<V2FetchFxRatesNowResponse | { message: V2FetchFxRatesNowResponse }>(
-      "/api/method/agency_tracking.finance_api.fetch_fx_rates_now",
+      "/api/method/agency_tracking.api.settings.write?op=fetch_fx_rates_now",
       {
         method: "POST",
         body: {},
@@ -928,7 +1105,7 @@ export async function fetchFxRatesNowV2(): Promise<V2FetchFxRatesNowResponse> {
  */
 export async function getCompanySettingsV2(): Promise<any> {
   const res = await requestV2(
-    "/api/method/agency_tracking.finance_api.get_company_settings",
+    "/api/method/agency_tracking.api.settings.read?op=get_company_settings",
     { method: "POST" }
   );
   return (res && "message" in res && (res as any).message) ? (res as any).message : res;
@@ -941,7 +1118,7 @@ export async function getCompanySettingsV2(): Promise<any> {
  */
 export async function updateCompanySettingsV2(fields: Record<string, any>): Promise<any> {
   return await requestV2(
-    "/api/method/agency_tracking.finance_api.update_company_settings",
+    "/api/method/agency_tracking.api.settings.write?op=update_company_settings",
     {
       method: "POST",
       body: fields,
@@ -955,7 +1132,7 @@ export async function updateCompanySettingsV2(fields: Record<string, any>): Prom
  */
 export async function getTimeZoneV2(): Promise<{ time_zone: string; now: string }> {
   const res = await requestV2(
-    "/api/method/agency_tracking.finance_api.get_time_zone",
+    "/api/method/agency_tracking.api.settings.read?op=get_time_zone",
     { method: "POST" }
   );
   return (res && "message" in res && (res as any).message) ? (res as any).message : res;
@@ -968,7 +1145,7 @@ export async function getTimeZoneV2(): Promise<{ time_zone: string; now: string 
  */
 export async function setTimeZoneV2(timeZone: string): Promise<any> {
   return await requestV2(
-    "/api/method/agency_tracking.finance_api.set_time_zone",
+    "/api/method/agency_tracking.api.settings.write?op=set_time_zone",
     {
       method: "POST",
       body: { time_zone: timeZone },
@@ -990,7 +1167,7 @@ export async function setCompanyImageV2(
   formData.append("kind", kind);
 
   return await requestV2(
-    "/api/method/agency_tracking.finance_api.set_company_image",
+    "/api/method/agency_tracking.api.settings.write?op=set_company_image",
     {
       method: "POST",
       body: formData,
@@ -1013,7 +1190,7 @@ export interface V2PermissionTableRow {
  */
 export async function getPermissionTableV2(): Promise<V2PermissionTableRow[]> {
   const res = await requestV2<any>(
-    "/api/method/agency_tracking.api_docs.get_permission_table",
+    "/api/method/agency_tracking.api.system.read?op=get_permission_table",
     { method: "POST" }
   );
   const payload = (res && "message" in res && (res as any).message) ? (res as any).message : res;
@@ -1021,3 +1198,49 @@ export async function getPermissionTableV2(): Promise<V2PermissionTableRow[]> {
   if (payload && Array.isArray(payload.data)) return payload.data;
   return [];
 }
+
+/**
+ * Cancels an entire Commission Batch Request (invoice).
+ * Authoritative Backend Endpoint: finance_api.cancel_commission_batch (New October 2026, Section 8)
+ * Roles: Finance Manager, Admin
+ * The backend moves workers back to the owed list and cancels the batch while preserving history.
+ * Refused if any worker is marked paid or batch-level write-offs exist.
+ */
+export async function cancelCommissionBatchV2(
+  batchName: string,
+  reason: string
+): Promise<{ message?: string; [key: string]: any }> {
+  return requestV2(
+    "/api/method/agency_tracking.api.batch.write?op=cancel_commission_batch",
+    {
+      method: "POST",
+      body: {
+        batch_name: batchName,
+        reason,
+      },
+    }
+  );
+}
+
+/**
+ * Undoes cancellation of an entire Commission Batch Request.
+ * Authoritative Backend Endpoint: finance_api.undo_cancel_commission_batch (New October 2026, Section 8.3)
+ * Roles: Finance Manager, Admin
+ * Restores the same workers to the batch if still eligible.
+ */
+export async function undoCancelCommissionBatchV2(
+  batchName: string,
+  reason?: string
+): Promise<{ message?: string; [key: string]: any }> {
+  return requestV2(
+    "/api/method/agency_tracking.api.batch.write?op=undo_cancel_commission_batch",
+    {
+      method: "POST",
+      body: {
+        batch_name: batchName,
+        ...(reason ? { reason } : {}),
+      },
+    }
+  );
+}
+

@@ -6,7 +6,6 @@ export * from "./client";
 export * from "./auth";
 export * from "./applicants";
 export * from "./placements";
-export * from "./portal";
 export * from "./corridor";
 export * from "./clearance";
 export * from "./finance";
@@ -24,4 +23,5 @@ export * from "./defaultRoles";
 export * from "./clearance_grid";
 export * from "./settings";
 export * from "./undo";
-
+export * from "./pastRecords";
+export * from "./medical";

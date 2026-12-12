@@ -1,5 +1,6 @@
 "use client";
 
+import { getFileDownloadUrl } from "@/lib/api/v2/documents";
 import * as React from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -7,19 +8,43 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   ArrowLeft,
+  ArrowRight,
   CheckCircle2,
   Loader2,
   RotateCcw,
   Ban,
   AlertTriangle,
-  Film,
-  Video,
+  AlertCircle,
   Eye,
+  FileText,
+  Briefcase,
+  Building2,
+  History,
+  RefreshCw,
+  Info,
 } from "lucide-react";
-import { getApplicantV2, listPlacementsV2, listMyClearanceStepsV2, V2ApplicantDetails } from "@/lib/api/v2";
-import { restartApplicantV2, cancelApplicantV2 } from "@/lib/api/v2/applicants";
+import { getApplicantV2, listPlacementsForApplicantV2, listMyClearanceStepsV2, V2ApplicantDetails } from "@/lib/api/v2";
+import {
+  restartApplicantV2,
+  cancelApplicantV2,
+  restoreApplicantProcessV2,
+  getPreCancellationSnapshot,
+} from "@/lib/api/v2/applicants";
+import { resolveSelectedMedicalEligibility } from "@/lib/api/v2/medical";
+import {
+  advancePlacementToProcessingWithMedicalSyncV2,
+  resolvePlacementDocumentReadiness,
+} from "@/lib/api/v2/placements";
 import { ApplicantRegistrationForm } from "@/components/applicant/ApplicantRegistrationForm";
+import { MusanedCaseFieldsCard } from "@/components/applicant/MusanedCaseFieldsCard";
 import { UndoLastStepButton } from "@/components/ui/UndoLastStepButton";
+import { MuayenaPlacementModal } from "@/components/applicant/MuayenaPlacementModal";
+import { SelectForAgencyModal } from "@/components/applicant/SelectForAgencyModal";
+import { MedicalBadge } from "@/components/ui/MedicalBadge";
+import { useAuth } from "@/components/providers/AuthProvider";
+import { isRoleReadOnly } from "@/lib/auth/v2Roles";
+import { extractRoleName } from "@/lib/auth/permissions";
+import { checkCancelCaseGate, checkStandardSelectionGate } from "@/lib/workflow/prerequisites";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -87,7 +112,7 @@ export default function ApplicantDetailPage() {
 
   const { data: placements = [], refetch: refetchPlacements } = useQuery({
     queryKey: ["placements", applicantId],
-    queryFn: () => listPlacementsV2([{ applicant: applicantId }]),
+    queryFn: () => listPlacementsForApplicantV2(applicantId),
     enabled: !!applicantId,
   });
 
@@ -160,38 +185,9 @@ export default function ApplicantDetailPage() {
       sponsor_email: (applicant as any).sponsor_email || (activePlacement as any)?.employer_email || (activePlacement as any)?.sponsor_email || "",
       agent: (applicant as any).agent || activePlacement?.saudi_agency_name || (activePlacement as any)?.kuwait_agency_name || "",
       contract_number: (applicant as any).contract_number || activePlacement?.contract_number || "",
-      video_url:
-        applicant?.video_url ||
-        (applicant as any)?.intro_video ||
-        (applicant as any)?.video ||
-        (activePlacement as any)?.video_url ||
-        "",
-      intro_video:
-        applicant?.video_url ||
-        (applicant as any)?.intro_video ||
-        (applicant as any)?.video ||
-        (activePlacement as any)?.video_url ||
-        "",
-      video:
-        applicant?.video_url ||
-        (applicant as any)?.intro_video ||
-        (applicant as any)?.video ||
-        (activePlacement as any)?.video_url ||
-        "",
       active_placement: activePlacement,
     };
   }, [applicant, activePlacement, taeshirInjazId]);
-
-  const candidateVideoUrl = React.useMemo(() => {
-    return (
-      applicant?.experience_video ||
-      applicant?.video_url ||
-      (applicant as any)?.intro_video ||
-      (applicant as any)?.video ||
-      (activePlacement as any)?.video_url ||
-      ""
-    );
-  }, [applicant, activePlacement]);
 
   const isIdentityLocked = React.useMemo(() => {
     return activePlacement ? IDENTITY_LOCK_STATUSES.has(activePlacement.status) : false;
@@ -211,6 +207,7 @@ export default function ApplicantDetailPage() {
     return ownStatus;
   }, [applicant, activePlacement]);
 
+  const isKuwait = (applicant?.destination_country || activePlacement?.destination_country || "").toLowerCase().includes("kuwait");
   const activeStages = isMuayena ? MUAYENA_STAGES : CANONICAL_STAGES;
 
   const normalizedStageForProgress = React.useMemo(() => {
@@ -222,10 +219,40 @@ export default function ApplicantDetailPage() {
 
   const currentStageIndex = activeStages.indexOf(normalizedStageForProgress);
 
-  // Video Modal State
-  const [isVideoModalOpen, setIsVideoModalOpen] = React.useState(false);
+  // Pre-cancellation snapshot derivation
+  const preCancellationSnapshot = React.useMemo(() => {
+    return getPreCancellationSnapshot(applicant, placements);
+  }, [applicant, placements]);
 
-  // Restart / Resume Modal State
+  // Restore Process Modal State
+  const [isRestoreModalOpen, setIsRestoreModalOpen] = React.useState(false);
+  const [restoreReason, setRestoreReason] = React.useState("");
+  const [restoreErrorNotice, setRestoreErrorNotice] = React.useState<string | null>(null);
+
+  const restoreMutation = useMutation({
+    mutationFn: async () => {
+      if (!applicant) throw new Error("No applicant record to restore.");
+      if (!restoreReason.trim()) throw new Error("A written restoration reason is required.");
+      if (preCancellationSnapshot.isMedicalUnfit) {
+        throw new Error(
+          "Cannot restore process with UNFIT medical result. Please perform authorized medical re-examination/correction first."
+        );
+      }
+      return await restoreApplicantProcessV2(applicant.name, restoreReason.trim());
+    },
+    onSuccess: (data) => {
+      setIsRestoreModalOpen(false);
+      setRestoreReason("");
+      setRestoreErrorNotice(null);
+      refetchAll();
+      toast.success(data?.message || "Applicant process successfully restored to previous state.");
+    },
+    onError: (err: any) => {
+      toast.error("Restoration failed", { description: err?.message || String(err) });
+    },
+  });
+
+  // Restart as New Attempt Modal State
   const [isRestartModalOpen, setIsRestartModalOpen] = React.useState(false);
   const [restartTargetStatus, setRestartTargetStatus] = React.useState<"Draft" | "Registered">("Registered");
 
@@ -237,7 +264,7 @@ export default function ApplicantDetailPage() {
     onSuccess: (data) => {
       setIsRestartModalOpen(false);
       refetchAll();
-      toast.success(data?.message || `Applicant restarted to ${restartTargetStatus}.`);
+      toast.success(data?.message || `Applicant restarted to ${restartTargetStatus} (new cycle).`);
     },
     onError: (err: any) => {
       toast.error("Restart failed", { description: err?.message || String(err) });
@@ -251,7 +278,16 @@ export default function ApplicantDetailPage() {
   const cancelMutation = useMutation({
     mutationFn: async () => {
       if (!applicant) throw new Error("No applicant record to cancel.");
-      return await cancelApplicantV2(applicant.name, cancelReason.trim() || "Administrative cancellation");
+      const gate = checkCancelCaseGate({
+        applicantStatus: currentStage,
+        placementStatus: activePlacement?.status,
+        reason: cancelReason,
+        authUser,
+      });
+      if (!gate.allowed) {
+        throw new Error(gate.reason || "Cannot cancel applicant process.");
+      }
+      return await cancelApplicantV2(applicant.name, cancelReason.trim());
     },
     onSuccess: (data) => {
       setIsCancelModalOpen(false);
@@ -263,6 +299,92 @@ export default function ApplicantDetailPage() {
       toast.error("Cancellation failed", { description: err?.message || String(err) });
     },
   });
+
+  const { authUser, roles, hasRole, isReadOnly, can } = useAuth();
+  const [isMuayenaModalOpen, setIsMuayenaModalOpen] = React.useState(false);
+  const [isSelectAgencyModalOpen, setIsSelectAgencyModalOpen] = React.useState(false);
+
+  const docReadiness = React.useMemo(
+    () => resolvePlacementDocumentReadiness(applicant, activePlacement),
+    [applicant, activePlacement]
+  );
+
+  const selectedMedicalEligibility = React.useMemo(
+    () => resolveSelectedMedicalEligibility(applicant, activePlacement),
+    [applicant, activePlacement]
+  );
+
+  const advanceToProcessingMutation = useMutation({
+    mutationFn: async () => {
+      if (!activePlacement?.name) throw new Error("No active placement found.");
+      return await advancePlacementToProcessingWithMedicalSyncV2({
+        placementName: activePlacement.name,
+        applicant,
+        placement: activePlacement,
+      });
+    },
+    onSuccess: async () => {
+      await refetchAll();
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["applicants-placement-join"] }),
+        queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] }),
+        queryClient.invalidateQueries({ queryKey: ["clearance_steps_for_applicant"] }),
+      ]);
+      toast.success("Placement advanced to Processing.", {
+        description: `${applicant?.full_name || applicantId} is now in Processing stage.`,
+      });
+    },
+    onError: (err: any) => {
+      toast.error("Advance to Processing Failed", {
+        description: err?.message || String(err),
+      });
+    },
+  });
+
+  const isManagerOrAdmin = React.useMemo(() => {
+    const r = authUser?.roles || [];
+    return r.some((role) =>
+      ["Admin", "Manager", "System Manager", "Administrator"].includes(role)
+    );
+  }, [authUser]);
+
+  // A user whose every role is view-only gets no Cancel / Restore / Restart buttons. Anyone with a
+  // writable role still sees them; the backend decides whether that role may do it.
+  const canChangeCase = isManagerOrAdmin || !isReadOnly();
+
+  const canSelectForAgency = React.useMemo(() => {
+    if (!isManagerOrAdmin) return false;
+    return checkStandardSelectionGate({
+      applicant: applicant
+        ? {
+            ...applicant,
+            status: currentStage,
+            applicant_state: currentStage,
+            active_placement: activePlacement?.name || applicant.active_placement,
+          }
+        : null,
+      authUser,
+    }).allowed;
+  }, [isManagerOrAdmin, applicant, currentStage, activePlacement?.name, authUser]);
+
+  const canCreateMuayena = React.useMemo(() => {
+    if (!authUser && roles.length === 0) return false;
+    const isSuper = Boolean(
+      hasRole("Admin") ||
+      hasRole("Manager") ||
+      hasRole("System Manager") ||
+      (authUser?.roles || []).some(
+        (r) =>
+          r.toLowerCase() === "admin" ||
+          r.toLowerCase() === "manager" ||
+          r.toLowerCase() === "system manager"
+      )
+    );
+    if (isSuper) return true;
+    if (hasRole("Registrar") && !isReadOnly("Registrar")) return true;
+    if (hasRole("Contract Parser") && !isReadOnly("Contract Parser")) return true;
+    return false;
+  }, [authUser, roles, hasRole, isReadOnly]);
 
   if (isLoading) {
     return (
@@ -314,8 +436,15 @@ export default function ApplicantDetailPage() {
               {fullName}
             </h1>
 
-            {/* Destination, Phone, Passport Details */}
+            {/* ID, Destination, Phone, Passport Details */}
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-slate-600 dark:text-zinc-300 mt-2">
+              <div>
+                <span className="text-slate-400 dark:text-zinc-500 font-medium">Applicant ID:</span>{" "}
+                <strong className="font-mono text-slate-900 dark:text-white font-semibold">
+                  {applicant.name}
+                </strong>
+              </div>
+              <span className="text-slate-300 dark:text-zinc-700">•</span>
               <div>
                 <span className="text-slate-400 dark:text-zinc-500 font-medium">Destination:</span>{" "}
                 <strong className="text-slate-900 dark:text-white font-semibold">
@@ -353,6 +482,17 @@ export default function ApplicantDetailPage() {
                   </Badge>
                 )}
               </div>
+              {isMuayena && applicant.muayena_agency && (
+                <>
+                  <span className="text-slate-300 dark:text-zinc-700">•</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-slate-400 dark:text-zinc-500 font-medium">Agency:</span>
+                    <strong className="text-slate-900 dark:text-white font-semibold">
+                      {applicant.muayena_agency}
+                    </strong>
+                  </div>
+                </>
+              )}
               {currentStage === "Cancelled" && (
                 <>
                   <span className="text-slate-300 dark:text-zinc-700">•</span>
@@ -374,35 +514,90 @@ export default function ApplicantDetailPage() {
 
           {/* Action Column: Resume / Cancel / Undo Buttons */}
           <div className="flex flex-wrap items-center gap-2">
-            {/* Play Interview Video Button (when candidate video exists) */}
-            {candidateVideoUrl && (
+            {/* Select for an Agency Button (0.-23: Staff direct selection with no request step) */}
+            {canSelectForAgency && (
               <Button
                 type="button"
                 size="sm"
-                variant="outline"
-                onClick={() => setIsVideoModalOpen(true)}
-                className="border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-semibold gap-1.5 shadow-2xs"
+                onClick={() => setIsSelectAgencyModalOpen(true)}
+                className="bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs shadow-xs gap-1.5"
               >
-                <Film className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>Play Interview Video</span>
+                <Building2 className="h-3.5 w-3.5" />
+                Select for an Agency
               </Button>
             )}
 
-            {/* Resume / Restart Button for Cancelled applicant */}
-            {currentStage === "Cancelled" && (
+            {/* Upload Contract (Muayena) Button */}
+            {isMuayena && !activePlacement && canCreateMuayena && currentStage !== "Cancelled" && (
               <Button
                 type="button"
                 size="sm"
-                onClick={() => setIsRestartModalOpen(true)}
-                className="bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs shadow-xs gap-1.5"
+                onClick={() => router.push(`/applicants/${encodeURIComponent(applicantId)}/contractor-doc`)}
+                className="bg-amber-600 hover:bg-amber-700 text-white font-semibold text-xs shadow-xs gap-1.5"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Resume / Restart Applicant
+                <FileText className="h-3.5 w-3.5" />
+                Upload Contract (Muayena)
               </Button>
+            )}
+
+            {/* Advance to Processing Button (Selected stage with required doc + FIT registration/Selected medical) */}
+            {currentStage === "Selected" &&
+              activePlacement &&
+              docReadiness.hasRequiredDocument &&
+              selectedMedicalEligibility.isEligible &&
+              !isReadOnly() && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={advanceToProcessingMutation.isPending}
+                  onClick={() => advanceToProcessingMutation.mutate()}
+                  title={
+                    selectedMedicalEligibility.coveredByRegistrationMedical
+                      ? `${selectedMedicalEligibility.summaryTitle}: ${selectedMedicalEligibility.summaryDetail}`
+                      : "Advance placement from Selected to Processing"
+                  }
+                  className="bg-blue-700 hover:bg-blue-800 text-white font-semibold text-xs shadow-xs gap-1.5"
+                >
+                  {advanceToProcessingMutation.isPending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  )}
+                  {advanceToProcessingMutation.isPending ? "Advancing..." : "Advance to Processing"}
+                </Button>
+              )}
+
+            {/* Cancelled Applicant Actions: Restore Previous Process vs Restart as New Attempt */}
+            {currentStage === "Cancelled" && canChangeCase && (
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    setRestoreReason("");
+                    setRestoreErrorNotice(null);
+                    setIsRestoreModalOpen(true);
+                  }}
+                  className="bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs shadow-xs gap-1.5"
+                >
+                  <History className="h-3.5 w-3.5" />
+                  Restore Previous Process
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setIsRestartModalOpen(true)}
+                  className="border-slate-300 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 font-semibold text-xs shadow-xs gap-1.5"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 text-slate-500" />
+                  Restart as New Attempt
+                </Button>
+              </div>
             )}
 
             {/* Send Again button for International return */}
-            {isInternationalReturn && currentStage !== "Cancelled" && (
+            {isInternationalReturn && currentStage === "Departed" && can("registerApplicant") && (
               <Button
                 type="button"
                 size="sm"
@@ -435,8 +630,12 @@ export default function ApplicantDetailPage() {
               />
             )}
 
-            {/* Cancel Applicant button (when not already cancelled) */}
-            {currentStage !== "Cancelled" && (
+            {/* Cancel Applicant button (when eligible for cancellation: not Draft, Cancelled, or Departed) */}
+            {checkCancelCaseGate({
+              applicantStatus: currentStage,
+              placementStatus: activePlacement?.status,
+              authUser,
+            }).allowed && (
               <Button
                 type="button"
                 variant="outline"
@@ -486,7 +685,7 @@ export default function ApplicantDetailPage() {
                         : "text-slate-400 dark:text-zinc-500"
                     )}
                   >
-                    {STAGE_DISPLAY_LABELS[stage] || stage}
+                    {stage === "Processing" ? (isKuwait ? "Processing (LMIS & Telesign)" : "Processing (LMIS and Teashir)") : (STAGE_DISPLAY_LABELS[stage] || stage)}
                   </span>
                 </div>
                 {idx !== activeStages.length - 1 && (
@@ -503,51 +702,8 @@ export default function ApplicantDetailPage() {
         </div>
       </Card>
 
-      {/* Candidate Video Interview Player Card (when candidate video exists) */}
-      {candidateVideoUrl && (
-        <Card className="border-slate-200/80 dark:border-[#222227] bg-white dark:bg-[#121215] overflow-hidden shadow-xs">
-          <div className="px-4 py-2.5 border-b border-slate-100 dark:border-[#202028] bg-slate-50/70 dark:bg-[#16161c] flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-2">
-              <div className="p-1.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 shadow-2xs">
-                <Film className="h-4 w-4" />
-              </div>
-              <div>
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-2">
-                  <span>Candidate Interview Video</span>
-                  <Badge variant="outline" className="text-[10px] font-bold border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 py-0 h-4 px-1.5">
-                    Ready to Play
-                  </Badge>
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                  Recorded skill &amp; language interview demonstration
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <a
-                href={candidateVideoUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-1 px-2.5 py-1 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-colors"
-              >
-                <Eye className="h-3.5 w-3.5" />
-                <span>Open in New Tab</span>
-              </a>
-            </div>
-          </div>
-          <div className="p-4 sm:p-5 flex flex-col items-center justify-center bg-slate-950">
-            <div className="w-full max-w-2xl rounded-xl overflow-hidden border border-slate-800 shadow-xl bg-black">
-              <video
-                src={candidateVideoUrl}
-                controls
-                playsInline
-                preload="metadata"
-                className="w-full max-h-[380px] object-contain bg-black"
-              />
-            </div>
-          </div>
-        </Card>
-      )}
+      {/* Musaned Case Details (Read-Only, shown when populated on Placement) */}
+      <MusanedCaseFieldsCard placement={activePlacement} />
 
       {/* Multi-step Registration Workflow Form pre-filled with existing data */}
       <ApplicantRegistrationForm
@@ -565,19 +721,156 @@ export default function ApplicantDetailPage() {
         }}
       />
 
-      {/* Restart / Resume Modal */}
-      <Dialog open={isRestartModalOpen} onOpenChange={setIsRestartModalOpen}>
-        <DialogContent className="max-w-md">
+      {/* Restore Previous Process Modal (NEW) */}
+      <Dialog open={isRestoreModalOpen} onOpenChange={setIsRestoreModalOpen}>
+        <DialogContent className="max-w-lg bg-white dark:bg-[#121216] border-slate-200 dark:border-[#222227]">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-emerald-800 dark:text-emerald-400">
-              <RotateCcw className="h-4 w-4" />
-              Resume / Restart Applicant
+              <History className="h-5 w-5" />
+              Restore Previous Process
             </DialogTitle>
-            <DialogDescription className="text-xs">
-              Restart recruitment process for <strong>{fullName}</strong>.
-              This restores the applicant and allows regenerating CV and re-entering the placement pipeline.
+            <DialogDescription className="text-xs text-slate-500 dark:text-zinc-400">
+              Restores this cancelled workflow back to its exact pre-cancellation operational state in the current cycle.
+              Completed clearance steps and existing attachments are preserved without incrementing cycle number or duplicating records.
             </DialogDescription>
           </DialogHeader>
+
+          {/* Pre-Cancellation Workflow Snapshot Card */}
+          <div className="rounded-xl border border-slate-200 dark:border-[#252530] bg-slate-50/80 dark:bg-[#17171d] p-3.5 space-y-2 text-xs">
+            <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-[#22222a] pb-2">
+              <span className="font-bold text-slate-800 dark:text-zinc-200 flex items-center gap-1.5">
+                <Briefcase className="h-3.5 w-3.5 text-emerald-600" />
+                Pre-Cancellation Snapshot
+              </span>
+              <Badge variant="outline" className="text-[10px] font-mono">
+                Cycle {preCancellationSnapshot.cycleNumber} (Preserved)
+              </Badge>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-[11px] pt-1">
+              <div>
+                <span className="text-slate-400 block text-[10px] uppercase font-semibold">Prev. Applicant Stage</span>
+                <span className="font-bold text-slate-800 dark:text-zinc-100">{preCancellationSnapshot.previousApplicantStage}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block text-[10px] uppercase font-semibold">Prev. Case Status</span>
+                <span className="font-bold text-slate-800 dark:text-zinc-100">{preCancellationSnapshot.previousPlacementStatus}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block text-[10px] uppercase font-semibold">Assigned Agency</span>
+                <span className="font-medium text-slate-700 dark:text-zinc-300">{preCancellationSnapshot.contractorName || "None"}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block text-[10px] uppercase font-semibold">Destination Country</span>
+                <span className="font-medium text-slate-700 dark:text-zinc-300">{preCancellationSnapshot.destinationCountry || "—"}</span>
+              </div>
+            </div>
+
+            {preCancellationSnapshot.cancellationReason && (
+              <div className="pt-2 border-t border-slate-200/60 dark:border-[#22222a] text-[11px]">
+                <span className="text-slate-400 text-[10px] block font-semibold uppercase">Recorded Cancellation Reason</span>
+                <p className="text-slate-600 dark:text-zinc-400 italic">"{preCancellationSnapshot.cancellationReason}"</p>
+              </div>
+            )}
+          </div>
+
+          {/* Medical UNFIT Warning Guard */}
+          {preCancellationSnapshot.isMedicalUnfit && (
+            <div className="rounded-xl border border-rose-300 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 p-3 text-xs text-rose-800 dark:text-rose-300 flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+              <div>
+                <p className="font-bold">Medical UNFIT Cancellation Guard</p>
+                <p className="text-[11px] mt-0.5 text-rose-700 dark:text-rose-300">
+                  This candidate was cancelled due to an UNFIT medical examination. Restoration cannot occur until the medical fitness is validly re-examined or cleared through the authorized medical workflow.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Backend Readiness Notice */}
+          {restoreErrorNotice && (
+            <div className="rounded-xl border border-amber-300 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <div className="space-y-2 flex-1 min-w-0">
+                <p className="font-bold">Backend Service Notice</p>
+                <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
+                  {restoreErrorNotice}
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setIsRestoreModalOpen(false);
+                    setRestoreErrorNotice(null);
+                    setIsRestartModalOpen(true);
+                  }}
+                  className="h-7 text-xs bg-white dark:bg-zinc-900 border-amber-400 text-amber-900 dark:text-amber-200 hover:bg-amber-100"
+                >
+                  <RefreshCw className="mr-1.5 h-3 w-3" />
+                  Switch to Restart as New Attempt
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* Restoration Reason (Mandatory) */}
+          <div className="space-y-1.5 py-1">
+            <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 flex items-center justify-between">
+              <span>Restoration Reason <span className="text-rose-600">*</span></span>
+              <span className="text-[10px] text-slate-400 font-normal">Recorded in audit history</span>
+            </label>
+            <Textarea
+              value={restoreReason}
+              onChange={(e) => setRestoreReason(e.target.value)}
+              placeholder="e.g. Cancelled by mistake; employer reinstated demand; visa re-authorized..."
+              rows={3}
+              className="text-xs resize-none"
+            />
+          </div>
+
+          <div className="flex gap-2 justify-end pt-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setIsRestoreModalOpen(false);
+                setRestoreErrorNotice(null);
+              }}
+              disabled={restoreMutation.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              className="bg-emerald-700 hover:bg-emerald-800 text-white font-semibold"
+              disabled={restoreMutation.isPending || !restoreReason.trim() || preCancellationSnapshot.isMedicalUnfit}
+              onClick={() => restoreMutation.mutate()}
+            >
+              {restoreMutation.isPending ? (
+                <><Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />Restoring Process...</>
+              ) : (
+                <><History className="h-3.5 w-3.5 mr-1.5" />Confirm Restoration</>
+              )}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Restart as New Attempt Modal (EXISTING) */}
+      <Dialog open={isRestartModalOpen} onOpenChange={setIsRestartModalOpen}>
+        <DialogContent className="max-w-md bg-white dark:bg-[#121216] border-slate-200 dark:border-[#222227]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-emerald-800 dark:text-emerald-400">
+              <RefreshCw className="h-4 w-4" />
+              Restart as New Attempt (New Cycle)
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-500 dark:text-zinc-400">
+              Initiates a brand new recruitment cycle for <strong>{fullName}</strong>.
+              The applicant cycle number will bump from <strong>Cycle {preCancellationSnapshot.cycleNumber}</strong> to <strong>Cycle {preCancellationSnapshot.cycleNumber + 1}</strong>.
+              Previous placement and clearance step records remain archived as historical cancelled records.
+            </DialogDescription>
+          </DialogHeader>
+
           <div className="space-y-3 py-2">
             <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
               Target Restart Status
@@ -587,28 +880,35 @@ export default function ApplicantDetailPage() {
                 type="button"
                 onClick={() => setRestartTargetStatus("Registered")}
                 className={cn(
-                  "flex-1 py-2 rounded-lg text-xs font-bold border transition",
+                  "flex-1 py-2.5 px-3 rounded-lg text-xs font-bold border transition text-left space-y-0.5",
                   restartTargetStatus === "Registered"
                     ? "bg-emerald-700 text-white border-emerald-700"
                     : "bg-white dark:bg-[#1a1a22] border-slate-300 dark:border-slate-700 text-slate-700 dark:text-zinc-300 hover:border-emerald-400"
                 )}
               >
-                Registered (Ready for CV)
+                <div className="font-bold">Registered</div>
+                <div className={cn("text-[10px] font-normal", restartTargetStatus === "Registered" ? "text-emerald-100" : "text-slate-500 dark:text-zinc-400")}>
+                  Ready for CV generation
+                </div>
               </button>
               <button
                 type="button"
                 onClick={() => setRestartTargetStatus("Draft")}
                 className={cn(
-                  "flex-1 py-2 rounded-lg text-xs font-bold border transition",
+                  "flex-1 py-2.5 px-3 rounded-lg text-xs font-bold border transition text-left space-y-0.5",
                   restartTargetStatus === "Draft"
                     ? "bg-emerald-700 text-white border-emerald-700"
                     : "bg-white dark:bg-[#1a1a22] border-slate-300 dark:border-slate-700 text-slate-700 dark:text-zinc-300 hover:border-emerald-400"
                 )}
               >
-                Draft (Editable Intake)
+                <div className="font-bold">Draft</div>
+                <div className={cn("text-[10px] font-normal", restartTargetStatus === "Draft" ? "text-emerald-100" : "text-slate-500 dark:text-zinc-400")}>
+                  Editable profile intake
+                </div>
               </button>
             </div>
           </div>
+
           <div className="flex gap-2 justify-end pt-2">
             <Button
               variant="outline"
@@ -620,14 +920,14 @@ export default function ApplicantDetailPage() {
             </Button>
             <Button
               size="sm"
-              className="bg-emerald-700 hover:bg-emerald-800 text-white"
+              className="bg-emerald-700 hover:bg-emerald-800 text-white font-semibold"
               disabled={restartMutation.isPending}
               onClick={() => restartMutation.mutate()}
             >
               {restartMutation.isPending ? (
-                <><Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />Resuming...</>
+                <><Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />Restarting (New Cycle)...</>
               ) : (
-                <><RotateCcw className="h-3.5 w-3.5 mr-1.5" />Confirm Resume</>
+                <><RefreshCw className="h-3.5 w-3.5 mr-1.5" />Confirm Restart (New Cycle)</>
               )}
             </Button>
           </div>
@@ -683,29 +983,31 @@ export default function ApplicantDetailPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Video Player Modal */}
-      <Dialog open={isVideoModalOpen} onOpenChange={setIsVideoModalOpen}>
-        <DialogContent className="max-w-3xl p-0 overflow-hidden bg-black border-slate-800 text-white">
-          <DialogHeader className="p-3 bg-slate-900 border-b border-slate-800 flex flex-row items-center justify-between space-y-0">
-            <div className="flex items-center gap-2">
-              <Film className="h-4 w-4 text-emerald-400" />
-              <DialogTitle className="font-bold text-sm uppercase text-white">
-                {fullName} • Interview Video
-              </DialogTitle>
-            </div>
-          </DialogHeader>
-          <div className="p-2 sm:p-4 flex items-center justify-center bg-black">
-            <video
-              src={candidateVideoUrl}
-              controls
-              autoPlay
-              playsInline
-              preload="metadata"
-              className="w-full max-h-[500px] object-contain bg-black rounded-lg"
-            />
-          </div>
-        </DialogContent>
-      </Dialog>
+      {/* Select for an Agency Modal (0.-23) */}
+      {isSelectAgencyModalOpen && (
+        <SelectForAgencyModal
+          isOpen={isSelectAgencyModalOpen}
+          onClose={() => setIsSelectAgencyModalOpen(false)}
+          applicant={applicant}
+          onSuccess={refetchAll}
+        />
+      )}
+
+      {/* Make Case (Muayena) Modal */}
+      {isMuayenaModalOpen && (
+        <MuayenaPlacementModal
+          isOpen={isMuayenaModalOpen}
+          onClose={() => setIsMuayenaModalOpen(false)}
+          applicantId={applicant.name}
+          applicantName={fullName}
+          destinationCountry={applicant.destination_country || ""}
+          muayenaAgency={applicant.muayena_agency}
+          passportNumber={applicant.passport_number}
+          onSuccess={() => {
+            refetchAll();
+          }}
+        />
+      )}
     </div>
   );
 }

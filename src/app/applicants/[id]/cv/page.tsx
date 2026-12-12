@@ -27,20 +27,21 @@ import {
 } from "lucide-react";
 import { getApplicantV2, generateCvV2, V2ApplicantDetails, isExperiencedCountry } from "@/lib/api/v2";
 import { renderCvPdfV2 } from "@/lib/api/v2/cv";
+import { getFileDownloadUrl } from "@/lib/api/v2/documents";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { useAuth } from "@/components/providers/AuthProvider";
+import { checkCvGenerationGate } from "@/lib/workflow/prerequisites";
 
 export default function CandidateCvPreviewPage() {
   const params = useParams();
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
-  const { can } = useAuth();
+  const { can, authUser } = useAuth();
   const canGenerateCv = can("generateCv");
   const applicantId = typeof params?.id === "string" ? decodeURIComponent(params.id) : "";
-  const autoDownloadTriggered = React.useRef(false);
 
   const { data: applicant, isLoading, refetch } = useQuery<V2ApplicantDetails>({
     queryKey: ["applicant", applicantId],
@@ -48,8 +49,19 @@ export default function CandidateCvPreviewPage() {
     enabled: !!applicantId,
   });
 
+  const cvGate = React.useMemo(
+    () => checkCvGenerationGate({ applicant, authUser }),
+    [applicant, authUser]
+  );
+
   const refreshCvMutation = useMutation({
-    mutationFn: () => generateCvV2(applicantId),
+    mutationFn: () => {
+      const gate = checkCvGenerationGate({ applicant, authUser });
+      if (!gate.allowed) {
+        return Promise.reject(new Error(gate.reason || "Cannot generate CV."));
+      }
+      return generateCvV2(applicantId);
+    },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["applicant", applicantId] });
       queryClient.invalidateQueries({ queryKey: ["applicants"] });
@@ -71,8 +83,8 @@ export default function CandidateCvPreviewPage() {
     },
   });
 
-  const resolvePhotoUrl = (url?: string | null, fallback: string = "") => {
-    if (!url || typeof url !== "string") return fallback;
+  const resolvePhotoUrl = (url?: string | null) => {
+    if (!url || typeof url !== "string") return "";
     const clean = url.trim();
     if (
       clean === "" ||
@@ -81,24 +93,21 @@ export default function CandidateCvPreviewPage() {
       clean.includes("placeholder-user") ||
       clean.includes("default-avatar")
     ) {
-      return fallback;
+      return "";
     }
-    return clean;
+    return getFileDownloadUrl(clean);
   };
 
   const portraitSrc = resolvePhotoUrl(
-    applicant?.photo_passport || applicant?.profile_photo_url || applicant?.photo_url,
-    "/cv-template/page_0_img_1.png"
+    applicant?.photo_passport || applicant?.profile_photo_url || applicant?.photo_url
   );
 
   const fullBodySrc = resolvePhotoUrl(
-    applicant?.photo_full_body,
-    "/cv-template/page_0_img_2.png"
+    applicant?.photo_full_body
   );
 
   const passportScanSrc = resolvePhotoUrl(
-    applicant?.passport_scan,
-    "/cv-template/page_1_img_0.png"
+    applicant?.passport_scan
   );
 
   const [portraitImg, setPortraitImg] = React.useState(portraitSrc);
@@ -120,17 +129,6 @@ export default function CandidateCvPreviewPage() {
   React.useEffect(() => {
     setPassportScanImg(passportScanSrc);
   }, [passportScanSrc]);
-
-  // T9: Auto-download CV if ?download=1 query parameter is present once applicant loads
-  React.useEffect(() => {
-    if (applicant && searchParams?.get("download") === "1" && !autoDownloadTriggered.current) {
-      autoDownloadTriggered.current = true;
-      const t = setTimeout(() => {
-        void handleSavePdf();
-      }, 600);
-      return () => clearTimeout(t);
-    }
-  }, [applicant, searchParams]);
 
   if (isLoading) {
     return (
@@ -347,17 +345,16 @@ export default function CandidateCvPreviewPage() {
             <Copy className="mr-1.5 h-3.5 w-3.5" /> Copy Share Link
           </Button>
 
-          {canGenerateCv && (
+          {canGenerateCv && cvGate.allowed && (
             <Button
               variant="outline"
               size="sm"
               onClick={() => refreshCvMutation.mutate()}
-              disabled={refreshCvMutation.isPending || applicant?.medical_status === "UNFIT"}
+              disabled={refreshCvMutation.isPending}
               className="text-xs border-slate-300 dark:border-[#26262d] disabled:opacity-50"
-              title={applicant?.medical_status === "UNFIT" ? "Applicant is medically UNFIT -- CV cannot be generated." : undefined}
             >
               <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${refreshCvMutation.isPending ? "animate-spin" : ""}`} />
-              {refreshCvMutation.isPending ? "Generating..." : applicant?.medical_status === "UNFIT" ? "UNFIT" : "Regenerate Official CV"}
+              {refreshCvMutation.isPending ? "Generating..." : "Regenerate Official CV"}
             </Button>
           )}
 
@@ -441,13 +438,13 @@ export default function CandidateCvPreviewPage() {
             <Button
               size="sm"
               onClick={() => refreshCvMutation.mutate()}
-              disabled={refreshCvMutation.isPending || applicant.medical_status === "UNFIT"}
+              disabled={refreshCvMutation.isPending || !cvGate.allowed}
               className={
-                applicant.medical_status === "UNFIT"
+                !cvGate.allowed
                   ? "bg-slate-200 dark:bg-zinc-800 text-slate-400 dark:text-zinc-500 cursor-not-allowed text-xs font-semibold shrink-0"
                   : "bg-emerald-900 hover:bg-emerald-950 text-white text-xs font-semibold shrink-0 shadow-xs"
               }
-              title={applicant.medical_status === "UNFIT" ? "Candidate is medically UNFIT -- a CV cannot be generated" : undefined}
+              title={!cvGate.allowed ? cvGate.reason : undefined}
             >
               {refreshCvMutation.isPending ? "Generating..." : applicant.medical_status === "UNFIT" ? "UNFIT" : "Generate Official CV Now"}
             </Button>
@@ -487,12 +484,14 @@ export default function CandidateCvPreviewPage() {
               {/* Blue curved wave accent below circle */}
               <div className="absolute -bottom-1 right-0 w-20 h-10 bg-[#125488] rounded-b-full -z-0 transform scale-105" />
               <div className="w-18 h-18 rounded-full overflow-hidden border-2 border-[#125488] bg-slate-100 flex items-center justify-center shadow-xs z-10 relative">
-                <img
-                  src={portraitImg}
-                  onError={() => setPortraitImg("/cv-template/page_0_img_1.png")}
-                  alt={fullName}
-                  className="w-full h-full object-cover"
-                />
+                {portraitImg && (
+                  <img
+                    src={portraitImg}
+                    onError={() => setPortraitImg("")}
+                    alt={fullName}
+                    className="w-full h-full object-cover"
+                  />
+                )}
               </div>
             </div>
           </div>
@@ -508,12 +507,14 @@ export default function CandidateCvPreviewPage() {
             
             {/* Full Length Standing Photo */}
             <div className="w-full h-[370px] rounded border border-black overflow-hidden bg-white flex items-center justify-center p-1 shadow-xs">
-              <img
-                src={fullBodyImg}
-                onError={() => setFullBodyImg("/cv-template/page_0_img_2.png")}
-                alt="Full Body Posture"
-                className="w-full h-full object-contain object-top"
-              />
+              {fullBodyImg && (
+                <img
+                  src={fullBodyImg}
+                  onError={() => setFullBodyImg("")}
+                  alt="Full Body Posture"
+                  className="w-full h-full object-contain object-top"
+                />
+              )}
             </div>
 
             {/* Work Experience Table */}
@@ -586,7 +587,7 @@ export default function CandidateCvPreviewPage() {
                 <tbody>
                   <tr className="border-b border-black">
                     <td className="w-1/4 py-1 px-2 font-bold border-r border-black">Ref No.</td>
-                    <td className="w-1/2 py-1 px-2 font-mono font-bold text-center text-[#002f6c]">{applicant.ref_no || applicant.reference_number || ""}</td>
+                    <td className="w-1/2 py-1 px-2 font-mono font-bold text-center text-[#002f6c]">{applicant.ref_no || "—"}</td>
                     <td className="w-1/4 py-1 px-2 text-right font-arabic border-l border-black" dir="rtl"></td>
                   </tr>
                   <tr className="border-b border-black">
@@ -713,7 +714,13 @@ export default function CandidateCvPreviewPage() {
                   </tr>
                   <tr className="border-t border-black">
                     <td className="py-0.5 px-2 font-bold border-r border-black">No. of Children</td>
-                    <td className="py-0.5 px-2 font-bold text-center">{applicant.number_of_children ?? applicant.children_count ?? ""}</td>
+                    <td className="py-0.5 px-2 font-bold text-center">
+                      {applicant.children !== undefined &&
+                      applicant.children !== null &&
+                      String(applicant.children).trim() !== ""
+                        ? applicant.children
+                        : (applicant.number_of_children ?? applicant.children_count ?? "")}
+                    </td>
                     <td className="py-0.5 px-2 text-right font-arabic border-l border-black" dir="rtl">عدد الاطفال</td>
                   </tr>
                   <tr className="border-t border-black">
@@ -767,12 +774,14 @@ export default function CandidateCvPreviewPage() {
 
         {/* Passport Scan Display */}
         <div className="w-full max-w-xl rounded-xl border-2 border-slate-300 overflow-hidden bg-white p-3 shadow-md flex items-center justify-center">
-          <img
-            src={passportScanImg}
-            onError={() => setPassportScanImg("/cv-template/page_1_img_0.png")}
-            alt="Ethiopian Passport Scan"
-            className="w-full h-auto max-h-[750px] object-contain rounded"
-          />
+          {passportScanImg && (
+            <img
+              src={passportScanImg}
+              onError={() => setPassportScanImg("")}
+              alt="Ethiopian Passport Scan"
+              className="w-full h-auto max-h-[750px] object-contain rounded"
+            />
+          )}
         </div>
 
       </div>

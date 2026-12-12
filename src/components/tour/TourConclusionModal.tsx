@@ -38,7 +38,7 @@ export function TourConclusionModal({
 }: TourConclusionModalProps) {
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onExit()}>
-      <DialogContent className="max-w-2xl max-h-[90vh] p-0 flex flex-col overflow-hidden border-slate-200 dark:border-[#26262e] bg-white dark:bg-[#111116] shadow-2xl">
+      <DialogContent hideCloseButton className="max-w-2xl max-h-[90vh] p-0 flex flex-col overflow-hidden border-slate-200 dark:border-[#26262e] bg-white dark:bg-[#111116] shadow-2xl">
         {/* Banner */}
         <div className="p-6 bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-900 dark:from-emerald-950 dark:via-emerald-900 dark:to-slate-950 text-white border-b border-emerald-800/60">
           <div className="flex items-center justify-between">
@@ -105,10 +105,10 @@ export function TourConclusionModal({
 
           <div className="p-3.5 rounded-xl border border-slate-200 dark:border-[#22222a] bg-slate-50/80 dark:bg-[#15151c] text-xs text-slate-600 dark:text-zinc-300">
             <p className="font-semibold text-slate-900 dark:text-white mb-1">
-              Production Truth & Non-Mock Architecture:
+              Live Production System:
             </p>
             <p className="text-[11px] text-slate-500 dark:text-zinc-400 leading-relaxed">
-              Every workflow presented is 100% integrated with the live Railway Frappe backend, enforcing the 8-stage state machine, corridor clearance rules, native session-cookie RBAC, and double-entry financial ledgers.
+              Every workflow presented reflects your live agency operations—enforcing workflow stage rules, destination clearance steps, role permissions, and financial ledgers.
             </p>
           </div>
         </div>

@@ -28,6 +28,7 @@ import { useAuth } from "@/components/providers/AuthProvider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Select } from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -154,7 +155,7 @@ export function CountryBanRequestsWorkspace({ onRefresh }: CountryBanRequestsWor
         <div>
           <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <ShieldAlert className="h-5 w-5 text-amber-600 dark:text-amber-400" />
-            Country Ban Exception Queue (Ashara Teyezuwal)
+            Country Ban Requests & Exception Queue
           </h2>
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
             Review, approve, or reject override passes and permanent ban lift requests filed by registrars and staff.
@@ -227,17 +228,19 @@ export function CountryBanRequestsWorkspace({ onRefresh }: CountryBanRequestsWor
 
           <div className="flex items-center gap-1.5">
             <Filter className="h-3.5 w-3.5 text-slate-400" />
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="h-8 px-2.5 text-xs rounded-md border border-slate-200 dark:border-[#26262e] bg-white dark:bg-[#121217] text-slate-700 dark:text-zinc-200"
-            >
-              <option value="Pending">Pending Review</option>
-              <option value="Approved">Approved (Ready to Use)</option>
-              <option value="Used">Used Pass</option>
-              <option value="Rejected">Rejected</option>
-              <option value="All">All Requests</option>
-            </select>
+            <div className="min-w-[165px]">
+              <Select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="h-8 text-xs"
+              >
+                <option value="Pending">Pending Review</option>
+                <option value="Approved">Approved (Ready to Use)</option>
+                <option value="Used">Used Pass</option>
+                <option value="Rejected">Rejected</option>
+                <option value="All">All Requests</option>
+              </Select>
+            </div>
           </div>
         </div>
 
@@ -247,7 +250,7 @@ export function CountryBanRequestsWorkspace({ onRefresh }: CountryBanRequestsWor
       </div>
 
       {/* Requests Table */}
-      <div className="rounded-xl border border-slate-200 dark:border-[#222228] bg-white dark:bg-[#121217] overflow-x-auto overflow-y-auto lg:overflow-hidden shadow-xs">
+      <div className="rounded-xl border border-slate-200 dark:border-[#222228] bg-white dark:bg-[#121217] overflow-x-auto overflow-y-auto shadow-xs">
         {isLoading ? (
           <div className="py-20 text-center">
             <Loader2 className="h-6 w-6 animate-spin mx-auto text-emerald-800 dark:text-emerald-400 mb-2" />
@@ -439,7 +442,10 @@ export function CountryBanRequestsWorkspace({ onRefresh }: CountryBanRequestsWor
           <div className="space-y-3 py-2 text-xs">
             <div className="p-3 bg-slate-50 dark:bg-[#1c1c24] rounded-lg border border-slate-200 dark:border-[#2a2a35] space-y-1">
               <div>
-                Applicant: <strong>{activeRequest?.applicant_name || activeRequest?.full_name || activeRequest?.applicant}</strong> ({activeRequest?.applicant})
+                Applicant: <strong>{activeRequest?.applicant_name || activeRequest?.full_name || "Candidate"}</strong>
+                {activeRequest?.passport_number && (
+                  <span className="font-mono text-slate-400 ml-1.5">({activeRequest.passport_number})</span>
+                )}
               </div>
               <div>Country: <strong>{activeRequest?.country}</strong> • Request: <strong>{activeRequest?.request_type}</strong></div>
               {activeRequest?.action && <div>Action: <strong>{activeRequest.action}</strong></div>}

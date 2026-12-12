@@ -1,7 +1,7 @@
 # MASTER SYSTEM STATUS — V2 CONFORMANCE TRACKER
 
 **Target Branch**: `production_version_non_mock`  
-**Backend Authority**: `https://agencytracking-production-2a06.up.railway.app`  
+**Backend Authority**: `https://agency-internal-production.up.railway.app`  
 **Baseline Specification**: `FINAL_V2_CONFORMANCE_MATRIX.md` & `V2_FRONTEND_TODO.md`  
 **Operating Policy**: Real Backend Only • No Demo Mode • No Mock Business Data • No V1 Fallbacks  
 **Last Updated**: 2026-09-21T11:25:00Z
@@ -862,3 +862,59 @@ Integrated all requirements from the 2026-09-12 backend release notes across Fin
   - **OnBlur Input Guard**: In `ApplicantFollowUpWorkspace.tsx` appointment date `onBlur`, guarded comparisons against `"—"` so placeholder dashes are never evaluated as active dates.
 - **Verification**: Clean TypeScript compilation (`npx tsc --noEmit`, exit code 0, 0 errors across the entire codebase). Zero mock data or mock fallbacks. No automated browser sessions initiated.
 
+## 27. Handoff Updates: Non-Muslim Choice, Optional City/Phone, Scanned POB Auto-Fill & Staged Video Protocol (2026-10-28)
+- **Religion Dropdown & Filter Enhancement (Section 0.-18)**:
+  - Added `"Non-Muslim"` choice in `RELIGION_OPTIONS` (`src/lib/validations/applicant.schema.ts`), `ApplicantReligion` union type (`src/types/applicant.ts`), and `RELIGIONS` filter in `src/components/agent/CandidateFilters.tsx` directly after Muslim.
+  - Normalized in `normalizeApplicantFields` (`src/lib/api/v2/applicants.ts`) preserving `"Non-Muslim"` on save and retrieval.
+- **Intake City & Phone Optional Fields (Section 0.-19)**:
+  - Dropped required checks and asterisks on `phone` and `city` in `Step1PersonalInfo.tsx` and `ApplicantRegistrationForm.tsx`.
+  - Format checks remain active when a value is provided, but empty values pass without blocking draft saves, profile updates, or registration.
+- **Scanned Place of Birth Auto-Fill & Unrestricted Town Typing (Sections 0.-13 & 0.-20)**:
+  - Replaced rigid `<select>` dropdowns in `Step1PersonalInfo.tsx` with uppercase `<Input list="pob_options...">` elements paired with `<datalist>` suggestions from `PLACE_OF_BIRTH_OPTIONS`, allowing intake of any Ethiopian town or woreda (e.g. `LOMA`, `ANGECHA`).
+  - In `ApplicantRegistrationForm.tsx`, added `pobMissingFromScan` indicator displaying `"Not read from the passport. Please type it."` in amber below the Place of Birth field whenever a passport scan returns without `place_of_birth`, clearing automatically once typed or extracted.
+- **Staged Video Upload on New Registration (Section 0.-17)**:
+  - Updated `startVideoUploadV2` and `finishVideoUploadV2` in `src/lib/api/v2/applicants.ts` to support staging without `applicantName`, omitting `applicant_name` when unprovided.
+  - Added `video_key?: string` to `V2CreateApplicantPayload`, `baseApplicantSchema`, and `normalizeApplicantFields`.
+  - In `ApplicantRegistrationForm.tsx` and `Step2EducationExperience.tsx`, wired the video upload flow so that when staging before applicant creation, the video is uploaded directly via the pre-signed S3/R2 URL and confirmed with `finishVideoUploadV2(undefined, key)`, setting `video_key` in payload without requiring a saved Draft first.
+- **Human-Friendly Record References (Section 0.-3 & 3.1)**:
+  - Audited and sanitized commission batch references in `src/app/commission/page.tsx` to display company name, title, or `shortRef(batch.name)` (`#19`) rather than raw DocType identifiers (`CBR-00019`).
+- **Build & Conformance Verification**:
+  - Full TypeScript type check completed with 0 errors (`npx tsc --noEmit`).
+  - Next.js production build compiled cleanly across all 30 routes (`npm run build`).
+
+
+## 28. Foreign Agency Selection Request Workflow & Medical Status Audit (2026-10-29)
+- **Foreign Agency Selection Request Isolation**: Fixed selection request workflow in `/agent/page.tsx` and `src/lib/api/v2/portal.ts` (`requestCandidateSelectionV2`). Foreign agencies requesting selection now strictly omit `contractor_name`, ensuring the backend records the placement in status `Requested` instead of prematurely entering `Selected`.
+- **Foreign Agency Portal Reserved Candidates UI**: Updated `/agent/reserved/page.tsx` to display `"Selection request under review"` badge and `"Waiting for internal staff confirmation"` sub-caption when status is `Requested`. Gated "Upload Contract" action to only display when candidate has reached `Selected` state (`status === "Selected" && !contract_file`).
+- **Internal Staff Approval & Denial Queue**: Confirmed `/selection-requests` (`SelectionRequestsWorkspace.tsx`) lists pending `Requested` placements using `listSelectionRequestsV2`. On approve, placement transitions to `Selected`. On denial, records `request_denied = 1` and staff denial reason; agency view displays `"Unavailable. Please select another candidate."` without leaking internal staff notes. Expanded React Query cache invalidation to keep agency, staff, and pipeline views synchronized.
+- **Staff Direct Selection for Agency (0.-23)**: Preserved and fixed direct Manager/Admin selection workflow via `selectCandidateDirectlyV2` (`src/components/applicant/SelectForAgencyModal.tsx`). Explicitly passes `contractor_name` so internal staff can assign candidates directly to an agency without an agency request step.
+- **Hierarchical Medical Precedence Resolution**: Implemented `resolveEffectiveMedical` in `src/lib/api/v2/medical.ts` strictly adhering to the 4-tier precedence:
+  1. Most recent stage with `FIT` or `UNFIT` determines current result (Pre-departure Medical 2 > Selection Medical > Registration Medical).
+  2. `Pending` or empty stages are skipped when checking for completed results.
+  3. If no stage has completed result, registration medical status is used.
+  4. Expired `FIT` result displays `FIT (expired)`.
+  5. Distinguishes genuine `Pending` from missing/unloaded data (`""`).
+  6. Direct authoritative support for backend `medical_current` (0.-22).
+- **Applicant Table Column Audit**: Audited all 16 columns of `ApplicantTable.tsx`. Integrated `resolveEffectiveMedical` across columns 8 (Medical Status), 9 (Exam Date), and 10 (Exam Remaining). Fixed registration form default from `"Pending"` to `""`.
+- **Automated Persistent Regression Test Suite**: Created `tests/selection-and-medical.test.ts` (16 unit and integration test assertions across 2 test suites) running via `npm test` (`npx tsx --test`). Verified 16/16 tests passing, clean TypeScript check (`npx tsc --noEmit`), and full Next.js production build (`npm run build`, 30/30 static and dynamic routes compiled in 9.2s).
+
+## 29. Applicant-Scoped Placements, View-Only Controls & Live Chat (2026-11-16)
+- **Placements for one applicant**: `listPlacementsForApplicantV2` sends `{ applicant }` and keeps only matching rows. The backend drops a list-of-objects filter and returned every placement (see `BACKEND_FIX_PROMPT_list_filters.md`). Used by the applicant detail, edit and document-center pages.
+- **View-only roles**: the follow-up workspace derives edit rights from roles held with write access only; each stage card is a `<fieldset disabled>` for users without that right. The applicant page hides Cancel / Restore / Restart from users whose every role is view-only.
+- **Follow-up page for older applicants**: `fetchOperationalWorkspaceDataV2(stream, corridor, onlyApplicant)` loads that applicant and its placements directly instead of the 100 most recent.
+- **Live chat (Centrifugo)**: `src/lib/realtime.ts` connects with the token from `auth.read?op=get_realtime_token`; pushed events refetch threads and messages, and polling slows to 60s while connected. With Centrifugo off on the server, chat polls as before.
+
+## 30. Frontend on the backend's /v1 API (2026-11-17)
+- **How calls reach /v1**: API modules still name operations the old way; `requestV2` translates each call to its /v1 route through `src/lib/api/v2/v1.ts` and the table `v1Routes.generated.ts` (path and query parameters from the arguments, the rest in the body; fields a closed /v1 body does not declare are left out and listed in `window.__v1Dropped`). Answers are the /v1 body (a list route's `items`); errors read `detail`/`kind` from problem+json.
+- **Proxy**: `src/app/v1/[...path]/route.ts` passes /v1 through (all methods, streamed bodies, redirects not followed, cookies as on the /api/method proxy). The old proxy redirects GET links (images, downloads, backend-written media links) to /v1 when the backend serves /v1.
+- **Either backend**: a backend without /v1 (plain 404 on a /v1 route) switches the session to the old routes, so the frontend can be deployed before or after the backend.
+- **Regenerate** after backend route changes: `npm run gen:v1-routes -- <backend>/openapi.json` (the backend serves it without login when PUBLIC_DOCS=1), then `npm run check:v1-calls`.
+- **Verified** on a copy of the data with METHOD_API=0: every page as Admin, view-only, Communication Manager, Clearance Officer, Registrar, Ticketer, Saudi and Kuwait agency; a Saudi and a Kuwait case from registration to departure through the API layer; UI login, view-only controls, and live chat over Centrifugo (310 ms). Also against a backend without /v1.
+- **Backend gaps**: no /v1 route for `list_chat_contacts` (agency chat contacts) or `update_storage_settings`.
+
+## 31. Conformance to the live Railway backend (2026-12-11, `FRONTEND_NOTES.md`)
+- **LMIS Contracts import**: `import_lmis_contracts` (dry run, then import), `list_lmis_imports` and `get_lmis_import`, with the four result groups and history. The extension copies `source`, `format_version`, `batch_id`, `extracted_at` and records with `passport_number`; no Return Status.
+- **LMIS Issued**: an issued step's date and reference are read-only everywhere; `complete_clearance_step` is no longer called on LMIS steps.
+- **Ticketing**: only on Stamped or Ticketed cases, with no Manager override.
+- **Medical 2**: not required for men when completing the departure stage from Follow-up.
+- **Reminder links**: `/workspaces?tab=…` redirects to `/applicants?tab=…`.

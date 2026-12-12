@@ -15,7 +15,6 @@ import {
   Globe2,
   X,
   AlertCircle,
-  ExternalLink,
   MessageSquare,
   Sparkles,
   Compass,
@@ -25,6 +24,7 @@ import {
   ChevronUp,
   ShieldCheck,
   Settings,
+  History,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -37,7 +37,7 @@ import { DemoRoleSwitcher } from "@/components/demo/DemoRoleSwitcher";
 import { ConfirmationModal } from "@/components/ui/ConfirmationModal";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTour } from "@/components/tour/TourProvider";
-import { PermissionAction, isPureForeignAgency, normalizeRoleDisplay, isAdminUser } from "@/lib/auth/permissions";
+import { PermissionAction, normalizeRoleDisplay, isAdminUser } from "@/lib/auth/permissions";
 
 interface NavItemConfig {
   label: string;
@@ -50,6 +50,7 @@ interface NavItemConfig {
 const navItems: NavItemConfig[] = [
   { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard, action: "viewDashboard", tourId: "sidebar-nav-dashboard" },
   { label: "Applicants", href: "/applicants", icon: Users, action: "viewApplicants", tourId: "sidebar-nav-applicants" },
+  { label: "Past Records", href: "/past-records", icon: History, action: "viewPastRecords", tourId: "sidebar-nav-past-records" },
   { label: "Messages", href: "/chat", icon: MessageSquare, action: "manageCommunication", tourId: "sidebar-nav-chat" },
   { label: "Employees", href: "/employees", icon: Briefcase, action: "manageUsers", tourId: "sidebar-nav-employees" },
   { label: "Foreign Agencies", href: "/contractors", icon: Building2, action: "manageContractors", tourId: "sidebar-nav-contractors" },
@@ -74,14 +75,11 @@ export function AppSidebar({
 }: AppSidebarProps) {
   const pathname = usePathname();
   const { user, authUser, can, roles, logout } = useAuth();
-  const { openTourSelectModal, startPresentation, startOnboarding, openShortcutsModal } = useTour();
+  const { startPresentation, openShortcutsModal } = useTour();
 
   const [isUserMenuOpen, setIsUserMenuOpen] = React.useState(false);
   const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = React.useState(false);
   const [isLoggingOut, setIsLoggingOut] = React.useState(false);
-
-  // Check if current user is an external Foreign Agency partner
-  const isForeignAgency = isPureForeignAgency(authUser);
 
   // Check if current user holds an authoritative admin role
   const isAdmin = Boolean(
@@ -96,10 +94,6 @@ export function AppSidebar({
 
   // If user is authenticated, filter nav items based on verified backend roles
   const visibleNavItems = React.useMemo(() => {
-    if (isForeignAgency) {
-      // Pure foreign agency is isolated from internal operational links
-      return [];
-    }
     if (!user) return navItems; // Unauthenticated preview
     return navItems.filter((item) => {
       // The contractor sidebar page section (/contractors) is strictly reserved for users with an Admin role
@@ -108,12 +102,10 @@ export function AppSidebar({
       }
       return can(item.action);
     });
-  }, [user, authUser, can, isForeignAgency, isAdmin]);
+  }, [user, can, isAdmin]);
 
-  const canRegister =
-    !isForeignAgency && (Boolean(user) ? can("registerApplicant") : false);
-  const canAccessAgentPortal =
-    (isAdmin && can("accessAgentPortal")) || isForeignAgency;
+  const canRegister = Boolean(user) ? can("registerApplicant") : false;
+
   const showLabels = isMobileOpen || !isCollapsed;
 
   return (
@@ -204,7 +196,7 @@ export function AppSidebar({
                   data-tour={item.tourId}
                   title={!showLabels ? item.label : undefined}
                   className={cn(
-                    "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors",
+                    "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors relative",
                     isActive
                       ? "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-950 dark:text-emerald-300 font-semibold border-l-4 border-emerald-800 dark:border-emerald-500 rounded-l-none"
                       : "text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white",
@@ -217,7 +209,7 @@ export function AppSidebar({
                       isActive ? "text-emerald-800 dark:text-emerald-400" : "text-slate-400"
                     )}
                   />
-                  {showLabels && <span>{item.label}</span>}
+                  {showLabels && <span className="truncate flex-1">{item.label}</span>}
                 </Link>
               </React.Fragment>
             );
@@ -226,25 +218,6 @@ export function AppSidebar({
 
         {/* Bottom Section */}
         <div className="border-t border-slate-100 dark:border-[#222227] p-3 space-y-2">
-          {canAccessAgentPortal && (
-            <Link
-              href="/agent"
-              onClick={onCloseMobile}
-              title={!showLabels ? "Agency Portal" : undefined}
-              className={cn(
-                "flex items-center gap-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200/80 dark:border-emerald-800/80 px-2.5 py-2 text-xs font-semibold text-emerald-950 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition",
-                !showLabels ? "justify-center px-1" : ""
-              )}
-            >
-              <Globe2 className="h-4 w-4 text-emerald-800 dark:text-emerald-400 shrink-0" />
-              {showLabels && (
-                <div className="flex flex-1 items-center justify-between">
-                  <span>Partner Agency Portal</span>
-                  <ExternalLink className="h-3 w-3 text-emerald-600" />
-                </div>
-              )}
-            </Link>
-          )}
 
           {/* User Card Popover Trigger */}
           {user ? (
@@ -331,36 +304,12 @@ export function AppSidebar({
                   type="button"
                   onClick={() => {
                     setIsUserMenuOpen(false);
-                    openTourSelectModal();
+                    startPresentation();
                   }}
                   className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-md transition font-semibold cursor-pointer"
                 >
                   <Sparkles className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                   <span>Interactive Tour &amp; Demo</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsUserMenuOpen(false);
-                    startPresentation();
-                  }}
-                  className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-[#1a1a22] rounded-md transition font-medium cursor-pointer"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-slate-400" />
-                  <span>Presentation Mode</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsUserMenuOpen(false);
-                    startOnboarding();
-                  }}
-                  className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-[#1a1a22] rounded-md transition font-medium cursor-pointer"
-                >
-                  <Compass className="h-3.5 w-3.5 text-slate-400" />
-                  <span>Onboarding Tour</span>
                 </button>
 
                 <button

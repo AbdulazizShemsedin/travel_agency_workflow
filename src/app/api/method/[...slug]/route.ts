@@ -1,10 +1,49 @@
 import { NextRequest, NextResponse } from "next/server";
+import { toV1Url } from "@/lib/api/v2/v1";
+
+// The operation a request runs: `op` on a grouped endpoint, otherwise the method's own name.
+function operationName(methodPath: string, op?: string | null) {
+  return op || methodPath.split(".").pop() || methodPath;
+}
+
+// Whether the backend has the /v1 API: its /v1/me answers problem+json (401 without a session);
+// a backend without /v1 answers a plain 404. Checked at most once a minute.
+let v1Probe: { at: number; ok: boolean } | null = null;
+async function backendServesV1(): Promise<boolean> {
+  if (v1Probe && Date.now() - v1Probe.at < 60000) return v1Probe.ok;
+  const base = (process.env.BACKEND_URL || process.env.GO_BACKEND_URL || process.env.FRAPPE_BASE_URL || process.env.NEXT_PUBLIC_FRAPPE_URL || "").replace(/\/$/, "");
+  let ok = false;
+  if (base) {
+    if (Boolean(process.env.GO_BACKEND_URL)) {
+      ok = true;
+    } else {
+      try {
+        const res = await fetch(`${base}/v1/me`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
+        ok = (res.headers.get("content-type") || "").includes("problem+json") || res.ok;
+      } catch {
+        ok = false;
+      }
+    }
+  }
+  v1Probe = { at: Date.now(), ok };
+  return ok;
+}
+
+function opFromBody(bodyText: string): string | null {
+  try {
+    const parsed = JSON.parse(bodyText || "{}");
+    return typeof parsed?.op === "string" ? parsed.op : null;
+  } catch {
+    return null;
+  }
+}
 
 function getFrappeConfig(req: NextRequest, methodPath = "") {
   const url =
+    process.env.BACKEND_URL ||
+    process.env.GO_BACKEND_URL ||
     process.env.FRAPPE_BASE_URL ||
-    process.env.NEXT_PUBLIC_FRAPPE_URL ||
-    "https://agencytracking-production-4974.up.railway.app";
+    process.env.NEXT_PUBLIC_FRAPPE_URL;
 
   if (!url) {
     return null;
@@ -15,6 +54,11 @@ function getFrappeConfig(req: NextRequest, methodPath = "") {
     Accept: clientAccept || "application/json",
   };
 
+  // Skip ngrok browser warning interstitial page when using temporary ngrok tunnel
+  if (url.includes("ngrok")) {
+    headers["ngrok-skip-browser-warning"] = "true";
+  }
+
   const cookie = req.headers.get("cookie");
   const authHeader = req.headers.get("authorization");
   const csrfToken = req.headers.get("x-frappe-csrf-token");
@@ -22,7 +66,7 @@ function getFrappeConfig(req: NextRequest, methodPath = "") {
   const isAuthOrCsrf =
     methodPath === "login" ||
     methodPath.endsWith("/login") ||
-    methodPath.includes("get_csrf_token");
+    operationName(methodPath, req.nextUrl.searchParams.get("op")) === "get_csrf_token";
 
   // Forward CSRF token for state-changing operations including logout (never on login or token retrieval)
   if (csrfToken && !isAuthOrCsrf) {
@@ -58,19 +102,6 @@ async function fetchWithRetry(url: string, init: RequestInit, maxRetries = 2, ti
       }
     } finally {
       clearTimeout(timer);
-    }
-  }
-
-  // If a direct connection to a Railway backend times out or is blocked by local ISP/firewall,
-  // seamlessly fall back to the live deployed Vercel gateway which connects to Railway in iad1.
-  if (url.includes("up.railway.app") && !url.includes("travel-agency-workflow-three.vercel.app")) {
-    const fallbackUrl = url.replace(/https:\/\/[^/]+/, "https://travel-agency-workflow-three.vercel.app");
-    try {
-      console.warn(`[PROXY CONNECTION FALLBACK] Direct Railway connection failed (${lastError?.code || lastError?.message}). Falling back to deployed gateway: ${fallbackUrl}`);
-      const fallbackRes = await fetch(fallbackUrl, init);
-      return fallbackRes;
-    } catch (fallbackErr) {
-      console.error("[PROXY FALLBACK ERROR]", fallbackErr);
     }
   }
 
@@ -210,7 +241,7 @@ export async function POST(
     if (contentType.includes("multipart/form-data") || methodPath === "upload_file") {
       const formData = await req.formData();
       const res = await fetchWithRetry(
-        `${config.url}/api/method/${methodPath}`,
+        `${config.url}/api/method/${methodPath}${req.nextUrl.search}`,
         {
           method: "POST",
           headers: config.headers,
@@ -239,14 +270,25 @@ export async function POST(
       "Content-Type": "application/json",
     };
 
-    const isHeavyCvOrPdf =
-      methodPath === "agency_tracking.cv_api.generate_cv" ||
-      methodPath === "agency_tracking.cv_api.render_cv_pdf";
+    const op = operationName(methodPath, req.nextUrl.searchParams.get("op") || opFromBody(bodyText));
+    const isHeavyCvOrPdf = op === "generate_cv" || op === "render_cv_pdf";
     const isLoginMethod = methodPath === "login" || methodPath.endsWith("/login");
     const postMaxRetries = isHeavyCvOrPdf || isLoginMethod ? 0 : 2;
     const postTimeoutMs = isHeavyCvOrPdf ? 180000 : isLoginMethod ? 90000 : 45000;
 
-    const effectiveBodyText = bodyText || "{}";
+    let effectiveBodyText = bodyText || "{}";
+    const queryOp = req.nextUrl.searchParams.get("op");
+    if (queryOp) {
+      try {
+        const parsed = JSON.parse(effectiveBodyText);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && !parsed.op) {
+          parsed.op = queryOp;
+          effectiveBodyText = JSON.stringify(parsed);
+        }
+      } catch {
+        // Leave bodyText as is
+      }
+    }
 
     let res = await fetchWithRetry(
       `${config.url}/api/method/${methodPath}${req.nextUrl.search}`,
@@ -277,7 +319,7 @@ export async function POST(
     }
 
     // Special handler for get_thread_messages: enrich with thread participants presence & read receipts
-    if (methodPath === "agency_tracking.chat_api.get_thread_messages") {
+    if (op === "get_thread_messages") {
       if (res.ok) {
         const rawData = await res.json().catch(() => ({ message: [] }));
         const messagesList: any[] = Array.isArray(rawData.message)
@@ -292,11 +334,11 @@ export async function POST(
           const targetThreadName = parsed.thread_name;
           if (targetThreadName) {
             const threadDocRes = await fetchWithRetry(
-              `${config.url}/api/method/agency_tracking.chat_api.get_thread_participants`,
+              `${config.url}/api/method/agency_tracking.api.chat.read`,
               {
                 method: "POST",
                 headers: forwardHeaders,
-                body: JSON.stringify({ thread_name: targetThreadName }),
+                body: JSON.stringify({ op: "get_thread_participants", thread_name: targetThreadName }),
               }
             );
             if (threadDocRes.ok) {
@@ -323,6 +365,9 @@ export async function POST(
     const resContentType = res.headers.get("content-type") || "";
     const contentDisposition = res.headers.get("content-disposition") || "";
     const isBinary =
+      resContentType.startsWith("image/") ||
+      resContentType.startsWith("video/") ||
+      resContentType.startsWith("audio/") ||
       resContentType.includes("application/pdf") ||
       resContentType.includes("application/vnd.openxmlformats") ||
       resContentType.includes("application/vnd.ms-excel") ||
@@ -356,7 +401,7 @@ export async function POST(
       const isExpectedAuthChallenge = (res.status === 401 || (res.status === 417 && isLoginMethod)) && (
         methodPath.includes("login") ||
         methodPath.includes("logout") ||
-        methodPath.includes("get_current_user") ||
+        op === "get_current_user" ||
         methodPath.includes("get_logged_user")
       );
       const isPermissionError = res.status === 403 && (
@@ -437,6 +482,15 @@ export async function GET(
 ) {
   const { slug } = await params;
   const methodPath = slug.join("/");
+
+  // A GET link to an old route (an <img src>, a download, a media link the backend wrote) goes to
+  // its /v1 route when the backend serves /v1 (it may serve /v1 only).
+  const v1Link = toV1Url(`/api/method/${methodPath}${req.nextUrl.search}`);
+  if (v1Link.startsWith("/v1/") && (await backendServesV1())) {
+    // Relative Location: behind a proxy req.nextUrl.origin can be the internal host.
+    return new Response(null, { status: 307, headers: { Location: v1Link } });
+  }
+
   const config = getFrappeConfig(req, methodPath);
   if (!config) {
     return NextResponse.json(
@@ -446,9 +500,8 @@ export async function GET(
   }
 
   try {
-    const isHeavyCvOrPdf =
-      methodPath === "agency_tracking.cv_api.render_cv_pdf" ||
-      methodPath.includes("get_batch_invoice_pdf");
+    const op = operationName(methodPath, req.nextUrl.searchParams.get("op"));
+    const isHeavyCvOrPdf = op === "render_cv_pdf" || op === "get_batch_invoice_pdf";
     const getMaxRetries = isHeavyCvOrPdf ? 0 : 2;
     const getTimeoutMs = isHeavyCvOrPdf ? 180000 : 45000;
 
@@ -466,6 +519,9 @@ export async function GET(
     const resContentType = res.headers.get("content-type") || "";
     const contentDisposition = res.headers.get("content-disposition") || "";
     const isBinary =
+      resContentType.startsWith("image/") ||
+      resContentType.startsWith("video/") ||
+      resContentType.startsWith("audio/") ||
       resContentType.includes("application/pdf") ||
       resContentType.includes("application/vnd.openxmlformats") ||
       resContentType.includes("application/vnd.ms-excel") ||
@@ -498,7 +554,7 @@ export async function GET(
       const isExpectedAuthChallenge = res.status === 401 && (
         methodPath.includes("login") ||
         methodPath.includes("logout") ||
-        methodPath.includes("get_current_user") ||
+        op === "get_current_user" ||
         methodPath.includes("get_logged_user")
       );
       const isPermissionError = res.status === 403 && (
@@ -506,7 +562,7 @@ export async function GET(
         String(data?.exception || "").includes("PermissionError") ||
         String(data?._error_message || "").includes("No permission")
       );
-      const isPhotoNotFoundError = res.status === 404 && methodPath.includes("get_candidate_photo");
+      const isPhotoNotFoundError = res.status === 404 && op === "get_candidate_photo";
       if (!isExpectedAuthChallenge && !isPermissionError && !isPhotoNotFoundError) {
         console.error("[PROXY ERROR GET]", methodPath, res.status, data);
       } else if (isPermissionError) {
@@ -542,7 +598,7 @@ export async function GET(
 
     // If photo is not found on backend (404), return a 1x1 transparent GIF with 200 OK
     // so browser <img> tags render cleanly without broken image icons or terminal 404 noise
-    const isPhotoNotFound = res.status === 404 && methodPath.includes("get_candidate_photo");
+    const isPhotoNotFound = res.status === 404 && op === "get_candidate_photo";
     if (isPhotoNotFound) {
       const transparentGif = Buffer.from(
         "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",

@@ -18,6 +18,7 @@ export const GENDER_OPTIONS = ["Male", "Female"] as const;
 
 export const RELIGION_OPTIONS = [
   "Muslim",
+  "Non-Muslim",
   "Orthodox",
   "Protestant",
   "Catholic",
@@ -32,19 +33,117 @@ export const MARITAL_STATUS_OPTIONS = [
 ] as const;
 
 export const EDUCATION_OPTIONS = [
-  "SECONDARY LEVEL",
-  "PRIMARY LEVEL",
-  "Primary Level",
-  "Secondary Level",
   "High School",
   "Associate Degree",
   "Bachelor's Degree",
   "Master's Degree",
   "Doctorate",
   "Other",
+  "SECONDARY LEVEL",
+  "PRIMARY LEVEL",
+  "Primary Level",
+  "Secondary Level",
+  "HIGH SCHOOL",
+  "DIPLOMA",
+  "BACHELOR'S DEGREE",
+  "MASTER'S DEGREE",
+  "OTHER",
 ] as const;
 
-export const COC_STATUS_OPTIONS = ["Pending", "Issued", "Not Started"] as const;
+/**
+ * Client-facing COC Status options required by business:
+ * - Have COC
+ * - No COC
+ * - On process
+ */
+export const CLIENT_COC_STATUS_OPTIONS = [
+  "Have COC",
+  "No COC",
+  "On process",
+] as const;
+
+export type ClientCocStatus = (typeof CLIENT_COC_STATUS_OPTIONS)[number];
+
+/**
+ * Backend-accepted COC Status options (Applicant.coc_status): the backend now stores the same
+ * three labels the office sees. Old values (Issued / Not Started / Pending) are refused.
+ */
+export const BACKEND_COC_STATUS_OPTIONS = [
+  "Have COC",
+  "No COC",
+  "On process",
+] as const;
+
+export type BackendCocStatus = (typeof BACKEND_COC_STATUS_OPTIONS)[number];
+
+export const COC_STATUS_OPTIONS = [
+  "Have COC",
+  "No COC",
+  "On process",
+  "Issued",
+  "Not Started",
+  "Pending",
+] as const;
+
+/**
+ * Maps any backend or legacy COC status string to client-facing label:
+ * - Issued / Passed / Certified -> Have COC
+ * - Not Started -> No COC
+ * - Pending / In Training -> On process
+ * - Preserve unknown values (per Requirement 8: do not silently map unknown statuses)
+ */
+export function toClientCocStatus(status?: string | null): ClientCocStatus | "" {
+  if (status === null || status === undefined) return "";
+  const trimmed = String(status).trim();
+  if (!trimmed) return "";
+
+  switch (trimmed) {
+    case "Issued":
+    case "Passed":
+    case "Certified":
+    case "Have COC":
+      return "Have COC";
+    case "Not Started":
+    case "No COC":
+      return "No COC";
+    case "Pending":
+    case "In Training":
+    case "On process":
+      return "On process";
+    default:
+      return trimmed as any;
+  }
+}
+
+/**
+ * Maps client-facing COC status label to backend-accepted value:
+ * - Have COC -> Issued
+ * - No COC -> Not Started
+ * - On process -> Pending
+ * - Preserve unknown values or already-backend values
+ */
+export function toBackendCocStatus(status?: string | null): BackendCocStatus | "" {
+  if (status === null || status === undefined) return "";
+  const trimmed = String(status).trim();
+  if (!trimmed) return "";
+
+  switch (trimmed) {
+    case "Have COC":
+    case "Issued":
+    case "Passed":
+    case "Certified":
+      return "Have COC";
+    case "No COC":
+    case "Not Started":
+      return "No COC";
+    case "On process":
+    case "Pending":
+    case "In Training":
+      return "On process";
+    default:
+      return trimmed as any;
+  }
+}
 
 export const MEDICAL_STATUS_OPTIONS = ["FIT", "UNFIT", "Pending"] as const;
 
@@ -118,6 +217,7 @@ export const baseApplicantSchema = z.object({
   // Stage 1: Mandatory for Draft (Draft Floor)
   applicant_type: z.enum(APPLICANT_TYPE_OPTIONS).default("Standard"),
   entry_track: z.enum(APPLICANT_TYPE_OPTIONS).optional(),
+  muayena_agency: optionalString,
   application_number: optionalString,
   first_name: z.string().trim().default(""),
   middle_name: optionalString,
@@ -154,7 +254,7 @@ export const baseApplicantSchema = z.object({
   place_of_issue: optionalString.default("ADDIS ABABA"),
   place_of_birth: optionalString,
   job_applied: optionalString.default("HOUSE WORKER"),
-  highest_education: z.enum(EDUCATION_OPTIONS).or(z.literal("")).default("SECONDARY LEVEL"),
+  highest_education: z.enum(EDUCATION_OPTIONS).or(z.literal("")).default("High School"),
   labour_id: optionalString,
   national_id: optionalString,
   contact_person_name: optionalString,
@@ -162,7 +262,7 @@ export const baseApplicantSchema = z.object({
   emergency_contact_name: optionalString,
   emergency_contact_phone: optionalString,
   emergency_relationship: optionalString,
-  coc_status: z.enum(COC_STATUS_OPTIONS).or(z.literal("")).default(""),
+  coc_status: z.enum(COC_STATUS_OPTIONS).or(z.literal("")).optional().default(""),
   exam_date: optionalString,
   medical_status: z.enum(MEDICAL_STATUS_OPTIONS).or(z.literal("")).default(""),
   medical_issue_date: optionalString,
@@ -170,7 +270,7 @@ export const baseApplicantSchema = z.object({
 
   // Canonical Frappe DocType Field Aliases (Required for backend Registered status)
   target_job: optionalString.default("HOUSE WORKER"),
-  education: z.enum(EDUCATION_OPTIONS).or(z.literal("")).default("SECONDARY LEVEL"),
+  education: z.enum(EDUCATION_OPTIONS).or(z.literal("")).default("High School"),
   salary_amount: optionalNumber(
     z.number({ invalid_type_error: "Please enter a valid salary amount" }).min(0, "Salary amount cannot be negative")
   ),
@@ -187,11 +287,6 @@ export const baseApplicantSchema = z.object({
   passport_scan: optionalString,
   college_certificate: optionalString,
   original_id_scan: optionalString,
-
-  // Video & Intro Attachments
-  video_url: optionalString,
-  intro_video: optionalString,
-  video: optionalString,
 
   // Second Contact Person (Delala / Broker)
   second_contact_name: optionalString,
@@ -229,8 +324,8 @@ export const baseApplicantSchema = z.object({
     if (Number.isNaN(num) || num < 0) return 0;
     return num;
   }, z.number().min(0).max(50).optional().nullable()),
-  english_level: optionalString,
-  arabic_level: optionalString,
+  english_level: optionalString.default("None"),
+  arabic_level: optionalString.default("None"),
   experience_country: optionalString,
   experience_period: optionalString,
   skill_cleaning: z.union([z.boolean(), z.string(), z.number()]).default(1),
@@ -254,7 +349,7 @@ export const baseApplicantSchema = z.object({
   registration_date: optionalString,
   is_active: optionalBoolean.default(true),
   passport_type: optionalString.default("Normal"),
-  qualification: optionalString.default("SECONDARY LEVEL"),
+  qualification: optionalString.default("High School"),
   visa_number: optionalString,
   sponsor_name: optionalString,
   sponsor_id: optionalString,
@@ -394,18 +489,13 @@ export const stage2RegistrationSchema = stage1DraftBaseSchema
       errorMap: () => ({ message: "Please select a Marital Status" }),
     }),
 
-    phone_number: z
-      .string({ required_error: "Primary Phone Number is required for registration" })
-      .trim()
-      .min(9, "Phone Number must be at least 9 digits")
-      .max(18, "Phone Number cannot exceed 18 digits")
-      .regex(PHONE_REGEX, "Please enter a valid Phone Number (e.g. +251911223344)"),
+    phone_number: optionalString
+      .refine(
+        (val) => !val || (val.length >= 9 && val.length <= 18 && PHONE_REGEX.test(val)),
+        "Please enter a valid Phone Number (e.g. +251911223344)"
+      ),
 
-    city: z
-      .string({ required_error: "City is required for registration" })
-      .trim()
-      .min(2, "City is required (e.g. Addis Ababa)")
-      .max(60),
+    city: optionalString,
 
     country: z
       .string({ required_error: "Country is required for registration" })
@@ -506,6 +596,16 @@ export const stage2RegistrationSchema = stage1DraftBaseSchema
   })
   .superRefine((data: any, ctx: z.RefinementCtx) => {
     const isMuayena = data.applicant_type === "Muayena" || data.entry_track === "Muayena";
+
+    if (isMuayena) {
+      if (!data.muayena_agency || !String(data.muayena_agency).trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "A Muayena worker is registered with their agency: pick the agency.",
+          path: ["muayena_agency"],
+        });
+      }
+    }
 
     // For Standard applicants: CV generation fields and salary are mandatory
     if (!isMuayena) {

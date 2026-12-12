@@ -2,21 +2,32 @@
  * V2 Applicant Lifecycle API
  * 
  * Authoritative Backend Endpoints:
- * - POST /api/method/agency_tracking.applicant_api.create_applicant
- * - POST /api/method/agency_tracking.applicant_api.get_applicant
- * - POST /api/method/agency_tracking.applicant_api.list_applicants
- * - POST /api/method/agency_tracking.applicant_api.register_applicant
- * - POST /api/method/agency_tracking.applicant_api.update_applicant
- * - POST /api/method/agency_tracking.applicant_api.update_applicant_for_lmis
- * - POST /api/method/agency_tracking.applicant_api.cancel_applicant
- * - POST /api/method/agency_tracking.applicant_api.restart_applicant
- * - POST /api/method/agency_tracking.applicant_api.set_country_ban
- * - POST /api/method/agency_tracking.applicant_api.list_country_bans
- * - POST /api/method/agency_tracking.applicant_api.remove_country_ban
+ * - POST /api/method/agency_tracking.api.applicant.write?op=create_applicant
+ * - POST /api/method/agency_tracking.api.applicant.read?op=get_applicant
+ * - POST /api/method/agency_tracking.api.applicant.read?op=list_applicants
+ * - POST /api/method/agency_tracking.api.applicant.write?op=register_applicant
+ * - POST /api/method/agency_tracking.api.applicant.write?op=update_applicant
+ * - POST /api/method/agency_tracking.api.applicant.write?op=update_applicant_for_lmis
+ * - POST /api/method/agency_tracking.api.applicant.write?op=cancel_applicant
+ * - POST /api/method/agency_tracking.api.applicant.write?op=restart_applicant
+ * - POST /api/method/agency_tracking.api.reversal.write?op=reverse_last_step (restore a cancelled applicant)
+ * - POST /api/method/agency_tracking.api.country_ban.write?op=set_country_ban
+ * - POST /api/method/agency_tracking.api.country_ban.read?op=list_country_bans
+ * - POST /api/method/agency_tracking.api.country_ban.write?op=remove_country_ban
  * - POST /api/method/agency_tracking.applicant_api.log_applicant_fee
  */
 
-import { requestV2 } from "./client";
+import { requestV2, ApiV2Error, isV1Unavailable } from "./client";
+import { cleanFileId } from "./documents";
+import { reverseLastStepV2 } from "./undo";
+import type { V2MedicalCurrent } from "./medical";
+import {
+  toClientCocStatus,
+  toBackendCocStatus,
+  CLIENT_COC_STATUS_OPTIONS,
+} from "@/lib/validations/applicant.schema";
+
+export { toClientCocStatus, toBackendCocStatus, CLIENT_COC_STATUS_OPTIONS };
 
 export type V2ApplicantLifecycleStatus =
   | "Draft"
@@ -30,11 +41,17 @@ export interface V2CreateApplicantPayload {
   nationality: string;
   entry_track: "Standard" | "Muayena";
   destination_country?: string;
+  muayena_agency?: string;
   [key: string]: any;
 }
 
-export interface V2ApplicantDetails {
+export interface V2ApplicantDetails 
+{
+  medical_current?: V2MedicalCurrent;
   name: string;
+  applicant_id?: string;
+  application_number?: string;
+  e_number?: string;
   full_name: string;
   first_name?: string;
   middle_name?: string;
@@ -42,6 +59,7 @@ export interface V2ApplicantDetails {
   gender: string;
   nationality: string;
   entry_track?: "Standard" | "Muayena";
+  muayena_agency?: string;
   status?: V2ApplicantLifecycleStatus | string;
   applicant_state?: string;
   destination_country?: string;
@@ -75,9 +93,6 @@ export interface V2ApplicantDetails {
   is_uploaded_to_musaned?: number | boolean;
   musaned_status?: string;
   musaned_reference_no?: string;
-  video_url?: string;
-  intro_video?: string;
-  video?: string;
   creation?: string;
   modified?: string;
   [key: string]: any;
@@ -146,6 +161,100 @@ export function isExperiencedCountry(country?: string | null): boolean {
   return !nonCountries.includes(trimmed);
 }
 
+export type BackendEducationLevel =
+  | ""
+  | "High School"
+  | "Associate Degree"
+  | "Bachelor's Degree"
+  | "Master's Degree"
+  | "Doctorate"
+  | "Other";
+
+/**
+ * Maps arbitrary or legacy education/qualification strings into Frappe backend's
+ * exact Select options for the `education` field:
+ * "", "High School", "Associate Degree", "Bachelor's Degree", "Master's Degree", "Doctorate", "Other"
+ */
+export function mapEducationLevelToBackend(val?: string | null): BackendEducationLevel {
+  if (!val) return "";
+  const clean = String(val).trim();
+  if (!clean) return "";
+
+  const upper = clean.toUpperCase();
+
+  // High School matches
+  if (
+    upper === "HIGH SCHOOL" ||
+    upper === "SECONDARY LEVEL" ||
+    upper === "PRIMARY LEVEL" ||
+    upper === "ELEMENTARY" ||
+    upper === "MIDDLE SCHOOL"
+  ) {
+    return "High School";
+  }
+
+  // Associate Degree matches
+  if (
+    upper === "ASSOCIATE DEGREE" ||
+    upper === "ASSOCIATE" ||
+    upper === "DIPLOMA" ||
+    upper === "TVET" ||
+    upper === "COLLEGE DIPLOMA"
+  ) {
+    return "Associate Degree";
+  }
+
+  // Bachelor's Degree matches
+  if (
+    upper === "BACHELOR'S DEGREE" ||
+    upper === "BACHELORS DEGREE" ||
+    upper === "BACHELOR" ||
+    upper === "DEGREE" ||
+    upper === "UNIVERSITY DEGREE"
+  ) {
+    return "Bachelor's Degree";
+  }
+
+  // Master's Degree matches
+  if (
+    upper === "MASTER'S DEGREE" ||
+    upper === "MASTERS DEGREE" ||
+    upper === "MASTER" ||
+    upper === "POSTGRADUATE"
+  ) {
+    return "Master's Degree";
+  }
+
+  // Doctorate matches
+  if (
+    upper === "DOCTORATE" ||
+    upper === "DOCTOR" ||
+    upper === "PHD" ||
+    upper === "PH.D"
+  ) {
+    return "Doctorate";
+  }
+
+  // Other matches
+  if (upper === "OTHER" || upper === "NONE" || upper === "NOT SPECIFIED") {
+    return "Other";
+  }
+
+  // Exact case match with allowed options
+  const allowed: readonly BackendEducationLevel[] = [
+    "High School",
+    "Associate Degree",
+    "Bachelor's Degree",
+    "Master's Degree",
+    "Doctorate",
+    "Other",
+  ];
+  const matched = allowed.find((opt) => opt.toLowerCase() === clean.toLowerCase());
+  if (matched) return matched;
+
+  return "Other";
+}
+
 /**
  * Normalizes applicant fields between frontend aliases and Frappe DocType fields.
  * Ensures target_job, education, salary_amount, salary_currency, photograph, etc.
@@ -186,6 +295,15 @@ export function normalizeApplicantFields<T extends Record<string, any>>(payload:
     result.applicant_type = normalizedTrack;
   }
 
+  // 0.2 Muayena Agency Handling (only Muayena workers carry muayena_agency)
+  if (result.entry_track === "Muayena" || result.applicant_type === "Muayena") {
+    if (result.muayena_agency) {
+      result.muayena_agency = String(result.muayena_agency).trim();
+    }
+  } else {
+    delete result.muayena_agency;
+  }
+
   // 1. Target Job / Position / Occupation
   const job = result.target_job || result.job_applied || result.occupation;
   if (job) {
@@ -205,23 +323,20 @@ export function normalizeApplicantFields<T extends Record<string, any>>(payload:
   // 2. Education / Qualification
   const edu = result.qualification || result.education || result.highest_education;
   if (edu) {
-    result.qualification = edu;
-    result.highest_education = edu;
-    // For Frappe DocType Select option compatibility: if SECONDARY LEVEL or PRIMARY LEVEL, map education field to "High School"
-    if (String(edu).toUpperCase() === "SECONDARY LEVEL" || String(edu).toUpperCase() === "PRIMARY LEVEL") {
-      result.education = "High School";
-    } else {
-      result.education = edu;
-    }
+    const canonicalEdu = mapEducationLevelToBackend(edu);
+    result.qualification = canonicalEdu;
+    result.highest_education = canonicalEdu;
+    result.education = canonicalEdu;
   } else if (result.entry_track !== "Muayena" && result.applicant_type !== "Muayena") {
     result.education = "High School";
     result.highest_education = "High School";
-    result.qualification = "SECONDARY LEVEL";
+    result.qualification = "High School";
   }
 
   // 2.1 Religion (frontend default: Islam; Frappe Select compatibility: Muslim)
   if (result.religion) {
     const rel = String(result.religion).trim();
+    if (rel.toLowerCase() === "non-muslim") result.religion = "Non-Muslim";
     if (rel.toLowerCase() === "islam") {
       result.religion = "Muslim";
     }
@@ -339,23 +454,6 @@ export function normalizeApplicantFields<T extends Record<string, any>>(payload:
     result.photo_passport = photo;
   }
 
-  // 5.1 Candidate Video / Interview Video (Synchronize all video aliases)
-  const videoVal =
-    result.video_url ||
-    result.intro_video ||
-    result.video ||
-    result.video_interview ||
-    result.candidate_video ||
-    result.interview_video;
-  if (videoVal) {
-    result.video_url = videoVal;
-    result.intro_video = videoVal;
-    result.video = videoVal;
-    result.video_interview = videoVal;
-    result.candidate_video = videoVal;
-    result.interview_video = videoVal;
-  }
-
   // 6. Passport Expiry Date
   const expiry = result.passport_expiry_date || result.passport_expiry;
   if (expiry) {
@@ -382,11 +480,26 @@ export function normalizeApplicantFields<T extends Record<string, any>>(payload:
     result.phone_number = phoneVal;
   }
 
-  // 9. Labor ID
+  // 9. Labor ID & National ID
   const laborIdVal = result.labor_id || result.labour_id;
   if (laborIdVal) {
-    result.labor_id = laborIdVal;
-    result.labour_id = laborIdVal;
+    const cleanLabor = String(laborIdVal).trim();
+    result.labor_id = cleanLabor;
+    result.labour_id = cleanLabor;
+  }
+  if (result.national_id !== undefined && result.national_id !== null) {
+    result.national_id = String(result.national_id).trim();
+  }
+
+  // 9.1 COC Status & Exam Date
+  const examDateVal = result.exam_date || result.certified_date;
+  if (examDateVal) {
+    const cleanDate = String(examDateVal).trim();
+    result.exam_date = cleanDate;
+    result.certified_date = cleanDate;
+  }
+  if (result.coc_status !== undefined && result.coc_status !== null) {
+    result.coc_status = String(result.coc_status).trim();
   }
 
   // 10. Emergency Contact Person, Phone & Relationship Aliasing
@@ -447,6 +560,21 @@ export function normalizeApplicantFields<T extends Record<string, any>>(payload:
     }
   }
 
+  // 11.1 Sanitize medical_status: backend only accepts "", "Pending", "FIT", "UNFIT"
+  if (result.medical_status !== undefined && result.medical_status !== null) {
+    const medUpper = String(result.medical_status).trim().toUpperCase();
+    if (medUpper === "FIT") {
+      result.medical_status = "FIT";
+    } else if (medUpper === "UNFIT") {
+      result.medical_status = "UNFIT";
+    } else if (medUpper === "PENDING" || medUpper === "IN PROGRESS") {
+      result.medical_status = "Pending";
+    } else {
+      // Map any unrecognized value like "NOT DONE", "NONE", or "" to ""
+      result.medical_status = "";
+    }
+  }
+
   // 12. Optional date fields - strip empty string so backend date parser does not fail
   if (result.medical_expiry_date === "" || result.medical_expiry_date === null) {
     delete result.medical_expiry_date;
@@ -454,96 +582,39 @@ export function normalizeApplicantFields<T extends Record<string, any>>(payload:
   if (result.medical_issue_date === "" || result.medical_issue_date === null) {
     delete result.medical_issue_date;
   }
+  if (result.exam_date === "" || result.exam_date === null) {
+    delete result.exam_date;
+  }
+  if (result.certified_date === "" || result.certified_date === null) {
+    delete result.certified_date;
+  }
+
+  // 13. Integer count fields — backend Applicant.children is Int; coerce form strings/aliases
+  //     without injecting children: 0 onto partial updates that omit the field.
+  if (
+    result.children !== undefined ||
+    result.number_of_children !== undefined ||
+    result.children_count !== undefined
+  ) {
+    const rawChildren =
+      result.children !== undefined && result.children !== null && result.children !== ""
+        ? result.children
+        : result.number_of_children !== undefined &&
+            result.number_of_children !== null &&
+            result.number_of_children !== ""
+          ? result.number_of_children
+          : result.children_count;
+    if (rawChildren === "" || rawChildren === null || rawChildren === undefined) {
+      result.children = 0;
+    } else {
+      const parsedChildren = Number(rawChildren);
+      if (Number.isFinite(parsedChildren) && parsedChildren >= 0) {
+        result.children = Math.trunc(parsedChildren);
+      }
+    }
+  }
 
   return result as T;
-}
-
-/**
- * Permanently links an uploaded video file to an Applicant record in Frappe File registry.
- * Ensures persistence even when Applicant DocType lacks a dedicated video_url database column.
- */
-export async function attachVideoToApplicantV2(
-  applicantName: string,
-  videoUrl: string
-): Promise<void> {
-  if (!applicantName || !videoUrl || !videoUrl.trim()) return;
-  const cleanUrl = videoUrl.trim();
-  const fileName = cleanUrl.split("/").pop()?.split("?")[0] || "candidate_video.mp4";
-
-  try {
-    // 1. Check if Frappe already has a File document for this URL
-    let fileDocName: string | null = null;
-    let isAlreadyLinked = false;
-
-    try {
-      const existingFiles = await requestV2<any[]>("/api/method/frappe.client.get_list", {
-        method: "POST",
-        body: {
-          doctype: "File",
-          filters: { file_url: cleanUrl },
-          fields: ["name", "file_url", "attached_to_doctype", "attached_to_name"],
-          limit_page_length: 5,
-        },
-      });
-
-      if (Array.isArray(existingFiles) && existingFiles.length > 0) {
-        fileDocName = existingFiles[0].name;
-        isAlreadyLinked =
-          existingFiles[0].attached_to_name === applicantName &&
-          existingFiles[0].attached_to_doctype === "Applicant";
-      }
-    } catch {
-      // get_list check fallback
-    }
-
-    if (fileDocName && !isAlreadyLinked) {
-      await requestV2("/api/method/frappe.client.set_value", {
-        method: "POST",
-        body: {
-          doctype: "File",
-          name: fileDocName,
-          fieldname: {
-            attached_to_doctype: "Applicant",
-            attached_to_name: applicantName,
-            attached_to_field: "video_url",
-          },
-        },
-      });
-    } else if (!fileDocName) {
-      // 2. Insert new File record attached to Applicant
-      await requestV2("/api/method/frappe.client.insert", {
-        method: "POST",
-        body: {
-          doc: {
-            doctype: "File",
-            file_name: fileName,
-            file_url: cleanUrl,
-            attached_to_doctype: "Applicant",
-            attached_to_name: applicantName,
-            attached_to_field: "video_url",
-            is_private: 0,
-          },
-        },
-      });
-    }
-
-    // 3. In addition, attempt setting video_url directly on Applicant doc via frappe.client.set_value (in case custom field exists)
-    try {
-      await requestV2("/api/method/frappe.client.set_value", {
-        method: "POST",
-        body: {
-          doctype: "Applicant",
-          name: applicantName,
-          fieldname: "video_url",
-          value: cleanUrl,
-        },
-      });
-    } catch {
-      // DocType might not have video_url column in MariaDB tabApplicant; ignored safely
-    }
-  } catch (err) {
-    console.warn("[attachVideoToApplicantV2] Note linking file attachment:", err);
-  }
 }
 
 /**
@@ -553,19 +624,16 @@ export async function createApplicantV2(
   payload: V2CreateApplicantPayload
 ): Promise<{ name?: string; message?: string; [key: string]: any }> {
   const cleanPayload = normalizeApplicantFields(payload);
+  if (cleanPayload.coc_status !== undefined) {
+    cleanPayload.coc_status = toBackendCocStatus(cleanPayload.coc_status);
+  }
   const res = await requestV2<{ name?: string; message?: string; [key: string]: any }>(
-    "/api/method/agency_tracking.applicant_api.create_applicant",
+    "/api/method/agency_tracking.api.applicant.write?op=create_applicant",
     {
       method: "POST",
       body: cleanPayload,
     }
   );
-
-  const createdName = res?.name || (res as any)?.message?.name;
-  const videoUrl = cleanPayload.video_url || cleanPayload.intro_video || cleanPayload.video;
-  if (createdName && videoUrl) {
-    await attachVideoToApplicantV2(createdName, videoUrl);
-  }
 
   return res;
 }
@@ -577,7 +645,7 @@ export async function getApplicantV2(
   applicantName: string
 ): Promise<V2ApplicantDetails> {
   const result = await requestV2<V2ApplicantDetails>(
-    "/api/method/agency_tracking.applicant_api.get_applicant",
+    "/api/method/agency_tracking.api.applicant.read?op=get_applicant",
     {
       method: "POST",
       body: { applicant_name: applicantName },
@@ -588,64 +656,11 @@ export async function getApplicantV2(
   if (result) {
     const normalized = normalizeApplicantFields(result);
     Object.assign(result, normalized);
+    if (result.coc_status !== undefined) {
+      result.coc_status = toClientCocStatus(result.coc_status);
+    }
     if (result.status && !result.applicant_state) {
       result.applicant_state = result.status;
-    }
-
-    // Video interview persistence:
-    // If video_url is not returned on the Applicant document directly, query attachments for this Applicant from Frappe
-    if (!result.video_url && !result.intro_video && !result.video) {
-      try {
-        let videoFound = "";
-
-        // 1. Query frappe.client.get_list for File attached to Applicant
-        try {
-          const files = await requestV2<any[]>("/api/method/frappe.client.get_list", {
-            method: "POST",
-            body: {
-              doctype: "File",
-              filters: {
-                attached_to_doctype: "Applicant",
-                attached_to_name: applicantName,
-              },
-              fields: ["name", "file_name", "file_url", "attached_to_field"],
-              order_by: "creation desc",
-              limit_page_length: 20,
-            },
-          });
-
-          if (Array.isArray(files) && files.length > 0) {
-            const vFile = files.find((f) => {
-              const u = String(f.file_url || "").toLowerCase();
-              const n = String(f.file_name || "").toLowerCase();
-              const fld = String(f.attached_to_field || "").toLowerCase();
-              return (
-                fld.includes("video") ||
-                /\.(mp4|webm|mov|m4v|avi|mkv)(\?.*)?$/i.test(u) ||
-                /\.(mp4|webm|mov|m4v|avi|mkv)$/i.test(n) ||
-                n.includes("video") ||
-                n.includes("interview") ||
-                u.includes("video") ||
-                u.includes("interview")
-              );
-            });
-            if (vFile?.file_url) {
-              videoFound = vFile.file_url;
-            }
-          }
-        } catch {
-          // frappe.client.get_list fallback
-        }
-
-
-        if (videoFound) {
-          result.video_url = videoFound;
-          result.intro_video = videoFound;
-          result.video = videoFound;
-        }
-      } catch (err) {
-        console.warn("[getApplicantV2] could not resolve candidate video attachments:", err);
-      }
     }
   }
 
@@ -673,7 +688,7 @@ export async function listApplicantsV2(
 export async function listApplicantsV2(
   filters?: Record<string, any> | any[] | string,
   limitPageLength: number = 100,
-  orderBy: string = "creation desc",
+  orderBy: string = "modified desc",
   limitStart: number = 0,
   withTotal: number = 0
 ): Promise<V2ApplicantDetails[] | { data: V2ApplicantDetails[]; total_count: number }> {
@@ -689,7 +704,7 @@ export async function listApplicantsV2(
 
   const filtersParam = typeof cleanFilters === "object" ? JSON.stringify(cleanFilters) : cleanFilters;
   const result = await requestV2<any>(
-    "/api/method/agency_tracking.applicant_api.list_applicants",
+    "/api/method/agency_tracking.api.applicant.read?op=list_applicants",
     {
       method: "POST",
       body: {
@@ -717,6 +732,9 @@ export async function listApplicantsV2(
   const mapped = rawList.map((item: V2ApplicantDetails) => {
     const normalized = normalizeApplicantFields(item);
     Object.assign(item, normalized);
+    if (item.coc_status !== undefined) {
+      item.coc_status = toClientCocStatus(item.coc_status);
+    }
     if (item.status && !item.applicant_state) {
       item.applicant_state = item.status;
     }
@@ -747,7 +765,7 @@ export async function registerApplicantV2(
   overrideReason?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.applicant_api.register_applicant",
+    "/api/method/agency_tracking.api.applicant.write?op=register_applicant",
     {
       method: "POST",
       body: {
@@ -770,8 +788,11 @@ export async function updateApplicantV2(
   overrideReason?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   const cleanFields = extraFields ? normalizeApplicantFields(extraFields) : {};
+  if (cleanFields.coc_status !== undefined) {
+    cleanFields.coc_status = toBackendCocStatus(cleanFields.coc_status);
+  }
   const res = await requestV2<{ message?: string; [key: string]: any }>(
-    "/api/method/agency_tracking.applicant_api.update_applicant",
+    "/api/method/agency_tracking.api.applicant.write?op=update_applicant",
     {
       method: "POST",
       body: {
@@ -781,11 +802,6 @@ export async function updateApplicantV2(
       },
     }
   );
-
-  const videoUrl = cleanFields.video_url || cleanFields.intro_video || cleanFields.video;
-  if (applicantName && videoUrl) {
-    await attachVideoToApplicantV2(applicantName, videoUrl);
-  }
 
   return res;
 }
@@ -828,11 +844,22 @@ export async function updateApplicantForCvV2(
   };
   for (const key of allowlist) {
     if (fields[key] !== undefined) {
-      body[key] = fields[key];
+      if (key === "children") {
+        const raw: unknown = fields[key];
+        if (raw === null || raw === undefined || String(raw).trim() === "") {
+          body[key] = 0;
+        } else {
+          const parsed = Number(raw);
+          body[key] =
+            Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : raw;
+        }
+      } else {
+        body[key] = fields[key];
+      }
     }
   }
   return requestV2(
-    "/api/method/agency_tracking.applicant_api.update_applicant_for_cv",
+    "/api/method/agency_tracking.api.applicant.write?op=update_applicant_for_cv",
     {
       method: "POST",
       body,
@@ -848,11 +875,9 @@ export async function updateApplicantForLmisV2(
   payload: V2LmisUpdatePayload
 ): Promise<{ message?: string; [key: string]: any }> {
   // Frappe DocType validation strictly allows: "", "Pending", "Issued", "Not Started"
-  let sanitizedCocStatus = payload.coc_status;
-  if (sanitizedCocStatus === "Passed") {
-    sanitizedCocStatus = "Issued";
-  } else if (sanitizedCocStatus && !["Pending", "Issued", "Not Started"].includes(sanitizedCocStatus)) {
-    sanitizedCocStatus = "Not Started";
+  let sanitizedCocStatus: string | undefined = undefined;
+  if (payload.coc_status !== undefined) {
+    sanitizedCocStatus = toBackendCocStatus(payload.coc_status);
   }
 
   // Ensure applicant ID (APP-XXXXX) is never saved into labor_id
@@ -875,7 +900,7 @@ export async function updateApplicantForLmisV2(
   delete (cleanPayload as any).emergency_phone;
 
   return requestV2(
-    "/api/method/agency_tracking.applicant_api.update_applicant_for_lmis",
+    "/api/method/agency_tracking.api.applicant.write?op=update_applicant_for_lmis",
     {
       method: "POST",
       body: cleanPayload,
@@ -892,7 +917,7 @@ export async function cancelApplicantV2(
   reason: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.applicant_api.cancel_applicant",
+    "/api/method/agency_tracking.api.applicant.write?op=cancel_applicant",
     {
       method: "POST",
       body: {
@@ -903,9 +928,142 @@ export async function cancelApplicantV2(
   );
 }
 
+export interface V2PreCancellationSnapshot {
+  previousApplicantStage: "Draft" | "Registered" | "CV Generated" | string;
+  previousPlacementStatus: "None" | "Selected" | "Processing" | "Stamped" | "Ticketed" | "Departed" | string;
+  contractorName?: string;
+  destinationCountry?: string;
+  cycleNumber: number;
+  cancellationReason?: string;
+  isMuayena: boolean;
+  hasContract: boolean;
+  hasVisa: boolean;
+  hasTicket: boolean;
+  isDeparted: boolean;
+  isMedicalUnfit: boolean;
+  unfitSource?: "Applicant" | "SelectedMedical" | "PredepartureMedical";
+}
+
 /**
- * Restarts a Cancelled Applicant back to Draft or Registered.
- * Automatically increments cycle_number.
+ * Derives the pre-cancellation workflow snapshot from authoritative applicant and placement records.
+ */
+export function getPreCancellationSnapshot(
+  applicant?: V2ApplicantDetails | null,
+  placements?: any[] | null
+): V2PreCancellationSnapshot {
+  const cycleNumber = Number(applicant?.cycle_number || 1);
+  const isMuayena = Boolean(
+    applicant?.entry_track === "Muayena" ||
+    applicant?.applicant_type === "Muayena" ||
+    (applicant as any)?.is_muayena
+  );
+
+  // Find the primary or most recent placement
+  const placement = placements && placements.length > 0 ? placements[0] : null;
+
+  // Derive previous placement status from archived fields
+  let previousPlacementStatus = "None";
+  const hasContract = Boolean(placement?.contract_file || placement?.contract_number);
+  const hasVisa = Boolean(placement?.visa_file || placement?.visa_number || placement?.visa_reference_number);
+  const hasTicket = Boolean(placement?.ticket_number || placement?.flight_date);
+  const isDeparted = Boolean(placement?.departed_on || placement?.arrival_confirmed);
+
+  if (placement) {
+    if (isDeparted) {
+      previousPlacementStatus = "Departed";
+    } else if (hasTicket) {
+      previousPlacementStatus = "Ticketed";
+    } else if (hasVisa) {
+      previousPlacementStatus = "Stamped";
+    } else if (placement.medical_selected_status === "FIT" || placement.corridor_state || hasContract) {
+      previousPlacementStatus = hasContract ? "Processing" : "Selected";
+    } else if (placement.contractor || placement.contractor_name) {
+      previousPlacementStatus = "Selected";
+    } else {
+      previousPlacementStatus = "Selected";
+    }
+  }
+
+  // Derive previous applicant stage
+  let previousApplicantStage: string = "Registered";
+  if (isMuayena) {
+    previousApplicantStage = placement ? "Selected" : "Registered";
+  } else {
+    const hasCv = Boolean(
+      applicant?.cv_file ||
+      applicant?.cv_url ||
+      applicant?.cv_pdf ||
+      (applicant as any)?.has_cv ||
+      placement
+    );
+    if (hasCv) {
+      previousApplicantStage = "CV Generated";
+    } else if (applicant?.passport_number) {
+      previousApplicantStage = "Registered";
+    } else {
+      previousApplicantStage = "Draft";
+    }
+  }
+
+  // Check UNFIT medical flags across applicant and placement checkpoints
+  let isMedicalUnfit = false;
+  let unfitSource: "Applicant" | "SelectedMedical" | "PredepartureMedical" | undefined;
+  if (applicant?.medical_status === "UNFIT") {
+    isMedicalUnfit = true;
+    unfitSource = "Applicant";
+  } else if (placement?.medical_selected_status === "UNFIT") {
+    isMedicalUnfit = true;
+    unfitSource = "SelectedMedical";
+  } else if (placement?.medical_2_status === "UNFIT") {
+    isMedicalUnfit = true;
+    unfitSource = "PredepartureMedical";
+  }
+
+  const cancellationReason =
+    applicant?.remarks ||
+    (applicant as any)?.cancel_reason ||
+    (applicant as any)?.cancellation_reason ||
+    (placement as any)?.cancel_reason ||
+    (placement as any)?.remarks ||
+    undefined;
+
+  return {
+    previousApplicantStage,
+    previousPlacementStatus,
+    contractorName: placement?.contractor_name || placement?.contractor || applicant?.contractor_name,
+    destinationCountry: placement?.destination_country || applicant?.destination_country,
+    cycleNumber,
+    cancellationReason,
+    isMuayena,
+    hasContract,
+    hasVisa,
+    hasTicket,
+    isDeparted,
+    isMedicalUnfit,
+    unfitSource,
+  };
+}
+
+/**
+ * Restores a Cancelled Applicant process back to its exact pre-cancellation state.
+ * Unlike restart_applicant, this keeps the current cycle_number and brings back the
+ * Placement and Clearance Steps the cancel closed, each to the status it had.
+ * The backend does this as the undo of the cancel: reversal.reverse_last_step on the
+ * Applicant, from Cancelled (Registrar or Manager).
+ */
+export async function restoreApplicantProcessV2(
+  applicantName: string,
+  reason: string
+): Promise<{ message?: string; applicant?: V2ApplicantDetails; [key: string]: any }> {
+  if (!reason || !reason.trim()) {
+    throw new Error("A written restoration reason is required to restore a cancelled applicant process.");
+  }
+  return reverseLastStepV2("Applicant", applicantName, "Cancelled", reason.trim());
+}
+
+/**
+ * Restarts a Cancelled Applicant back to Draft or Registered as a NEW attempt.
+ * Automatically increments cycle_number. Previous Placement and Clearance Steps remain historical.
  */
 export async function restartApplicantV2(
   applicantName: string,
@@ -914,7 +1072,7 @@ export async function restartApplicantV2(
   overrideReason?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.applicant_api.restart_applicant",
+    "/api/method/agency_tracking.api.applicant.write?op=restart_applicant",
     {
       method: "POST",
       body: {
@@ -928,7 +1086,7 @@ export async function restartApplicantV2(
 }
 
 /**
- * Sets a permanent per-(Applicant, Country) ban ("Ashara Teyezuwal").
+ * Sets a permanent per-(Applicant, Country) ban.
  */
 export async function setCountryBanV2(
   applicantName: string,
@@ -936,7 +1094,7 @@ export async function setCountryBanV2(
   reason: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.applicant_api.set_country_ban",
+    "/api/method/agency_tracking.api.country_ban.write?op=set_country_ban",
     {
       method: "POST",
       body: {
@@ -957,7 +1115,7 @@ export async function listCountryBansV2(
   activeOnly: number = 1
 ): Promise<V2CountryBanRecord[]> {
   const result = await requestV2<V2CountryBanRecord[] | { bans?: V2CountryBanRecord[] }>(
-    "/api/method/agency_tracking.applicant_api.list_country_bans",
+    "/api/method/agency_tracking.api.country_ban.read?op=list_country_bans",
     {
       method: "POST",
       body: {
@@ -981,7 +1139,7 @@ export async function removeCountryBanV2(
   liftReason?: string
 ): Promise<{ lifted?: string; status?: string; message?: any }> {
   return requestV2(
-    "/api/method/agency_tracking.applicant_api.remove_country_ban",
+    "/api/method/agency_tracking.api.country_ban.write?op=remove_country_ban",
     {
       method: "POST",
       body: {
@@ -1021,7 +1179,7 @@ export async function requestCountryBanExceptionV2(
   country?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.applicant_api.request_country_ban_exception",
+    "/api/method/agency_tracking.api.country_ban.write?op=request_country_ban_exception",
     {
       method: "POST",
       body: {
@@ -1047,7 +1205,7 @@ export async function listCountryBanRequestsV2(
   if (applicantName) body.applicant_name = applicantName;
 
   const result = await requestV2<any>(
-    "/api/method/agency_tracking.applicant_api.list_country_ban_requests",
+    "/api/method/agency_tracking.api.country_ban.read?op=list_country_ban_requests",
     {
       method: "POST",
       body,
@@ -1069,7 +1227,7 @@ export async function decideCountryBanRequestV2(
   note?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.applicant_api.decide_country_ban_request",
+    "/api/method/agency_tracking.api.country_ban.write?op=decide_country_ban_request",
     {
       method: "POST",
       body: {
@@ -1091,7 +1249,7 @@ export async function undoCountryBanLiftV2(
   reason?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.applicant_api.undo_country_ban_lift",
+    "/api/method/agency_tracking.api.country_ban.write?op=undo_country_ban_lift",
     {
       method: "POST",
       body: {
@@ -1112,7 +1270,7 @@ export async function undoCountryBanDecisionV2(
   reason?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.applicant_api.undo_country_ban_decision",
+    "/api/method/agency_tracking.api.country_ban.write?op=undo_country_ban_decision",
     {
       method: "POST",
       body: {
@@ -1210,107 +1368,5 @@ export async function checkApplicantUniquenessV2(
   const freeResult: UniquenessCheckResult = { isConflict: false };
   uniquenessCheckCache.set(cacheKey, { result: freeResult, timestamp: Date.now() });
   return freeResult;
-}
-
-/**
- * October 21 direct video upload protocol:
- * 1. startVideoUploadV2(applicantName, filename, sizeBytes) -> { upload_url, headers, key }
- * 2. PUT file binary directly to upload_url with headers
- * 3. finishVideoUploadV2(applicantName, key)
- * 4. getApplicantMediaUrlV2(applicantName, kind) -> temporary signed 2-hr expiring URL
- */
-export async function startVideoUploadV2(
-  applicantName: string,
-  filename: string,
-  sizeBytes: number
-): Promise<{ upload_url: string; headers?: Record<string, string>; key: string; [key: string]: any }> {
-  const res = await requestV2<any>(
-    "/api/method/agency_tracking.applicant_api.start_video_upload",
-    {
-      method: "POST",
-      body: {
-        applicant_name: applicantName,
-        filename,
-        size: sizeBytes,
-      },
-    }
-  );
-  return res?.message || res;
-}
-
-export async function finishVideoUploadV2(
-  applicantName: string,
-  key: string
-): Promise<any> {
-  const res = await requestV2<any>(
-    "/api/method/agency_tracking.applicant_api.finish_video_upload",
-    {
-      method: "POST",
-      body: {
-        applicant_name: applicantName,
-        key,
-      },
-    }
-  );
-  return res?.message || res;
-}
-
-export async function getApplicantMediaUrlV2(
-  applicantName: string,
-  kind: string = "experience_video"
-): Promise<{ url: string; expires_in?: number; [key: string]: any }> {
-  try {
-    const applicant = await getApplicantV2(applicantName);
-    const mediaUrl =
-      applicant?.experience_video ||
-      applicant?.video_url ||
-      (applicant as any)?.intro_video ||
-      (applicant as any)?.video ||
-      "";
-    return { url: mediaUrl };
-  } catch {
-    return { url: "" };
-  }
-}
-
-export async function uploadVideoFileDirectly(
-  uploadUrl: string,
-  headers: Record<string, string> = {},
-  file: File,
-  onProgress?: (percent: number) => void
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("PUT", uploadUrl, true);
-
-    if (headers) {
-      Object.entries(headers).forEach(([k, v]) => {
-        xhr.setRequestHeader(k, v);
-      });
-    }
-
-    if (xhr.upload && onProgress) {
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) {
-          const pct = Math.round((e.loaded / e.total) * 100);
-          onProgress(pct);
-        }
-      };
-    }
-
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resolve();
-      } else {
-        reject(new Error(`Direct storage upload failed with status ${xhr.status}: ${xhr.statusText}`));
-      }
-    };
-
-    xhr.onerror = () => {
-      reject(new Error("Network error during direct video storage upload."));
-    };
-
-    xhr.send(file);
-  });
 }
 

@@ -43,6 +43,7 @@ import {
 } from "@/types/applicant";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -472,27 +473,27 @@ export default function AdminComplaintsPage() {
           <div className="flex flex-wrap items-center gap-2">
             {/* Status Filter for All Complaints Tab */}
             {activeTab === "all" && (
-              <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-[#18181e] px-2.5 py-1 rounded-xl border border-slate-200/80 dark:border-[#26262f]">
-                <select
+              <div className="min-w-[140px]">
+                <Select
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value)}
-                  className="bg-transparent text-xs font-medium text-slate-700 dark:text-zinc-300 focus:outline-hidden"
+                  className="h-8 text-xs"
                 >
                   <option value="All Statuses">All Statuses</option>
                   <option value="New">New</option>
                   <option value="Unresolved">Unresolved</option>
                   <option value="Resolved">Resolved</option>
                   <option value="Dismissed">Dismissed</option>
-                </select>
+                </Select>
               </div>
             )}
 
             {/* Agency Filter */}
-            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-[#18181e] px-2.5 py-1 rounded-xl border border-slate-200/80 dark:border-[#26262f]">
-              <select
+            <div className="min-w-[170px]">
+              <Select
                 value={contractorFilter}
                 onChange={(e) => setContractorFilter(e.target.value)}
-                className="bg-transparent text-xs font-medium text-slate-700 dark:text-zinc-300 focus:outline-hidden"
+                className="h-8 text-xs"
               >
                 <option value="All Agencies">All Foreign Agencies</option>
                 {contractors.map((c) => (
@@ -500,20 +501,20 @@ export default function AdminComplaintsPage() {
                     {c.company_name || c.name}
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
 
             {/* Sort Order */}
-            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-[#18181e] px-2.5 py-1 rounded-xl border border-slate-200/80 dark:border-[#26262f]">
-              <ArrowUpDown className="h-3.5 w-3.5 text-slate-400" />
-              <select
+            <div className="flex items-center gap-1.5 min-w-[165px]">
+              <ArrowUpDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+              <Select
                 value={sortOrder}
                 onChange={(e) => setSortOrder(e.target.value as "newest" | "oldest")}
-                className="bg-transparent text-xs font-medium text-slate-700 dark:text-zinc-300 focus:outline-hidden"
+                className="h-8 text-xs"
               >
                 <option value="newest">Most Recent First</option>
                 <option value="oldest">Oldest First</option>
-              </select>
+              </Select>
             </div>
           </div>
         </div>
@@ -767,8 +768,8 @@ export default function AdminComplaintsPage() {
             >
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">Resolution Outcome *</Label>
-                <select
-                  className="w-full h-9 rounded-md border border-slate-200 dark:border-[#26262f] bg-white dark:bg-[#18181e] px-2 text-xs"
+                <Select
+                  className="h-9 text-xs"
                   value={resolveForm.outcome}
                   onChange={(e) => setResolveForm({ ...resolveForm, outcome: e.target.value })}
                 >
@@ -777,7 +778,7 @@ export default function AdminComplaintsPage() {
                       {outcome}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
 
               <div className="space-y-1.5">
@@ -833,9 +834,9 @@ export default function AdminComplaintsPage() {
             >
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">Foreign Partner Agency *</Label>
-                <select
+                <Select
                   required
-                  className="w-full h-9 rounded-md border border-slate-200 dark:border-[#26262f] bg-white dark:bg-[#18181e] px-2 text-xs font-medium text-slate-800 dark:text-zinc-200"
+                  className="h-9 text-xs font-medium"
                   value={submitForm.contractor}
                   onChange={(e) => {
                     const newContractor = e.target.value;
@@ -853,7 +854,7 @@ export default function AdminComplaintsPage() {
                       {c.company_name || c.name}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
 
               <div className="space-y-1.5">
@@ -865,10 +866,10 @@ export default function AdminComplaintsPage() {
                     </span>
                   )}
                 </div>
-                <select
+                <Select
                   required
                   disabled={!submitForm.contractor || agencyCandidates.length === 0}
-                  className="w-full h-9 rounded-md border border-slate-200 dark:border-[#26262f] bg-white dark:bg-[#18181e] px-2 text-xs font-medium text-slate-800 dark:text-zinc-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="h-9 text-xs font-medium"
                   value={submitForm.applicant_search}
                   onChange={(e) => {
                     const sel = agencyCandidates.find(
@@ -895,7 +896,7 @@ export default function AdminComplaintsPage() {
                       ))}
                     </>
                   )}
-                </select>
+                </Select>
                 {submitForm.contractor && agencyCandidates.length === 0 && (
                   <p className="text-[11px] text-amber-600 dark:text-amber-400">
                     No candidates are currently placed with {submitForm.contractor}. Complaints can only be filed against candidates with active or historical placements at this foreign agency.
@@ -906,8 +907,8 @@ export default function AdminComplaintsPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <Label className="text-xs font-semibold">Category *</Label>
-                  <select
-                    className="w-full h-9 rounded-md border border-slate-200 dark:border-[#26262f] bg-white dark:bg-[#18181e] px-2 text-xs"
+                  <Select
+                    className="h-9 text-xs"
                     value={submitForm.complaint_category}
                     onChange={(e) => setSubmitForm({ ...submitForm, complaint_category: e.target.value })}
                   >
@@ -916,13 +917,13 @@ export default function AdminComplaintsPage() {
                         {category}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
 
                 <div className="space-y-1.5">
                   <Label className="text-xs font-semibold">Severity *</Label>
-                  <select
-                    className="w-full h-9 rounded-md border border-slate-200 dark:border-[#26262f] bg-white dark:bg-[#18181e] px-2 text-xs"
+                  <Select
+                    className="h-9 text-xs"
                     value={submitForm.severity}
                     onChange={(e) => setSubmitForm({ ...submitForm, severity: e.target.value as ComplaintSeverity })}
                   >
@@ -931,7 +932,7 @@ export default function AdminComplaintsPage() {
                         {sev}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
               </div>
 

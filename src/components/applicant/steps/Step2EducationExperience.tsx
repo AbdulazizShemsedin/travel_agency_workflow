@@ -2,29 +2,20 @@
 
 import * as React from "react";
 import { UseFormReturn } from "react-hook-form";
-import { GraduationCap, Briefcase, Award, User, Globe, Car, Check, Film, Loader2, CheckCircle2 } from "lucide-react";
+import { GraduationCap, Briefcase, Award, User, Globe, Car, Check } from "lucide-react";
 import {
   BaseApplicantFormValues,
   EDUCATION_OPTIONS,
   JOB_APPLIED_OPTIONS,
   DESTINATION_COUNTRY_OPTIONS,
 } from "@/lib/validations/applicant.schema";
-import {
-  uploadFileV2,
-  isExperiencedCountry,
-  startVideoUploadV2,
-  finishVideoUploadV2,
-  getApplicantMediaUrlV2,
-  uploadVideoFileDirectly,
-} from "@/lib/api/v2";
+import { isExperiencedCountry } from "@/lib/api/v2";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
-import { PremiumDropzone } from "@/components/ui/PremiumDropzone";
-import { toast } from "sonner";
 
 interface Step2EducationExperienceProps {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -54,41 +45,6 @@ export function Step2EducationExperience({
   const [hasExperience, setHasExperience] = React.useState<boolean>(() => {
     return isExperiencedCountry(expCountry);
   });
-
-  const [isUploadingVideo, setIsUploadingVideo] = React.useState(false);
-  const videoUrl = watch("video_url" as any) || watch("intro_video" as any) || watch("video" as any);
-
-  const handleVideoFileSelect = async (file: File) => {
-    try {
-      setIsUploadingVideo(true);
-      const activeApplicantName = ((watch("name" as any) || (form.getValues() as any)?.name) || "") as string;
-
-      if (activeApplicantName) {
-        // Direct storage upload per Oct 21 backend requirement
-        const uploadMeta = await startVideoUploadV2(activeApplicantName, file.name, file.size);
-        await uploadVideoFileDirectly(uploadMeta.upload_url, uploadMeta.headers || {}, file);
-        await finishVideoUploadV2(activeApplicantName, uploadMeta.key);
-        const playUrl = uploadMeta.upload_url.split("?")[0];
-        setValue("video_url" as any, playUrl, { shouldDirty: true });
-        setValue("intro_video" as any, playUrl, { shouldDirty: true });
-        setValue("video" as any, playUrl, { shouldDirty: true });
-        toast.success("Candidate video uploaded successfully via direct storage!");
-      } else {
-        const res = await uploadFileV2(file, false, "Applicant");
-        const url = res.file_url || (res as any).message?.file_url;
-        if (url) {
-          setValue("video_url" as any, url, { shouldDirty: true });
-          setValue("intro_video" as any, url, { shouldDirty: true });
-          setValue("video" as any, url, { shouldDirty: true });
-          toast.success("Candidate video uploaded successfully!");
-        }
-      }
-    } catch (err: any) {
-      toast.error("Video upload failed", { description: err?.message || "Could not upload the video. Please check your connection and try again." });
-    } finally {
-      setIsUploadingVideo(false);
-    }
-  };
 
   React.useEffect(() => {
     if (isExperiencedCountry(expCountry)) {
@@ -555,28 +511,6 @@ export function Step2EducationExperience({
                     {...register("experience_period")}
                   />
                 </div>
-              </div>
-
-              {/* Video Upload Field (Conditionally shown for experienced applicants) */}
-              <div className="space-y-2">
-                <Label className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
-                  <Film className="h-3.5 w-3.5 text-emerald-800 dark:text-emerald-400" />
-                  Candidate Introduction / Skill Video <span className="text-slate-400 font-normal">(Optional)</span>
-                </Label>
-                <PremiumDropzone
-                  id="candidate-video-dropzone"
-                  variant="video"
-                  value={videoUrl}
-                  isLoading={isUploadingVideo}
-                  loadingText="Uploading candidate video..."
-                  onFileSelect={handleVideoFileSelect}
-                  onRemove={() => {
-                    setValue("video_url" as any, "", { shouldDirty: true });
-                    setValue("intro_video" as any, "", { shouldDirty: true });
-                    setValue("video" as any, "", { shouldDirty: true });
-                    toast.info("Candidate video removed");
-                  }}
-                />
               </div>
             </div>
           )}

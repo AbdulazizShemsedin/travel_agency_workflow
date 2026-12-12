@@ -22,6 +22,7 @@ import {
   Square,
   ExternalLink,
   ShieldCheck,
+  ShieldAlert,
   AlertCircle,
   Loader2,
   Building2,
@@ -35,12 +36,14 @@ import {
   Check,
   FolderOpen,
   RotateCcw,
+  Ban,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -67,10 +70,19 @@ import {
   listBatchWriteOffsV2,
   releaseUnpaidItemsV2,
   triggerEarlyCommissionAccrualV2,
+  addWorkersToBatchV2,
+  removeWorkersFromBatchV2,
+  writeOffCommissionV2,
+  listCommissionWriteOffsV2,
+  voidTransactionV2,
+  cancelCommissionBatchV2,
+  undoCancelCommissionBatchV2,
   V2OwedCommissionItem,
   V2CommissionBatch,
   V2CommissionBatchItem,
+  V2CommissionWriteOffRow,
   V2SupportedCurrency,
+  listTransactionsV2,
 } from "@/lib/api/v2/finance";
 import {
   listContractorsV2,
@@ -86,7 +98,6 @@ import { downloadBackendSpreadsheet } from "@/lib/utils/reportExport";
 import { uploadFileV2 } from "@/lib/api/v2/documents";
 import { listApplicantsV2 } from "@/lib/api/v2/applicants";
 import { listPlacementsV2 } from "@/lib/api/v2/placements";
-import { requestV2 } from "@/lib/api/v2/client";
 import { ContractorRateMatrixModal } from "@/components/contractors/ContractorRateMatrixModal";
 import { FxRateModal } from "@/components/finance/FxRateModal";
 import { useBirrConversion } from "@/components/finance/useBirrConversion";
@@ -101,13 +112,17 @@ type CommissionTab =
 
 export default function AdminCommissionPage() {
   const queryClient = useQueryClient();
-  const { roles, user: currentUserName } = useAuth();
-  const userRoles = Array.isArray(roles) ? roles.map(String) : [];
+  const { roles, user: currentUserName, isReadOnly, can } = useAuth();
+  const userRoles = Array.isArray(roles) ? roles.map((r) => String(r).toLowerCase().trim()) : [];
+  const isAdminOrManager = userRoles.some((r) =>
+    ["administrator", "system manager", "admin", "manager"].includes(r)
+  );
+  const isFinanceReadOnly = !can("manageCommission");
   const isFinanceManagerOrAdmin = userRoles.some((r) =>
-    ["Administrator", "System Manager", "Admin", "Finance Manager"].includes(r)
+    ["administrator", "system manager", "admin", "manager", "finance manager"].includes(r)
   );
   const isAdminUser = userRoles.some((r) =>
-    ["Administrator", "System Manager", "Admin"].includes(r)
+    ["administrator", "system manager", "admin", "manager"].includes(r)
   );
 
   // Birr conversion switch (false on this system)
@@ -166,6 +181,31 @@ export default function AdminCommissionPage() {
   const [writeOffReasonInput, setWriteOffReasonInput] = React.useState<string>("");
   const [writeOffDateInput, setWriteOffDateInput] = React.useState<string>(new Date().toISOString().split("T")[0]);
   const [isSubmittingWriteOff, setIsSubmittingWriteOff] = React.useState<boolean>(false);
+
+  // Single-Worker Write-off State (Section 0.-7)
+  const [isWorkerWriteOffModalOpen, setIsWorkerWriteOffModalOpen] = React.useState<boolean>(false);
+  const [activeWorkerCommission, setActiveWorkerCommission] = React.useState<{
+    id: string;
+    name: string;
+    currency: string;
+    maxAmount: number;
+    candidateName: string;
+  } | null>(null);
+  const [workerWriteOffAmount, setWorkerWriteOffAmount] = React.useState<string>("");
+  const [workerWriteOffReason, setWorkerWriteOffReason] = React.useState<string>("");
+  const [workerWriteOffDate, setWorkerWriteOffDate] = React.useState<string>(
+    () => new Date().toISOString().split("T")[0]
+  );
+  const [isSubmittingWorkerWriteOff, setIsSubmittingWorkerWriteOff] = React.useState<boolean>(false);
+  const [workerWriteOffsList, setWorkerWriteOffsList] = React.useState<V2CommissionWriteOffRow[]>([]);
+  const [isLoadingWorkerWriteOffs, setIsLoadingWorkerWriteOffs] = React.useState<boolean>(false);
+  const [voidingWriteOffName, setVoidingWriteOffName] = React.useState<string | null>(null);
+
+  // Add/Remove Workers on Existing Batch State (Section 0.-10)
+  const [isAddWorkersModalOpen, setIsAddWorkersModalOpen] = React.useState<boolean>(false);
+  const [selectedAddWorkerNames, setSelectedAddWorkerNames] = React.useState<string[]>([]);
+  const [isSubmittingAddWorkers, setIsSubmittingAddWorkers] = React.useState<boolean>(false);
+  const [isRemovingWorkers, setIsRemovingWorkers] = React.useState<boolean>(false);
 
   // Releasing Unpaid Items State
   const [isReleasingItems, setIsReleasingItems] = React.useState<boolean>(false);
@@ -324,22 +364,8 @@ export default function AdminCommissionPage() {
     queryKey: ["v2_all_applicant_transactions_for_commission"],
     queryFn: async () => {
       try {
-        const res = await requestV2<any[]>("/api/method/frappe.client.get_list", {
-          method: "POST",
-          body: {
-            doctype: "Applicant Transaction",
-            fields: JSON.stringify([
-              "name",
-              "placement",
-              "applicant",
-              "commission_batch_request",
-              "transaction_type",
-              "amount_original",
-              "currency_original",
-              "status",
-            ]),
-            limit_page_length: 500,
-          },
+        const res = await listTransactionsV2({
+          limitPageLength: 500,
         });
         return Array.isArray(res) ? res : [];
       } catch {
@@ -564,11 +590,18 @@ export default function AdminCommissionPage() {
     }
   };
 
-  // Selected Owed Totals
+  // Selected Owed Totals (using net_amount_original per Section 0.-7)
   const selectedOwedTotalAmount = React.useMemo(() => {
     return filteredOwed
       .filter((item) => selectedTxNames.includes(item.transaction_name || item.name))
-      .reduce((sum, item) => sum + (Number(item.commission_amount || item.amount) || 0), 0);
+      .reduce((sum, item) => {
+        const netAmt =
+          item.net_amount_original !== undefined
+            ? Number(item.net_amount_original)
+            : (Number(item.amount_original ?? item.commission_amount ?? item.amount) || 0) -
+              (Number(item.write_off_original) || 0);
+        return sum + (Number(netAmt) || 0);
+      }, 0);
   }, [filteredOwed, selectedTxNames]);
 
   // =========================================================================
@@ -601,10 +634,12 @@ export default function AdminCommissionPage() {
           : batchStatusFilter === "Partly Paid"
           ? b.status === "Partially Settled"
           : batchStatusFilter === "Unpaid"
-          ? b.status !== "Settled" && b.status !== "Partially Settled"
+          ? b.status !== "Settled" && b.status !== "Partially Settled" && b.status !== "Cancelled"
+          : batchStatusFilter === "Cancelled"
+          ? b.status === "Cancelled"
           : b.status === batchStatusFilter;
       const matchUnsettled = showUnsettledOnly
-        ? b.status !== "Settled" && b.status !== "Written Off"
+        ? b.status !== "Settled" && b.status !== "Written Off" && b.status !== "Cancelled"
         : true;
       const matchSearch = searchQuery.trim()
         ? b.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -615,7 +650,7 @@ export default function AdminCommissionPage() {
   }, [commissionBatches, selectedContractor, selectedCountry, batchStatusFilter, showUnsettledOnly, searchQuery]);
 
   const totalUnsettledBatchesCount = React.useMemo(() => {
-    return commissionBatches.filter((b) => b.status !== "Settled" && b.status !== "Written Off").length;
+    return commissionBatches.filter((b) => b.status !== "Settled" && b.status !== "Written Off" && b.status !== "Cancelled").length;
   }, [commissionBatches]);
 
   // =========================================================================
@@ -659,6 +694,12 @@ export default function AdminCommissionPage() {
 
   // ACTION 1: Create Commission Batch
   const handleCreateBatch = async () => {
+    if (isFinanceReadOnly) {
+      toast.error("Permission Denied", {
+        description: "You have read-only access here, or do not have permission to perform this action. Please contact your administrator.",
+      });
+      return;
+    }
     if (!selectedContractor) {
       toast.error("Partner Agency Required", {
         description: "Please select a partner agency first.",
@@ -703,7 +744,7 @@ export default function AdminCommissionPage() {
       setCreateBatchAdvance("");
       setIncludeUnpaidPrevious(false);
       toast.success("Commission Batch Created", {
-        description: `Successfully created batch ${batch.name}.`,
+        description: `Successfully created batch ${batch.title || shortRef(batch.name)}.`,
       });
       refetchOwed();
       refetchBatches();
@@ -756,6 +797,12 @@ export default function AdminCommissionPage() {
 
   // ACTION 5: Settle Matched Items or Selected Items
   const handleSettleBatchItems = async (itemsToSettle?: string[]) => {
+    if (isFinanceReadOnly) {
+      toast.error("Permission Denied", {
+        description: "You have read-only access here, or do not have permission to perform this action. Please contact your administrator.",
+      });
+      return;
+    }
     const items = itemsToSettle || selectedItemRowNames;
     if (items.length === 0) {
       toast.error("No Items Selected", {
@@ -787,6 +834,12 @@ export default function AdminCommissionPage() {
 
   // ACTION 5b: Unmark Paid (Undo batch items settlement)
   const handleUnsettleBatchItems = async (itemNames: string[]) => {
+    if (isFinanceReadOnly) {
+      toast.error("Permission Denied", {
+        description: "You have read-only access here, or do not have permission to perform this action. Please contact your administrator.",
+      });
+      return;
+    }
     if (!itemNames || itemNames.length === 0) return;
     setIsSettlingItems(true);
     try {
@@ -810,6 +863,12 @@ export default function AdminCommissionPage() {
 
   // ACTION 6: Full Batch Settlement
   const handleSettleEntireBatch = async () => {
+    if (isFinanceReadOnly) {
+      toast.error("Permission Denied", {
+        description: "You have read-only access here, or do not have permission to perform this action. Please contact your administrator.",
+      });
+      return;
+    }
     if (!activeBatch?.name) return;
     if (!settlementReference.trim()) {
       toast.error("Settlement Reference Required", {
@@ -821,7 +880,7 @@ export default function AdminCommissionPage() {
     try {
       await settleBatchV2(activeBatch.name, settlementReference.trim());
       toast.success("Batch Settled Successfully", {
-        description: `${activeBatch.name} marked as Settled. Reference: ${settlementReference.trim()}.`,
+        description: `${activeBatch.title || shortRef(activeBatch.name)} marked as Settled. Reference: ${settlementReference.trim()}.`,
       });
       setSettlementReference("");
       await loadBatchDetails(activeBatch.name);
@@ -838,6 +897,12 @@ export default function AdminCommissionPage() {
 
   // ACTION 7: Update Batch Advance Amount
   const handleRecordAdvance = async () => {
+    if (isFinanceReadOnly) {
+      toast.error("Permission Denied", {
+        description: "You have read-only access here, or do not have permission to perform this action. Please contact your administrator.",
+      });
+      return;
+    }
     if (!activeBatch?.name) return;
     const amount = Number(advanceAmountInput);
     if (isNaN(amount) || amount < 0) {
@@ -856,8 +921,8 @@ export default function AdminCommissionPage() {
       setAdvanceAmountInput("");
       toast.success("Batch Advance Updated", {
         description: amount === 0
-          ? `Cleared advance on batch ${activeBatch.name}.`
-          : `Set requested advance to ${amount.toLocaleString()} ${activeBatch.currency || "ETB"} for batch ${activeBatch.name}.`,
+          ? `Cleared advance on batch ${activeBatch.title || shortRef(activeBatch.name)}.`
+          : `Set requested advance to ${amount.toLocaleString()} ${activeBatch.currency || "ETB"} for batch ${activeBatch.title || shortRef(activeBatch.name)}.`,
       });
       refetchBatches();
       await loadBatchDetails(activeBatch.name);
@@ -892,6 +957,12 @@ export default function AdminCommissionPage() {
 
   // ACTION: Write-Off Batch
   const handleWriteOffBatch = async () => {
+    if (isFinanceReadOnly) {
+      toast.error("Permission Denied", {
+        description: "You have read-only access here, or do not have permission to perform this action. Please contact your administrator.",
+      });
+      return;
+    }
     const batchName = activeBatch?.name || selectedBatchName;
     if (!batchName) {
       toast.error("No Batch Selected", { description: "Please select a commission batch to write off." });
@@ -962,6 +1033,296 @@ export default function AdminCommissionPage() {
     }
   };
 
+  // =========================================================================
+  // WORKER-LEVEL WRITE-OFF HANDLERS (Section 0.-7)
+  // =========================================================================
+  const openWorkerWriteOffModal = async (info: {
+    id: string;
+    name: string;
+    currency: string;
+    maxAmount: number;
+    candidateName: string;
+  }) => {
+    setActiveWorkerCommission(info);
+    setWorkerWriteOffAmount("");
+    setWorkerWriteOffReason("");
+    setWorkerWriteOffDate(new Date().toISOString().split("T")[0]);
+    setIsWorkerWriteOffModalOpen(true);
+    setIsLoadingWorkerWriteOffs(true);
+    try {
+      const history = await listCommissionWriteOffsV2(info.id);
+      setWorkerWriteOffsList(history);
+    } catch {
+      setWorkerWriteOffsList([]);
+    } finally {
+      setIsLoadingWorkerWriteOffs(false);
+    }
+  };
+
+  const handleRecordWorkerWriteOff = async () => {
+    if (isFinanceReadOnly) {
+      toast.error("Permission Denied", {
+        description: "You have read-only access here. Please contact your administrator.",
+      });
+      return;
+    }
+    if (!activeWorkerCommission) return;
+    const amt = Number(workerWriteOffAmount);
+    if (isNaN(amt) || amt <= 0) {
+      toast.error("Invalid Amount", {
+        description: "Please enter a positive write-off amount.",
+      });
+      return;
+    }
+    if (amt > activeWorkerCommission.maxAmount) {
+      toast.error("Amount Exceeded", {
+        description: `Write-off amount cannot exceed remaining commission (${activeWorkerCommission.maxAmount.toLocaleString()} ${activeWorkerCommission.currency}).`,
+      });
+      return;
+    }
+    if (!workerWriteOffReason.trim()) {
+      toast.error("Reason Required", {
+        description: "Please provide a reason for this worker write-off.",
+      });
+      return;
+    }
+
+    setIsSubmittingWorkerWriteOff(true);
+    try {
+      await writeOffCommissionV2(
+        activeWorkerCommission.id,
+        amt,
+        workerWriteOffReason.trim(),
+        workerWriteOffDate || undefined
+      );
+      toast.success("Write-off Recorded", {
+        description: `Successfully recorded write-off of ${amt.toLocaleString()} ${activeWorkerCommission.currency} for ${activeWorkerCommission.candidateName}.`,
+      });
+      setIsWorkerWriteOffModalOpen(false);
+      queryClient.invalidateQueries({ queryKey: ["v2_owed_commissions"] });
+      queryClient.invalidateQueries({ queryKey: ["v2_commission_batches_list"] });
+      refetchOwed();
+      if (selectedBatchName) {
+        await loadBatchDetails(selectedBatchName);
+      }
+    } catch (err: any) {
+      toast.error("Write-off Failed", {
+        description: formatCleanErrorMessage(err),
+      });
+    } finally {
+      setIsSubmittingWorkerWriteOff(false);
+    }
+  };
+
+  const handleVoidWorkerWriteOff = async (writeOffName: string) => {
+    if (isFinanceReadOnly) {
+      toast.error("Permission Denied", {
+        description: "You have read-only access here. Please contact your administrator.",
+      });
+      return;
+    }
+    const reason = window.prompt("Enter reason for voiding this write-off:");
+    if (!reason || !reason.trim()) return;
+
+    setVoidingWriteOffName(writeOffName);
+    try {
+      await voidTransactionV2(writeOffName, reason.trim());
+      toast.success("Write-off Voided", {
+        description: "The write-off has been voided and no longer counts against the commission.",
+      });
+      if (activeWorkerCommission) {
+        const history = await listCommissionWriteOffsV2(activeWorkerCommission.id);
+        setWorkerWriteOffsList(history);
+      }
+      queryClient.invalidateQueries({ queryKey: ["v2_owed_commissions"] });
+      queryClient.invalidateQueries({ queryKey: ["v2_commission_batches_list"] });
+      refetchOwed();
+      if (selectedBatchName) {
+        await loadBatchDetails(selectedBatchName);
+      }
+    } catch (err: any) {
+      toast.error("Void Failed", {
+        description: formatCleanErrorMessage(err),
+      });
+    } finally {
+      setVoidingWriteOffName(null);
+    }
+  };
+
+  // =========================================================================
+  // ADD & REMOVE WORKERS ON BATCH HANDLERS (Section 0.-10)
+  // =========================================================================
+  const { data: batchOwedWorkers = [], isLoading: isBatchOwedLoading } = useQuery({
+    queryKey: [
+      "v2_owed_commissions_for_batch_add",
+      activeBatch?.contractor,
+      activeBatch?.destination_country,
+      activeBatch?.currency,
+    ],
+    queryFn: () =>
+      getOwedCommissionsV2(
+        activeBatch?.contractor,
+        activeBatch?.destination_country || undefined,
+        "oldest",
+        activeBatch?.currency as V2SupportedCurrency
+      ),
+    enabled: Boolean(isAddWorkersModalOpen && activeBatch?.name),
+    staleTime: 10000,
+  });
+
+  const eligibleAddWorkers = React.useMemo(() => {
+    if (!activeBatch) return [];
+    const activeItemKeys = new Set(
+      (activeBatch.items || [])
+        .filter((it: any) => it.status !== "Released")
+        .map((it: any) => String(it.transaction || it.transaction_name || it.name).toLowerCase())
+    );
+    return batchOwedWorkers.filter((item) => {
+      const commKey = String(item.transaction_name || item.transaction || item.name).toLowerCase();
+      const notInBatch = !activeItemKeys.has(commKey) && !activeItemKeys.has(String(item.name).toLowerCase());
+      const notAwaitingFx = !item.awaiting_fx_rate;
+      return notInBatch && notAwaitingFx;
+    });
+  }, [batchOwedWorkers, activeBatch]);
+
+  const handleAddWorkersToBatch = async () => {
+    if (isFinanceReadOnly) {
+      toast.error("Permission Denied", {
+        description: "You have read-only access here. Please contact your administrator.",
+      });
+      return;
+    }
+    if (!activeBatch || selectedAddWorkerNames.length === 0) return;
+    setIsSubmittingAddWorkers(true);
+    try {
+      await addWorkersToBatchV2(activeBatch.name, selectedAddWorkerNames);
+      toast.success("Workers Added to Batch", {
+        description: `Successfully added ${selectedAddWorkerNames.length} worker(s) to ${activeBatch.title || shortRef(activeBatch.name)}.`,
+      });
+      setIsAddWorkersModalOpen(false);
+      setSelectedAddWorkerNames([]);
+      await loadBatchDetails(activeBatch.name);
+      queryClient.invalidateQueries({ queryKey: ["v2_owed_commissions"] });
+      queryClient.invalidateQueries({ queryKey: ["v2_commission_batches_list"] });
+      refetchOwed();
+      refetchBatches();
+    } catch (err: any) {
+      toast.error("Failed to Add Workers", {
+        description: formatCleanErrorMessage(err),
+      });
+    } finally {
+      setIsSubmittingAddWorkers(false);
+    }
+  };
+
+  const handleRemoveWorkersFromBatch = async (commissionNames: string[]) => {
+    if (isFinanceReadOnly) {
+      toast.error("Permission Denied", {
+        description: "You have read-only access here. Please contact your administrator.",
+      });
+      return;
+    }
+    if (!activeBatch || commissionNames.length === 0) return;
+    if (
+      !window.confirm(
+        `Are you sure you want to remove ${commissionNames.length} worker(s) from this batch? They will return to the owed list with their write-offs.`
+      )
+    ) {
+      return;
+    }
+    setIsRemovingWorkers(true);
+    try {
+      const res = await removeWorkersFromBatchV2(activeBatch.name, commissionNames);
+      toast.success("Workers Removed", {
+        description: `Released ${res.released_items?.length || commissionNames.length} worker(s) back to owed commissions.`,
+      });
+      setSelectedItemRowNames((prev) => prev.filter((id) => !commissionNames.includes(id)));
+      await loadBatchDetails(activeBatch.name);
+      queryClient.invalidateQueries({ queryKey: ["v2_owed_commissions"] });
+      queryClient.invalidateQueries({ queryKey: ["v2_commission_batches_list"] });
+      refetchOwed();
+      refetchBatches();
+    } catch (err: any) {
+      toast.error("Failed to Remove Workers", {
+        description: formatCleanErrorMessage(err),
+      });
+    } finally {
+      setIsRemovingWorkers(false);
+    }
+  };
+
+  // ACTION 7.5: Cancel Commission Batch (Invoice) & Undo Cancel
+  const [isCancelBatchModalOpen, setIsCancelBatchModalOpen] = React.useState(false);
+  const [cancelBatchReason, setCancelBatchReason] = React.useState("");
+  const [isCancellingBatch, setIsCancellingBatch] = React.useState(false);
+  const [isUndoingCancelBatch, setIsUndoingCancelBatch] = React.useState(false);
+
+  const handleCancelBatch = async () => {
+    if (!activeBatch) return;
+    if (isFinanceReadOnly) {
+      toast.error("Permission Denied", {
+        description: "You have read-only access to Commission Batches.",
+      });
+      return;
+    }
+    if (!cancelBatchReason.trim()) {
+      toast.error("Reason Required", {
+        description: "Please explain why this invoice batch is being cancelled.",
+      });
+      return;
+    }
+
+    setIsCancellingBatch(true);
+    try {
+      await cancelCommissionBatchV2(activeBatch.name, cancelBatchReason.trim());
+      toast.success("Invoice Cancelled", {
+        description: `Batch ${shortRef(activeBatch.name)} has been cancelled. Workers returned to owed pool.`,
+      });
+      setIsCancelBatchModalOpen(false);
+      setCancelBatchReason("");
+      await loadBatchDetails(activeBatch.name);
+      queryClient.invalidateQueries({ queryKey: ["v2_owed_commissions"] });
+      queryClient.invalidateQueries({ queryKey: ["v2_commission_batches_list"] });
+      refetchOwed();
+      refetchBatches();
+    } catch (err: any) {
+      toast.error("Cancellation Refused", {
+        description: formatCleanErrorMessage(err),
+      });
+    } finally {
+      setIsCancellingBatch(false);
+    }
+  };
+
+  const handleUndoCancelBatch = async () => {
+    if (!activeBatch) return;
+    if (isFinanceReadOnly) {
+      toast.error("Permission Denied", {
+        description: "You have read-only access to Commission Batches.",
+      });
+      return;
+    }
+
+    setIsUndoingCancelBatch(true);
+    try {
+      await undoCancelCommissionBatchV2(activeBatch.name);
+      toast.success("Cancellation Undone", {
+        description: `Batch ${shortRef(activeBatch.name)} has been restored.`,
+      });
+      await loadBatchDetails(activeBatch.name);
+      queryClient.invalidateQueries({ queryKey: ["v2_owed_commissions"] });
+      queryClient.invalidateQueries({ queryKey: ["v2_commission_batches_list"] });
+      refetchOwed();
+      refetchBatches();
+    } catch (err: any) {
+      toast.error("Undo Cancel Failed", {
+        description: formatCleanErrorMessage(err),
+      });
+    } finally {
+      setIsUndoingCancelBatch(false);
+    }
+  };
+
   // ACTION 8: Export Commissions Spreadsheet (.xlsx or .csv fallback)
   const handleExportCommissionsXlsx = async () => {
     setIsExportingXlsx(true);
@@ -986,6 +1347,12 @@ export default function AdminCommissionPage() {
 
   // ACTION 9: Save Contractor Batch Configuration
   const handleSaveContractorConfig = async () => {
+    if (isFinanceReadOnly) {
+      toast.error("Permission Denied", {
+        description: "You have read-only access here, or do not have permission to perform this action. Please contact your administrator.",
+      });
+      return;
+    }
     const targetContractor = configContractorName || selectedContractor;
     if (!targetContractor) {
       toast.error("Contractor Required", {
@@ -1043,25 +1410,30 @@ export default function AdminCommissionPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-3 sm:space-y-3.5">
       {/* ------------------------------------------------------------------- */}
       {/* Top Header Bar                                                      */}
       {/* ------------------------------------------------------------------- */}
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div className="space-y-1">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="space-y-0.5">
           <div className="flex items-center gap-2.5">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
               Commission Batches & Foreign Agency Settlement
             </h1>
           </div>
-
+          {isFinanceReadOnly && (
+            <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 px-3.5 py-2 rounded-xl text-xs flex items-center gap-2 mt-2">
+              <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>You have read-only access to Commission Batches. Creating batches, recording advances, settling items, and writing off balances are view-only.</span>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
           {activeBatch && (
             <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-300 font-medium">
               <span>Active:</span>
-              <strong className="font-mono">{activeBatch.name}</strong>
+              <strong className="font-mono">{shortRef(activeBatch.name)}</strong>
               <button
                 type="button"
                 onClick={() => {
@@ -1123,47 +1495,47 @@ export default function AdminCommissionPage() {
       {/* ------------------------------------------------------------------- */}
       {/* Global Filter & Scope Bar                                           */}
       {/* ------------------------------------------------------------------- */}
-      <div className="p-4 rounded-xl border border-slate-200 dark:border-[#262632] bg-white dark:bg-[#121217] shadow-xs">
-        <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-4 gap-4 text-xs">
+      <div className="p-2.5 sm:p-3 rounded-xl border border-slate-200 dark:border-[#262632] bg-white dark:bg-[#121217] shadow-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3 text-xs">
           <div>
             <label className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400 block mb-1">
               Partner Agency / Contractor
             </label>
-            <select
+            <Select
               value={selectedContractor}
               onChange={(e) => {
                 setSelectedContractor(e.target.value);
                 setConfigContractorName(e.target.value);
                 setSelectedTxNames([]);
               }}
-              className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-[#2d2d38] bg-transparent text-xs text-slate-900 dark:text-white"
+              className="h-8 text-xs bg-transparent"
             >
               {contractors.map((c: any) => (
-                <option key={c.name} value={c.name} className="dark:bg-[#121217]">
+                <option key={c.name} value={c.name}>
                   {c.contractor_name || c.name}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
 
           <div>
             <label className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400 block mb-1">
               Destination Corridor
             </label>
-            <select
+            <Select
               value={selectedCountry}
               onChange={(e) => {
                 setSelectedCountry(e.target.value);
                 setSelectedTxNames([]);
               }}
-              className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-[#2d2d38] bg-transparent text-xs text-slate-900 dark:text-white"
+              className="h-8 text-xs bg-transparent"
             >
-              <option value="" className="dark:bg-[#121217]">All Countries / Corridors</option>
-              <option value="Saudi Arabia" className="dark:bg-[#121217]">Saudi Arabia (SAR)</option>
-              <option value="Kuwait" className="dark:bg-[#121217]">Kuwait (KWD)</option>
-              <option value="United Arab Emirates" className="dark:bg-[#121217]">United Arab Emirates (AED)</option>
-              <option value="Qatar" className="dark:bg-[#121217]">Qatar (QAR)</option>
-            </select>
+              <option value="">All Countries / Corridors</option>
+              <option value="Saudi Arabia">Saudi Arabia (SAR)</option>
+              <option value="Kuwait">Kuwait (KWD)</option>
+              <option value="United Arab Emirates">United Arab Emirates (AED)</option>
+              <option value="Qatar">Qatar (QAR)</option>
+            </Select>
           </div>
 
           <div>
@@ -1259,7 +1631,7 @@ export default function AdminCommissionPage() {
             {filteredBatches.length}
           </Badge>
           {activeBatch && (
-            <span className="text-[10px] font-mono opacity-80">• {activeBatch.name}</span>
+            <span className="text-[10px] font-mono opacity-80">• {shortRef(activeBatch.name)}</span>
           )}
         </button>
 
@@ -1382,9 +1754,10 @@ export default function AdminCommissionPage() {
                   <Button
                     type="button"
                     size="sm"
-                    disabled={filteredOwed.length === 0 || isCreatingBatch}
+                    disabled={filteredOwed.length === 0 || isCreatingBatch || isFinanceReadOnly}
+                    title={isFinanceReadOnly ? "You have read-only access here, or do not have permission to perform this action. Please contact your administrator." : undefined}
                     onClick={() => setIsBatchConfirmOpen(true)}
-                    className="bg-emerald-900 hover:bg-emerald-950 dark:bg-emerald-700 text-white text-xs h-8 font-semibold shadow-xs"
+                    className="bg-emerald-900 hover:bg-emerald-950 dark:bg-emerald-700 text-white text-xs h-8 font-semibold shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {isCreatingBatch ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
@@ -1421,12 +1794,13 @@ export default function AdminCommissionPage() {
                       <th className="py-2.5 px-3 whitespace-normal break-words leading-snug">Departure Date</th>
                       <th className="py-2.5 px-3 whitespace-normal break-words leading-snug">Commission Amount</th>
                       <th className="py-2.5 px-3 whitespace-normal break-words leading-snug">Status</th>
+                      <th className="py-2.5 px-3 text-right whitespace-normal break-words leading-snug">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-[#1c1c24]">
                     {isOwedLoading ? (
                       <tr>
-                        <td colSpan={8} className="py-8 text-center text-slate-400">
+                        <td colSpan={9} className="py-8 text-center text-slate-400">
                           <Loader2 className="h-5 w-5 animate-spin mx-auto text-emerald-600 mb-2" />
                           Loading unbatched commissions...
                         </td>
@@ -1468,10 +1842,32 @@ export default function AdminCommissionPage() {
                                 : "—"}
                             </td>
                             <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white">
-                              {(
-                                Number(item.amount_original ?? item.commission_amount ?? item.amount) || 0
-                              ).toLocaleString()}{" "}
-                              {item.currency_original || item.currency || "SAR"}
+                              {Number(item.write_off_original || 0) > 0 ? (
+                                <div>
+                                  <span>
+                                    {(
+                                      Number(item.amount_original ?? item.commission_amount ?? item.amount) || 0
+                                    ).toLocaleString()}{" "}
+                                    {item.currency_original || item.currency || "SAR"}
+                                  </span>
+                                  <div className="text-[10px] text-amber-600 dark:text-amber-400 font-normal">
+                                    −{Number(item.write_off_original).toLocaleString()} written off · {(
+                                      item.net_amount_original !== undefined
+                                        ? Number(item.net_amount_original)
+                                        : (Number(item.amount_original ?? item.commission_amount ?? item.amount) || 0) -
+                                          Number(item.write_off_original)
+                                    ).toLocaleString()}{" "}
+                                    to collect
+                                  </div>
+                                </div>
+                              ) : (
+                                <span>
+                                  {(
+                                    Number(item.amount_original ?? item.commission_amount ?? item.amount) || 0
+                                  ).toLocaleString()}{" "}
+                                  {item.currency_original || item.currency || "SAR"}
+                                </span>
+                              )}
                             </td>
                             <td className="py-2.5 px-3">
                               <Badge
@@ -1481,12 +1877,43 @@ export default function AdminCommissionPage() {
                                 {item.status || "Approved"}
                               </Badge>
                             </td>
+                            <td className="py-2.5 px-3 text-right">
+                              {isFinanceManagerOrAdmin && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={isFinanceReadOnly}
+                                  title={isFinanceReadOnly ? "You have read-only access here." : undefined}
+                                  onClick={() => {
+                                    const commId = item.name;
+                                    const cand = getCandidateName(item);
+                                    const curr = item.currency_original || item.currency || "SAR";
+                                    const net =
+                                      item.net_amount_original !== undefined
+                                        ? Number(item.net_amount_original)
+                                        : (Number(item.amount_original ?? item.commission_amount ?? item.amount) || 0) -
+                                          (Number(item.write_off_original) || 0);
+                                    openWorkerWriteOffModal({
+                                      id: commId,
+                                      name: item.name,
+                                      currency: curr,
+                                      maxAmount: net,
+                                      candidateName: cand,
+                                    });
+                                  }}
+                                  className="h-6 px-2 text-[11px] font-medium border-amber-300 text-amber-800 hover:bg-amber-50 dark:border-amber-900/50 dark:text-amber-300 disabled:opacity-50 disabled:cursor-not-allowed"
+                                >
+                                  Write off
+                                </Button>
+                              )}
+                            </td>
                           </tr>
                         );
                       })
                     ) : (
                       <tr>
-                        <td colSpan={8} className="py-12 text-center text-slate-400">
+                        <td colSpan={9} className="py-12 text-center text-slate-400">
                           No unbatched commissions for this agency in {selectedCountry || "any corridor"}.
                         </td>
                       </tr>
@@ -1665,7 +2092,7 @@ export default function AdminCommissionPage() {
 
                 {/* Status Pills */}
                 <div className="flex items-center gap-1 flex-wrap">
-                  {["All", "Paid", "Partly Paid", "Unpaid"].map((st) => (
+                  {["All", "Paid", "Partly Paid", "Unpaid", "Cancelled"].map((st) => (
                     <button
                       key={st}
                       type="button"
@@ -1685,8 +2112,8 @@ export default function AdminCommissionPage() {
                 <div className="text-[11px] text-slate-500 dark:text-zinc-400 flex items-center justify-between">
                   <span>Showing <strong>{filteredBatches.length}</strong> batches</span>
                   {selectedBatchName && (
-                    <span className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400 truncate max-w-[140px]">
-                      Selected: #{shortRef(selectedBatchName)}
+                    <span className="text-[10px] text-emerald-700 dark:text-emerald-400 truncate max-w-[140px]">
+                      Selected: {activeBatch?.title || activeBatch?.contractor_name || "Active Batch"}
                     </span>
                   )}
                 </div>
@@ -1727,10 +2154,10 @@ export default function AdminCommissionPage() {
                     >
                       <div className="flex items-center justify-between gap-1">
                         <span className={cn(
-                          "font-mono font-bold text-xs",
+                          "font-semibold text-xs truncate max-w-[170px]",
                           isCurrentActive ? "text-emerald-900 dark:text-emerald-300" : "text-slate-900 dark:text-white"
                         )}>
-                          #{shortRef(batch.name)}
+                          {batch.title || `${batch.contractor_name || batch.contractor} (${batch.creation ? new Date(batch.creation).toLocaleDateString() : ""})`}
                         </span>
                         <Badge
                           variant="outline"
@@ -1813,7 +2240,7 @@ export default function AdminCommissionPage() {
           </div>
 
           {/* Right Column: Selected Batch Workspace */}
-          <div className="flex-1 w-full space-y-4 min-w-0">
+          <div className="flex-1 w-full space-y-3 min-w-0 lg:max-h-[calc(100vh-175px)] lg:overflow-y-auto pr-1">
             {!activeBatch ? (
               <Card className="border-slate-200 dark:border-[#222228] bg-white dark:bg-[#121216]">
                 <CardContent className="py-16 text-center space-y-3">
@@ -1835,22 +2262,22 @@ export default function AdminCommissionPage() {
                       }}
                       className="bg-emerald-900 hover:bg-emerald-950 text-white text-xs h-8 mt-2"
                     >
-                      Select First Batch (#{shortRef(filteredBatches[0].name)})
+                      Select First Batch ({filteredBatches[0].title || filteredBatches[0].contractor_name || filteredBatches[0].contractor})
                     </Button>
                   )}
                 </CardContent>
               </Card>
             ) : (
-              <div className="space-y-4">
+              <div className="space-y-3">
                 {/* 1. Header & Summary Card */}
                 <Card className="border-emerald-300 dark:border-emerald-900/60 bg-emerald-50/20 dark:bg-emerald-950/10">
-                  <CardHeader className="pb-3 border-b border-emerald-100 dark:border-emerald-900/30">
+                  <CardHeader className="py-2.5 px-3 border-b border-emerald-100 dark:border-emerald-900/30">
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                       <div>
                         <div className="flex items-center gap-2">
                           <Receipt className="h-4 w-4 text-emerald-600" />
-                          <CardTitle className="text-base font-bold text-slate-900 dark:text-white">
-                            Batch: <span className="font-mono text-emerald-800 dark:text-emerald-400">#{shortRef(activeBatch.name)}</span>
+                          <CardTitle className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                            Batch: <span className="text-emerald-800 dark:text-emerald-400">{activeBatch.title || `${activeBatch.contractor_name || activeBatch.contractor} (${activeBatch.creation ? new Date(activeBatch.creation).toLocaleDateString() : ""})`}</span>
                           </CardTitle>
                           <Badge
                             variant="outline"
@@ -1860,31 +2287,51 @@ export default function AdminCommissionPage() {
                                 ? "border-emerald-400 text-emerald-800 bg-emerald-100 dark:bg-emerald-900"
                                 : activeBatch.status === "Partially Settled"
                                 ? "border-amber-400 text-amber-800 bg-amber-100 dark:bg-amber-900"
+                                : activeBatch.status === "Cancelled"
+                                ? "border-rose-400 text-rose-800 bg-rose-100 dark:bg-rose-950/60"
                                 : "border-slate-300 text-slate-700 bg-slate-100 dark:bg-[#1f1f26] dark:text-zinc-300"
                             )}
                           >
-                            {activeBatch.status === "Settled" ? "Paid" : activeBatch.status === "Partially Settled" ? "Partly Paid" : "Unpaid"}
+                            {activeBatch.status === "Settled" ? "Paid" : activeBatch.status === "Partially Settled" ? "Partly Paid" : activeBatch.status === "Cancelled" ? "Cancelled" : "Unpaid"}
                           </Badge>
                         </div>
-                        <CardDescription className="text-xs mt-1">
+                        <CardDescription className="text-[11px] mt-0.5">
                           Contractor: <strong>{activeBatch.contractor_name || activeBatch.contractor}</strong> • Corridor: <strong>{activeBatch.destination_country || selectedCountry}</strong> • Created: <strong>{activeBatch.creation ? new Date(activeBatch.creation).toLocaleDateString() : "—"}</strong>
                         </CardDescription>
                       </div>
 
                       <div className="flex items-center gap-2 flex-wrap">
+                        {isFinanceManagerOrAdmin && activeBatch.status !== "Cancelled" && activeBatch.status !== "Written Off" && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={isFinanceReadOnly}
+                            title={isFinanceReadOnly ? "You have read-only access here." : undefined}
+                            onClick={() => {
+                              setSelectedAddWorkerNames([]);
+                              setIsAddWorkersModalOpen(true);
+                            }}
+                            className="text-xs h-7.5 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 font-semibold"
+                          >
+                            <Layers className="h-3.5 w-3.5 mr-1.5 text-emerald-600" />
+                            Add Workers
+                          </Button>
+                        )}
+
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
                           disabled={isDownloadingPdf}
                           onClick={() => handleDownloadInvoicePdf(activeBatch.name)}
-                          className="text-xs h-8 bg-white dark:bg-[#121217]"
+                          className="text-xs h-7.5 bg-white dark:bg-[#121217]"
                         >
                           <Download className="h-3.5 w-3.5 mr-1.5 text-emerald-600" />
                           Download Invoice PDF
                         </Button>
 
-                        {isFinanceManagerOrAdmin && activeBatch.status !== "Settled" && (
+                        {isFinanceManagerOrAdmin && activeBatch.status !== "Settled" && activeBatch.status !== "Cancelled" && (
                           <Button
                             type="button"
                             size="sm"
@@ -1893,14 +2340,14 @@ export default function AdminCommissionPage() {
                               setAdvanceConfirmStep(false);
                               setIsAdvanceModalOpen(true);
                             }}
-                            className="text-xs h-8 bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer shadow-xs"
+                            className="text-xs h-7.5 bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer shadow-xs"
                           >
                             <CreditCard className="h-3.5 w-3.5 mr-1.5" />
                             Update Advance
                           </Button>
                         )}
 
-                        {isFinanceManagerOrAdmin && activeBatch.status !== "Settled" && activeBatch.status !== "Written Off" && (
+                        {isFinanceManagerOrAdmin && activeBatch.status !== "Settled" && activeBatch.status !== "Written Off" && activeBatch.status !== "Cancelled" && (
                           <Button
                             type="button"
                             variant="outline"
@@ -1913,17 +2360,63 @@ export default function AdminCommissionPage() {
                               setWriteOffAmountInput(String(rem || ""));
                               setIsWriteOffModalOpen(true);
                             }}
-                            className="h-8 text-xs border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 font-semibold"
+                            className="h-7.5 text-xs border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 font-semibold"
                           >
                             <AlertTriangle className="h-3.5 w-3.5 mr-1" />
                             Write Off
                           </Button>
                         )}
+
+                        {isFinanceManagerOrAdmin && activeBatch.status !== "Cancelled" && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={isFinanceReadOnly}
+                            title={isFinanceReadOnly ? "You have read-only access here." : undefined}
+                            onClick={() => {
+                              setCancelBatchReason("");
+                              setIsCancelBatchModalOpen(true);
+                            }}
+                            className="h-7.5 text-xs border-rose-300 dark:border-rose-900 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 font-semibold"
+                          >
+                            <Ban className="h-3.5 w-3.5 mr-1" />
+                            Cancel Invoice
+                          </Button>
+                        )}
                       </div>
                     </div>
 
+                    {activeBatch.status === "Cancelled" && (
+                      <div className="p-3 mt-2 rounded-xl border border-rose-300 dark:border-rose-900/60 bg-rose-50/80 dark:bg-rose-950/20 text-rose-900 dark:text-rose-200 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                        <div>
+                          <div className="font-bold flex items-center gap-1.5 text-rose-800 dark:text-rose-300">
+                            <AlertTriangle className="h-4 w-4 text-rose-600" />
+                            <span>This Commission Invoice is Cancelled</span>
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-slate-600 dark:text-zinc-300">
+                            Reason: <strong>{activeBatch.cancellation_reason || activeBatch.reason || "Cancelled by staff"}</strong>
+                            {activeBatch.cancelled_by && <span> • Cancelled by: <strong>{activeBatch.cancelled_by}</strong></span>}
+                            {activeBatch.cancelled_on && <span> ({new Date(activeBatch.cancelled_on).toLocaleDateString()})</span>}
+                          </p>
+                        </div>
+                        {isFinanceManagerOrAdmin && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={isUndoingCancelBatch || isFinanceReadOnly}
+                            onClick={handleUndoCancelBatch}
+                            className="bg-emerald-800 hover:bg-emerald-900 text-white font-semibold text-xs h-7.5 px-3 shrink-0"
+                          >
+                            {isUndoingCancelBatch ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <RotateCcw className="h-3 w-3 mr-1" />}
+                            Undo Cancel
+                          </Button>
+                        )}
+                      </div>
+                    )}
+
                     {/* Financial Status Summary Grid */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 rounded-xl bg-white dark:bg-[#121216] border border-emerald-200/80 dark:border-emerald-900/40 text-xs mt-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-2 sm:p-2.5 rounded-xl bg-white dark:bg-[#121216] border border-emerald-200/80 dark:border-emerald-900/40 text-xs mt-2">
                       <div>
                         <span className="text-[10px] uppercase font-bold text-slate-400">Total Invoice</span>
                         <p className="font-bold text-slate-900 dark:text-white mt-0.5">
@@ -2006,15 +2499,36 @@ export default function AdminCommissionPage() {
                           Batch Candidates & Items ({activeBatch.items?.length || 0})
                         </CardTitle>
 
-                        {selectedItemRowNames.length > 0 && (
+                        {selectedItemRowNames.length > 0 && activeBatch.status !== "Cancelled" && (
                           <div className="flex items-center gap-2">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={isRemovingWorkers || isFinanceReadOnly}
+                              title={isFinanceReadOnly ? "You have read-only access here, or do not have permission to perform this action. Please contact your administrator." : undefined}
+                              onClick={() => {
+                                const selectedTransactions = (activeBatch.items || [])
+                                  .filter((it: any) => selectedItemRowNames.includes(it.name) && it.status !== "Paid" && it.status !== "Released")
+                                  .map((it: any) => it.transaction || it.name);
+                                handleRemoveWorkersFromBatch(selectedTransactions);
+                              }}
+                              className="h-7 text-xs border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-semibold"
+                            >
+                              {isRemovingWorkers ? (
+                                <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                              ) : (
+                                <Trash2 className="h-3 w-3 mr-1" />
+                              )}
+                              Remove {selectedItemRowNames.length} Workers
+                            </Button>
                             <Button
                               type="button"
                               variant="outline"
                               size="sm"
                               disabled={isReleasingItems}
                               onClick={() => handleReleaseUnpaidItems()}
-                              className="h-7 text-xs border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                              className="h-7 text-xs border-slate-300 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800"
                             >
                               {isReleasingItems ? (
                                 <Loader2 className="h-3 w-3 animate-spin mr-1" />
@@ -2026,9 +2540,10 @@ export default function AdminCommissionPage() {
                             <Button
                               type="button"
                               size="sm"
-                              disabled={isSettlingItems}
+                              disabled={isSettlingItems || isFinanceReadOnly}
+                              title={isFinanceReadOnly ? "You have read-only access here, or do not have permission to perform this action. Please contact your administrator." : undefined}
                               onClick={() => handleSettleBatchItems()}
-                              className="h-7 text-xs bg-emerald-900 hover:bg-emerald-950 text-white"
+                              className="h-7 text-xs bg-emerald-900 hover:bg-emerald-950 text-white disabled:opacity-50 disabled:cursor-not-allowed font-semibold"
                             >
                               <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
                               Settle {selectedItemRowNames.length} Selected Items
@@ -2054,12 +2569,14 @@ export default function AdminCommissionPage() {
                           <tbody className="divide-y divide-slate-100 dark:divide-[#1c1c24]">
                             {(activeBatch.items || []).length > 0 ? (
                               activeBatch.items!.map((it: any, idx: number) => {
-                                const isPending = it.status !== "Paid";
+                                const isPaid = it.status === "Paid";
+                                const isReleased = it.status === "Released";
+                                const isPending = !isPaid && !isReleased;
                                 const isSelected = selectedItemRowNames.includes(it.name);
                                 return (
                                   <tr key={it.name || it.transaction} className="hover:bg-slate-50 dark:hover:bg-[#15151c]">
                                     <td className="py-2 px-3">
-                                      {isPending && (
+                                      {isPending && activeBatch.status !== "Cancelled" && (
                                         <button
                                           type="button"
                                           onClick={() =>
@@ -2087,47 +2604,97 @@ export default function AdminCommissionPage() {
                                     <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">
                                       {getCandidateName(it)}
                                     </td>
-                                    <td className="py-2 px-3 font-bold">{it.amount ? `${Number(it.amount_original ?? it.amount).toLocaleString()} ${it.currency || "SAR"}` : "—"}</td>
+                                    <td className="py-2 px-3 font-bold">
+                                      {it.amount
+                                        ? `${Number(it.amount_original ?? it.amount).toLocaleString()} ${it.currency || activeBatch.currency || "SAR"}`
+                                        : "—"}
+                                    </td>
                                     <td className="py-2 px-3">
                                       <Badge
                                         variant="outline"
                                         className={cn(
                                           "text-[10px]",
-                                          it.status === "Paid"
-                                            ? "border-emerald-300 text-emerald-800 bg-emerald-50"
-                                            : "border-amber-300 text-amber-800 bg-amber-50"
+                                          isPaid
+                                            ? "border-emerald-300 text-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 dark:text-emerald-300"
+                                            : isReleased
+                                            ? "border-slate-300 text-slate-500 bg-slate-100 dark:bg-zinc-800 dark:text-zinc-400"
+                                            : "border-amber-300 text-amber-800 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-300"
                                         )}
                                       >
-                                        {it.status || "Pending"}
+                                        {isReleased ? "Released" : isPaid ? "Paid" : "Pending"}
                                       </Badge>
                                     </td>
                                     <td className="py-2 px-3 text-right">
-                                      {it.status === "Paid" ? (
+                                      {activeBatch.status === "Cancelled" ? (
+                                        <span className="text-[10px] text-slate-400 italic">Batch Cancelled</span>
+                                      ) : isReleased ? (
+                                        <span className="text-[10px] text-slate-400 italic">History</span>
+                                      ) : isPaid ? (
                                         <Button
                                           type="button"
                                           variant="ghost"
                                           size="sm"
-                                          disabled={isSettlingItems}
+                                          disabled={isSettlingItems || isFinanceReadOnly}
+                                          title={isFinanceReadOnly ? "You have read-only access here, or do not have permission to perform this action. Please contact your administrator." : undefined}
                                           onClick={() => handleUnsettleBatchItems([it.name])}
-                                          className="h-6 px-2 text-[11px] text-amber-700 hover:text-amber-800 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                                          title="Unmark as Paid (reopen item)"
+                                          className="h-6 px-2 text-[11px] text-amber-700 hover:text-amber-800 hover:bg-amber-50 dark:hover:bg-amber-950/40 disabled:opacity-50 disabled:cursor-not-allowed"
                                         >
                                           <RotateCcw className="h-3 w-3 mr-1" />
                                           Unmark Paid
                                         </Button>
                                       ) : (
-                                        <Button
-                                          type="button"
-                                          variant="ghost"
-                                          size="sm"
-                                          disabled={isSettlingItems}
-                                          onClick={() => handleSettleBatchItems([it.name])}
-                                          className="h-6 px-2 text-[11px] text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                                          title="Mark this item as Paid"
-                                        >
-                                          <Check className="h-3 w-3 mr-1" />
-                                          Mark Paid
-                                        </Button>
+                                        <div className="flex items-center justify-end gap-1">
+                                          <Button
+                                            type="button"
+                                            variant="ghost"
+                                            size="sm"
+                                            disabled={isSettlingItems || isFinanceReadOnly}
+                                            title={isFinanceReadOnly ? "You have read-only access here, or do not have permission to perform this action. Please contact your administrator." : undefined}
+                                            onClick={() => handleSettleBatchItems([it.name])}
+                                            className="h-6 px-2 text-[11px] text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 disabled:opacity-50 disabled:cursor-not-allowed font-medium"
+                                          >
+                                            <Check className="h-3 w-3 mr-1" />
+                                            Mark Paid
+                                          </Button>
+                                          {isFinanceManagerOrAdmin && (
+                                            <>
+                                              <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                disabled={isFinanceReadOnly}
+                                                title={isFinanceReadOnly ? "You have read-only access here." : undefined}
+                                                onClick={() => {
+                                                  const commId = it.transaction || it.name;
+                                                  const cand = getCandidateName(it);
+                                                  const curr = it.currency || activeBatch.currency || "SAR";
+                                                  const net = Number(it.amount_original ?? it.amount ?? 0);
+                                                  openWorkerWriteOffModal({
+                                                    id: commId,
+                                                    name: it.name,
+                                                    currency: curr,
+                                                    maxAmount: net,
+                                                    candidateName: cand,
+                                                  });
+                                                }}
+                                                className="h-6 px-1.5 text-[10px] border-amber-300 text-amber-800 hover:bg-amber-50 dark:border-amber-900/50 dark:text-amber-300 disabled:opacity-50 disabled:cursor-not-allowed"
+                                              >
+                                                Write off
+                                              </Button>
+                                              <Button
+                                                type="button"
+                                                variant="ghost"
+                                                size="sm"
+                                                disabled={isRemovingWorkers || isFinanceReadOnly}
+                                                title={isFinanceReadOnly ? "You have read-only access here." : undefined}
+                                                onClick={() => handleRemoveWorkersFromBatch([it.transaction || it.name])}
+                                                className="h-6 px-1.5 text-[10px] text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-50 disabled:cursor-not-allowed"
+                                              >
+                                                Remove
+                                              </Button>
+                                            </>
+                                          )}
+                                        </div>
                                       )}
                                     </td>
                                   </tr>
@@ -2285,9 +2852,10 @@ export default function AdminCommissionPage() {
                           <Button
                             type="button"
                             size="sm"
-                            disabled={!settlementReference.trim() || isSettlingWholeBatch}
+                            disabled={!settlementReference.trim() || isSettlingWholeBatch || isFinanceReadOnly}
+                            title={isFinanceReadOnly ? "You have read-only access here, or do not have permission to perform this action. Please contact your administrator." : undefined}
                             onClick={() => setIsSettleBatchConfirmOpen(true)}
-                            className="w-full h-8 bg-emerald-900 hover:bg-emerald-950 dark:bg-emerald-700 text-white font-semibold text-xs"
+                            className="w-full h-8 bg-emerald-900 hover:bg-emerald-950 dark:bg-emerald-700 text-white font-semibold text-xs disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             {isSettlingWholeBatch ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
@@ -2304,15 +2872,15 @@ export default function AdminCommissionPage() {
 
                 {/* SECTION 4: Partial Payments & Advances */}
                 {(batchWorkspaceView === "all" || batchWorkspaceView === "partial") && (
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5">
                     {/* Advance Updating Card */}
-                    <Card className="border-slate-200 dark:border-[#222228] bg-white dark:bg-[#121216]">
-                      <CardHeader className="pb-3 border-b border-slate-100 dark:border-[#202028]">
-                        <CardTitle className="text-sm font-bold flex items-center gap-1.5 text-slate-900 dark:text-white">
+                    <Card className="border-slate-200 dark:border-[#222228] bg-white dark:bg-[#121216] flex flex-col justify-between">
+                      <CardHeader className="py-2.5 px-3 border-b border-slate-100 dark:border-[#202028]">
+                        <CardTitle className="text-xs sm:text-sm font-bold flex items-center gap-1.5 text-slate-900 dark:text-white">
                           <CreditCard className="h-4 w-4 text-amber-600" />
                           Update Requested Advance
                         </CardTitle>
-                        <CardDescription className="text-xs text-slate-500">
+                        <CardDescription className="text-[11px] text-slate-500 line-clamp-2">
                           Set requested contractor advance. Pass 0 to clear. Prints as an addition on the batch invoice PDF total.
                         </CardDescription>
                       </CardHeader>
@@ -2386,23 +2954,23 @@ export default function AdminCommissionPage() {
                     </Card>
 
                     {/* Settle Specific Candidate Items Card */}
-                    <Card className="border-slate-200 dark:border-[#222228] bg-white dark:bg-[#121216]">
-                      <CardHeader className="pb-3 border-b border-slate-100 dark:border-[#202028]">
+                    <Card className="border-slate-200 dark:border-[#222228] bg-white dark:bg-[#121216] flex flex-col justify-between">
+                      <CardHeader className="py-2.5 px-3 border-b border-slate-100 dark:border-[#202028]">
                         <div className="flex items-center justify-between">
-                          <CardTitle className="text-sm font-bold flex items-center gap-1.5 text-slate-900 dark:text-white">
+                          <CardTitle className="text-xs sm:text-sm font-bold flex items-center gap-1.5 text-slate-900 dark:text-white">
                             <CheckCircle2 className="h-4 w-4 text-emerald-600" />
                             Settle Specific Candidate Items
                           </CardTitle>
                           {selectedItemRowNames.length > 0 && (
-                            <span className="text-xs font-bold text-emerald-700">
+                            <span className="text-[11px] font-bold text-emerald-700">
                               {selectedItemRowNames.length} selected
                             </span>
                           )}
                         </div>
                       </CardHeader>
 
-                      <CardContent className="p-4 space-y-3 text-xs">
-                        <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+                      <CardContent className="p-3 space-y-2.5 text-xs flex-1 flex flex-col justify-between">
+                        <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
                           {(activeBatch.items || [])
                             .filter((it: any) => it.status !== "Paid")
                             .map((it: any) => {
@@ -2418,28 +2986,28 @@ export default function AdminCommissionPage() {
                                     )
                                   }
                                   className={cn(
-                                    "p-2 rounded-lg border cursor-pointer flex items-center justify-between text-xs transition-colors",
+                                    "p-1.5 rounded-lg border cursor-pointer flex items-center justify-between text-xs transition-colors",
                                     isSelected
                                       ? "bg-emerald-50 border-emerald-300 dark:bg-emerald-950/30"
                                       : "border-slate-200 dark:border-[#222228] hover:bg-slate-50"
                                   )}
                                 >
-                                  <div className="flex items-center gap-2">
+                                  <div className="flex items-center gap-1.5 min-w-0">
                                     {isSelected ? (
-                                      <CheckSquare className="h-4 w-4 text-emerald-600" />
+                                      <CheckSquare className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
                                     ) : (
-                                      <Square className="h-4 w-4 text-slate-300" />
+                                      <Square className="h-3.5 w-3.5 text-slate-300 shrink-0" />
                                     )}
-                                    <div>
-                                      <p className="font-semibold text-slate-900 dark:text-white">
+                                    <div className="min-w-0 truncate">
+                                      <p className="font-semibold text-slate-900 dark:text-white truncate">
                                         {getCandidateName(it)}
                                       </p>
-                                      <p className="text-[10px] font-mono text-slate-400">
+                                      <p className="text-[10px] font-mono text-slate-400 truncate">
                                         {it.transaction || it.name}
                                       </p>
                                     </div>
                                   </div>
-                                  <span className="font-bold text-slate-800 dark:text-zinc-200">
+                                  <span className="font-bold text-slate-800 dark:text-zinc-200 shrink-0 ml-1">
                                     {it.amount ? `${Number(it.amount).toLocaleString()} ${it.currency || "SAR"}` : "—"}
                                   </span>
                                 </div>
@@ -2447,7 +3015,7 @@ export default function AdminCommissionPage() {
                             })}
 
                           {(activeBatch.items || []).filter((it: any) => it.status !== "Paid").length === 0 && (
-                            <p className="text-center py-6 text-slate-400 text-xs">
+                            <p className="text-center py-5 text-slate-400 text-xs">
                               All items in this batch are already marked as Paid.
                             </p>
                           )}
@@ -2458,7 +3026,7 @@ export default function AdminCommissionPage() {
                           size="sm"
                           disabled={selectedItemRowNames.length === 0 || isSettlingItems}
                           onClick={() => handleSettleBatchItems()}
-                          className="w-full h-8 bg-emerald-900 hover:bg-emerald-950 text-white font-semibold text-xs"
+                          className="w-full h-8 bg-emerald-900 hover:bg-emerald-950 text-white font-semibold text-xs mt-1"
                         >
                           {isSettlingItems ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
@@ -2471,18 +3039,19 @@ export default function AdminCommissionPage() {
                     </Card>
 
                     {/* Write-Off Card */}
-                    <Card className="border-slate-200 dark:border-[#222228] bg-white dark:bg-[#121216] lg:col-span-2">
-                      <CardHeader className="pb-3 border-b border-slate-100 dark:border-[#202028]">
-                        <div className="flex items-center justify-between flex-wrap gap-2">
-                          <CardTitle className="text-sm font-bold flex items-center gap-1.5 text-slate-900 dark:text-white">
+                    <Card className="border-slate-200 dark:border-[#222228] bg-white dark:bg-[#121216] flex flex-col justify-between">
+                      <CardHeader className="py-2.5 px-3 border-b border-slate-100 dark:border-[#202028]">
+                        <div className="flex items-center justify-between flex-wrap gap-1.5">
+                          <CardTitle className="text-xs sm:text-sm font-bold flex items-center gap-1.5 text-slate-900 dark:text-white">
                             <AlertTriangle className="h-4 w-4 text-rose-600" />
-                            Write Off Batch Balance (Bad Debt Discharge)
+                            Write Off Batch Balance
                           </CardTitle>
                           <Button
                             type="button"
                             variant="outline"
                             size="sm"
-                            disabled={activeBatch.status === "Settled" || activeBatch.status === "Written Off"}
+                            disabled={activeBatch.status === "Settled" || activeBatch.status === "Written Off" || isFinanceReadOnly}
+                            title={isFinanceReadOnly ? "You have read-only access here, or do not have permission to perform this action. Please contact your administrator." : undefined}
                             onClick={() => {
                               const rem =
                                 activeBatch.balance_due_original ??
@@ -2491,47 +3060,70 @@ export default function AdminCommissionPage() {
                               setWriteOffAmountInput(String(rem || ""));
                               setIsWriteOffModalOpen(true);
                             }}
-                            className="h-8 text-xs border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 font-semibold"
+                            className="h-7 px-2 text-[11px] border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
                           >
-                            <AlertTriangle className="h-3.5 w-3.5 mr-1" />
+                            <AlertTriangle className="h-3 w-3 mr-1" />
                             Write Off Batch
                           </Button>
                         </div>
                       </CardHeader>
-                      {(activeBatch.write_offs && activeBatch.write_offs.length > 0) && (
-                        <CardContent className="pt-3 space-y-2 text-xs">
-                          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
-                            Write-Off History
-                          </div>
-                          {activeBatch.write_offs.map((wo: any, idx: number) => {
-                            const woDate = wo?.write_off_date || wo?.creation || wo?.creation_date;
-                            const woAmt = Number(wo?.amount_original ?? wo?.write_off_amount_original ?? wo?.write_off_amount ?? 0);
-                            const woReason = wo?.reason || wo?.write_off_reason || "Negotiated discount / bad debt write-off";
-                            const woTxn = wo?.transaction || wo?.write_off_transaction;
-                            return (
-                              <div
-                                key={wo?.name || idx}
-                                className="rounded-lg border border-slate-100 dark:border-[#26262d] bg-slate-50/60 dark:bg-[#16161b] p-2.5 space-y-0.5"
-                              >
-                                <div className="flex items-center justify-between">
-                                  <span className="text-[11px] text-slate-500 dark:text-zinc-400">
-                                    {woDate ? new Date(woDate).toLocaleDateString() : "Recorded"}
-                                    {woTxn && (
-                                      <span className="ml-2 font-mono text-[10px] text-slate-400 font-semibold">
-                                        ({shortRef(woTxn)})
-                                      </span>
-                                    )}
-                                  </span>
-                                  <span className="font-mono font-bold text-rose-700 dark:text-rose-400">
-                                    -{woAmt.toLocaleString()} {activeBatch.currency}
-                                  </span>
+                      <CardContent className="p-3 space-y-2 text-xs flex-1 flex flex-col">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                          Write-Off History
+                        </div>
+                        <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1 flex-1">
+                          {(activeBatch.write_offs && activeBatch.write_offs.length > 0) ? (
+                            activeBatch.write_offs.map((wo: any, idx: number) => {
+                              const woDate = wo?.write_off_date || wo?.creation || wo?.creation_date;
+                              const woAmt = Number(wo?.amount_original ?? wo?.write_off_amount_original ?? wo?.write_off_amount ?? 0);
+                              const woReason = wo?.reason || wo?.write_off_reason || "Negotiated discount / bad debt write-off";
+                              const woTxn = wo?.transaction || wo?.write_off_transaction;
+                              const isWorkerSpecific = Boolean(wo?.commission_transaction);
+                              const matchedItem = isWorkerSpecific
+                                ? activeBatch.items?.find((it: any) => it.transaction === wo.commission_transaction || it.name === wo.commission_transaction)
+                                : null;
+                              const workerLabel = isWorkerSpecific
+                                ? (matchedItem ? getCandidateName(matchedItem) : getCandidateName(wo.commission_transaction))
+                                : null;
+
+                              return (
+                                <div
+                                  key={wo?.name || idx}
+                                  className="rounded-lg border border-slate-100 dark:border-[#26262d] bg-slate-50/60 dark:bg-[#16161b] p-2 space-y-0.5"
+                                >
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[10px] text-slate-500 dark:text-zinc-400">
+                                      {woDate ? new Date(woDate).toLocaleDateString() : "Recorded"}
+                                      {workerLabel ? (
+                                        <span className="ml-1.5 font-semibold text-slate-700 dark:text-zinc-200">
+                                          • {workerLabel}
+                                        </span>
+                                      ) : (
+                                        <span className="ml-1.5 text-slate-400 font-normal">
+                                          • Batch write-off
+                                        </span>
+                                      )}
+                                      {woTxn && (
+                                        <span className="ml-1.5 font-mono text-[9.5px] text-slate-400 font-semibold">
+                                          ({shortRef(woTxn)})
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className="font-mono font-bold text-rose-700 dark:text-rose-400 text-xs">
+                                      -{woAmt.toLocaleString()} {activeBatch.currency}
+                                    </span>
+                                  </div>
+                                  <p className="text-[10.5px] text-slate-600 dark:text-zinc-300 leading-snug">{woReason}</p>
                                 </div>
-                                <p className="text-[11px] text-slate-600 dark:text-zinc-300">{woReason}</p>
-                              </div>
-                            );
-                          })}
-                        </CardContent>
-                      )}
+                              );
+                            })
+                          ) : (
+                            <p className="text-center py-5 text-slate-400 text-xs">
+                              No write-offs recorded for this batch.
+                            </p>
+                          )}
+                        </div>
+                      </CardContent>
                     </Card>
                   </div>
                 )}
@@ -2560,7 +3152,8 @@ export default function AdminCommissionPage() {
                 <Button
                   type="button"
                   size="sm"
-                  disabled={isSavingConfig}
+                  disabled={isSavingConfig || isFinanceReadOnly}
+                  title={isFinanceReadOnly ? "Read-only access: configuration modification disabled" : undefined}
                   onClick={handleSaveContractorConfig}
                   className="bg-emerald-900 hover:bg-emerald-950 dark:bg-emerald-700 text-white text-xs h-8 font-semibold shadow-xs"
                 >
@@ -2578,31 +3171,31 @@ export default function AdminCommissionPage() {
               {/* Target Contractor Selection */}
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">Select Partner Agency to Configure</Label>
-                <select
+                <Select
                   value={configContractorName}
                   onChange={(e) => setConfigContractorName(e.target.value)}
-                  className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-[#2d2d38] bg-transparent text-xs text-slate-900 dark:text-white"
+                  className="h-8 text-xs bg-transparent"
                 >
                   {contractors.map((c: any) => (
-                    <option key={c.name} value={c.name} className="dark:bg-[#121217]">
+                    <option key={c.name} value={c.name}>
                       {c.contractor_name || c.name} ({c.country || "Agency"})
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
 
               {/* Batch Mode & Threshold */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <Label className="text-xs font-semibold">Batch Generation Mode</Label>
-                  <select
+                  <Select
                     value={configBatchMode}
                     onChange={(e) => setConfigBatchMode(e.target.value)}
-                    className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-[#2d2d38] bg-transparent text-xs text-slate-900 dark:text-white"
+                    className="h-8 text-xs bg-transparent"
                   >
-                    <option value="Manual Only" className="dark:bg-[#121217]">Manual Only (Finance Staff triggers batch creation)</option>
-                    <option value="Auto-Threshold" className="dark:bg-[#121217]">Auto-Threshold (Automatically generates CBR on reaching threshold)</option>
-                  </select>
+                    <option value="Manual Only">Manual Only (Finance Staff triggers batch creation)</option>
+                    <option value="Auto-Threshold">Auto-Threshold (Automatically generates CBR on reaching threshold)</option>
+                  </Select>
                 </div>
 
                 <div className="space-y-1.5">
@@ -2922,7 +3515,7 @@ export default function AdminCommissionPage() {
             <DialogDescription className="text-xs text-slate-500 dark:text-zinc-400">
               {activeBatch ? (
                 <span>
-                  This will mark all items in batch <strong>{activeBatch.name}</strong> as Paid and
+                  This will mark all items in batch <strong>{activeBatch.title || shortRef(activeBatch.name)}</strong> as Paid and
                   finalize settlement with reference <strong>{settlementReference}</strong> for a total
                   of <strong>{(Number(activeBatch.total_amount_original ?? activeBatch.total_amount) || 0).toLocaleString()} {activeBatch.currency || "ETB"}</strong>.
                 </span>
@@ -3037,7 +3630,7 @@ export default function AdminCommissionPage() {
             </div>
 
             <p className="text-[11px] text-slate-500">
-              A Commission Batch Request (CBR-#####) will be created with status <strong>Draft</strong>.
+              A Commission Batch will be created with status <strong>Draft</strong>.
             </p>
           </div>
 
@@ -3169,6 +3762,349 @@ export default function AdminCommissionPage() {
             >
               {isSubmittingWriteOff && <Loader2 className="h-3 w-3 animate-spin" />}
               Confirm Write-Off
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Worker-Level Write-Off Modal (Section 0.-7) */}
+      <Dialog open={isWorkerWriteOffModalOpen} onOpenChange={setIsWorkerWriteOffModalOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold flex items-center gap-2 text-amber-800 dark:text-amber-400">
+              <AlertTriangle className="h-5 w-5 text-amber-600" />
+              Write Off on Worker Commission
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-600 dark:text-zinc-400">
+              Record an agreed expense or deduction on {activeWorkerCommission?.candidateName || "this worker"}&apos;s commission.
+              Amount is in the commission&apos;s own currency ({activeWorkerCommission?.currency}). It cannot exceed the remaining commission.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-2 text-xs">
+            <div className="p-2.5 rounded-lg bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/50 flex items-center justify-between">
+              <div>
+                <span className="text-[10px] uppercase font-bold text-amber-700 dark:text-amber-400">Worker</span>
+                <p className="font-semibold text-slate-900 dark:text-white">{activeWorkerCommission?.candidateName}</p>
+              </div>
+              <div className="text-right">
+                <span className="text-[10px] uppercase font-bold text-amber-700 dark:text-amber-400">Remaining to Collect</span>
+                <p className="font-bold text-amber-900 dark:text-amber-300">
+                  {(activeWorkerCommission?.maxAmount || 0).toLocaleString()} {activeWorkerCommission?.currency}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">Write-Off Amount ({activeWorkerCommission?.currency}) *</Label>
+                <Input
+                  type="number"
+                  step="any"
+                  min="0.01"
+                  max={activeWorkerCommission?.maxAmount}
+                  placeholder="e.g. 100"
+                  value={workerWriteOffAmount}
+                  onChange={(e) => setWorkerWriteOffAmount(e.target.value)}
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">Write-Off Date *</Label>
+                <Input
+                  type="date"
+                  max={new Date().toISOString().split("T")[0]}
+                  value={workerWriteOffDate}
+                  onChange={(e) => setWorkerWriteOffDate(e.target.value)}
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <Label className="text-xs font-semibold">Reason / Justification *</Label>
+              <Input
+                type="text"
+                placeholder="e.g. Flight delay expense deducted by partner agency"
+                value={workerWriteOffReason}
+                onChange={(e) => setWorkerWriteOffReason(e.target.value)}
+                className="h-8 text-xs"
+              />
+            </div>
+
+            {/* Previous write-offs history on this worker */}
+            <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-[#26262f]">
+              <div className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
+                Write-off History for Worker
+              </div>
+              <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                {isLoadingWorkerWriteOffs ? (
+                  <p className="text-center py-3 text-slate-400">Loading write-offs...</p>
+                ) : workerWriteOffsList.length > 0 ? (
+                  workerWriteOffsList.map((wo) => {
+                    const isVoided = wo.status === "Voided";
+                    return (
+                      <div
+                        key={wo.name}
+                        className={cn(
+                          "rounded-lg border p-2 text-xs flex items-center justify-between gap-2",
+                          isVoided
+                            ? "bg-slate-100 dark:bg-zinc-800/50 border-slate-200 line-through opacity-60"
+                            : "bg-slate-50 dark:bg-[#16161b] border-slate-200 dark:border-[#26262d]"
+                        )}
+                      >
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900 dark:text-white truncate">
+                            {Number(wo.amount_original).toLocaleString()} {wo.currency_original || activeWorkerCommission?.currency}
+                            <span className="ml-2 font-normal text-[11px] text-slate-500">
+                              {wo.write_off_date ? new Date(wo.write_off_date).toLocaleDateString() : ""}
+                            </span>
+                          </p>
+                          <p className="text-[11px] text-slate-600 dark:text-zinc-400 truncate">{wo.reason}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <Badge
+                            variant="outline"
+                            className={cn(
+                              "text-[9px]",
+                              isVoided ? "border-slate-300 text-slate-500" : "border-emerald-300 text-emerald-800 bg-emerald-50"
+                            )}
+                          >
+                            {wo.status}
+                          </Badge>
+                          {!isVoided && isFinanceManagerOrAdmin && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              disabled={voidingWriteOffName === wo.name || isFinanceReadOnly}
+                              title={isFinanceReadOnly ? "You have read-only access here." : undefined}
+                              onClick={() => handleVoidWorkerWriteOff(wo.name)}
+                              className="h-6 px-1.5 text-[10px] text-rose-600 hover:text-rose-700 hover:bg-rose-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              {voidingWriteOffName === wo.name ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                "Void"
+                              )}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <p className="text-center py-2 text-slate-400 text-xs">No previous write-offs on this worker.</p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <DialogFooter className="gap-2 sm:gap-0 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isSubmittingWorkerWriteOff}
+              onClick={() => setIsWorkerWriteOffModalOpen(false)}
+              className="text-xs h-8"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={isSubmittingWorkerWriteOff || isFinanceReadOnly}
+              title={isFinanceReadOnly ? "You have read-only access here." : undefined}
+              onClick={handleRecordWorkerWriteOff}
+              className="text-xs h-8 bg-amber-700 hover:bg-amber-800 text-white font-semibold flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isSubmittingWorkerWriteOff && <Loader2 className="h-3 w-3 animate-spin" />}
+              Record Write-off
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add Workers to Batch Modal (Section 0.-10) */}
+      <Dialog open={isAddWorkersModalOpen} onOpenChange={setIsAddWorkersModalOpen}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold flex items-center gap-2 text-slate-900 dark:text-white">
+              <Layers className="h-5 w-5 text-emerald-600" />
+              Add Workers to Existing Batch ({activeBatch?.name ? shortRef(activeBatch.name) : "Batch"})
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-600 dark:text-zinc-400">
+              Select owed workers from <strong>{activeBatch?.contractor_name || activeBatch?.contractor}</strong> ({activeBatch?.destination_country}) in <strong>{activeBatch?.currency}</strong> to add into this invoice batch.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 py-2 text-xs">
+            <div className="flex items-center justify-between text-xs px-1">
+              <span className="text-slate-500">
+                Eligible unbatched workers: <strong>{eligibleAddWorkers.length}</strong>
+              </span>
+              <span className="font-semibold text-emerald-800 dark:text-emerald-300">
+                Selected: {selectedAddWorkerNames.length} worker(s)
+              </span>
+            </div>
+
+            <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200 dark:border-[#26262f] divide-y divide-slate-100 dark:divide-[#202028]">
+              {isBatchOwedLoading ? (
+                <div className="py-12 text-center text-slate-400">
+                  <Loader2 className="h-5 w-5 animate-spin mx-auto text-emerald-600 mb-2" />
+                  Loading eligible workers...
+                </div>
+              ) : eligibleAddWorkers.length > 0 ? (
+                eligibleAddWorkers.map((w) => {
+                  const commId = w.transaction_name || w.name;
+                  const isSelected = selectedAddWorkerNames.includes(commId);
+                  const candName = getCandidateName(w);
+                  const netAmt =
+                    w.net_amount_original !== undefined
+                      ? Number(w.net_amount_original)
+                      : (Number(w.amount_original ?? w.commission_amount ?? w.amount) || 0) -
+                        (Number(w.write_off_original) || 0);
+
+                  return (
+                    <div
+                      key={commId}
+                      onClick={() => {
+                        setSelectedAddWorkerNames((prev) =>
+                          prev.includes(commId) ? prev.filter((id) => id !== commId) : [...prev, commId]
+                        );
+                      }}
+                      className={cn(
+                        "p-2.5 flex items-center justify-between gap-3 cursor-pointer transition-colors text-xs",
+                        isSelected ? "bg-emerald-50/60 dark:bg-emerald-950/20" : "hover:bg-slate-50 dark:hover:bg-[#16161c]"
+                      )}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <button type="button" className="shrink-0">
+                          {isSelected ? (
+                            <CheckSquare className="h-4 w-4 text-emerald-600" />
+                          ) : (
+                            <Square className="h-4 w-4 text-slate-300" />
+                          )}
+                        </button>
+                        <div className="min-w-0 truncate">
+                          <p className="font-semibold text-slate-900 dark:text-white truncate">{candName}</p>
+                          <p className="text-[10px] text-slate-400 font-mono">
+                            Ref #{shortRef(commId)} • Departed: {w.departure_date ? new Date(w.departure_date).toLocaleDateString() : "—"}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <p className="font-bold text-slate-900 dark:text-white">
+                          {netAmt.toLocaleString()} {w.currency_original || activeBatch?.currency}
+                        </p>
+                        {Number(w.write_off_original || 0) > 0 && (
+                          <p className="text-[10px] text-amber-600 dark:text-amber-400">
+                            −{Number(w.write_off_original).toLocaleString()} written off
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="py-12 text-center text-slate-400 text-xs">
+                  No eligible unbatched workers in {activeBatch?.currency} for this agency.
+                </div>
+              )}
+            </div>
+          </div>
+
+          <DialogFooter className="gap-2 sm:gap-0 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isSubmittingAddWorkers}
+              onClick={() => setIsAddWorkersModalOpen(false)}
+              className="text-xs h-8"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={selectedAddWorkerNames.length === 0 || isSubmittingAddWorkers || isFinanceReadOnly}
+              title={isFinanceReadOnly ? "You have read-only access here." : undefined}
+              onClick={handleAddWorkersToBatch}
+              className="text-xs h-8 bg-emerald-900 hover:bg-emerald-950 text-white font-semibold flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isSubmittingAddWorkers ? (
+                <>
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  Adding Workers...
+                </>
+              ) : (
+                `Add ${selectedAddWorkerNames.length} Worker(s) to Batch`
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Cancel Commission Batch Modal (Section 8) */}
+      <Dialog open={isCancelBatchModalOpen} onOpenChange={setIsCancelBatchModalOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold flex items-center gap-2 text-rose-700 dark:text-rose-400">
+              <Ban className="h-5 w-5" />
+              Cancel Invoice ({activeBatch ? shortRef(activeBatch.name) : "Batch"})
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-600 dark:text-zinc-400">
+              Cancelling this batch returns all unbatched workers to the owed commissions pool. The batch will be marked <strong>Cancelled</strong> and archived with your explanation.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 py-2 text-xs">
+            <div className="p-2.5 rounded-lg border border-amber-200 dark:border-amber-900/40 bg-amber-50/50 dark:bg-amber-950/20 text-amber-900 dark:text-amber-200 text-[11px] space-y-1">
+              <p className="font-semibold">Backend Restrictions:</p>
+              <ul className="list-disc list-inside space-y-0.5 text-slate-600 dark:text-zinc-400">
+                <li>Cannot cancel if any worker is marked paid (unmark payment first).</li>
+                <li>Cannot cancel if batch-level write-offs exist (void write-off first).</li>
+              </ul>
+            </div>
+
+            <div>
+              <Label className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
+                Cancellation Reason <span className="text-rose-500">*</span>
+              </Label>
+              <textarea
+                value={cancelBatchReason}
+                onChange={(e) => setCancelBatchReason(e.target.value)}
+                placeholder="Explain why this invoice is being cancelled..."
+                rows={3}
+                className="w-full mt-1.5 px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#141418] text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-rose-500"
+              />
+            </div>
+          </div>
+
+          <DialogFooter className="gap-2 sm:gap-0 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isCancellingBatch}
+              onClick={() => setIsCancelBatchModalOpen(false)}
+              className="text-xs h-8"
+            >
+              Keep Invoice
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={!cancelBatchReason.trim() || isCancellingBatch || isFinanceReadOnly}
+              onClick={handleCancelBatch}
+              className="text-xs h-8 bg-rose-700 hover:bg-rose-800 text-white font-semibold flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isCancellingBatch && <Loader2 className="h-3 w-3 animate-spin" />}
+              Confirm Cancellation
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -18,6 +18,7 @@ import { TourSectionMenuModal } from "./TourSectionMenuModal";
 import { TourSelectModal } from "./TourSelectModal";
 import { KeyboardShortcutsModal } from "./KeyboardShortcutsModal";
 import { useAuth } from "@/components/providers/AuthProvider";
+import { fetchOperationalWorkspaceDataV2 } from "@/lib/api/v2/operational";
 
 interface TourContextValue {
   mode: TourMode;
@@ -93,18 +94,60 @@ export function TourProvider({ children }: { children: React.ReactNode }) {
     return null;
   }, [mode, activeStepIndex, currentSection]);
 
+  // Dynamically resolve target route, substituting candidate IDs when needed
+  const resolveTargetRoute = React.useCallback(async (targetRoute?: string): Promise<string | undefined> => {
+    if (!targetRoute) return undefined;
+    if (!targetRoute.includes("[id]")) return targetRoute;
+
+    // Check if current route already has a valid ID
+    if (typeof window !== "undefined") {
+      const match = window.location.pathname.match(/\/applicants\/([^/]+)\//);
+      if (match && match[1] && match[1] !== "[id]") {
+        return targetRoute.replace("[id]", match[1]);
+      }
+
+      // Check DOM for candidate row
+      const candidateEl = document.querySelector("[data-candidate-id]");
+      const domCandidateId = candidateEl?.getAttribute("data-candidate-id");
+      if (domCandidateId && domCandidateId !== "[id]") {
+        return targetRoute.replace("[id]", encodeURIComponent(domCandidateId));
+      }
+    }
+
+    // Query operational follow_up data for first candidate
+    try {
+      const rows = await fetchOperationalWorkspaceDataV2("follow_up", "All");
+      if (Array.isArray(rows) && rows.length > 0 && rows[0]?.applicantId) {
+        return targetRoute.replace("[id]", encodeURIComponent(rows[0].applicantId));
+      }
+    } catch (e) {
+      console.warn("[TourProvider] Could not resolve candidate for route:", e);
+    }
+
+    // Fallback: stay on follow_up tab if no candidate available
+    return "/applicants?tab=follow_up";
+  }, []);
+
   // Navigate to step's route if different from current route
   const navigateToStepRoute = React.useCallback(
-    (targetRoute?: string) => {
+    async (targetRoute?: string) => {
       if (!targetRoute) return;
-      // Strip query params to compare base path
+      const resolved = await resolveTargetRoute(targetRoute);
+      if (!resolved) return;
       const currentFull = typeof window !== "undefined" ? window.location.pathname + window.location.search : pathname;
-      if (currentFull !== targetRoute) {
-        router.push(targetRoute);
+      if (currentFull !== resolved) {
+        router.push(resolved);
       }
     },
-    [pathname, router]
+    [pathname, router, resolveTargetRoute]
   );
+
+  // Synchronize route when step changes
+  React.useEffect(() => {
+    if (mode === "presentation" && currentStep && !isPresentationIntro && !isSectionIntro && !isPresentationSummary) {
+      navigateToStepRoute(currentStep.route);
+    }
+  }, [mode, currentStep, isPresentationIntro, isSectionIntro, isPresentationSummary, navigateToStepRoute]);
 
   // ==========================================================================
   // ACTIONS

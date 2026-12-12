@@ -14,10 +14,64 @@
  */
 
 import { ApiV2Error } from "./client";
-import { listApplicantsV2, V2ApplicantDetails } from "./applicants";
-import { listPlacementsV2, V2PlacementRecord } from "./placements";
-import { listMyClearanceStepsV2, V2ClearanceStepItem } from "./clearance";
+import { toClientCocStatus } from "@/lib/validations/applicant.schema";
+import { getApplicantV2, listApplicantsV2, V2ApplicantDetails } from "./applicants";
+import { getPlacementV2, listPlacementsForApplicantV2, listPlacementsV2, V2PlacementRecord } from "./placements";
+import { listMyClearanceStepsV2, getClearanceStepDocV2, V2ClearanceStepItem } from "./clearance";
+import { listClearanceGridV2, ClearanceGridRow } from "./clearance_grid";
+import { getCalendarDaysRemaining, resolveEffectiveMedical } from "./medical";
 import type { WorkspaceApplicantRow, OperationalStreamType } from "@/types/workspace";
+
+/**
+ * Pure helper to patch a candidate's Police Ashara fields across cached workspace rows
+ * immediately after a mutation succeeds, before/alongside background refetch.
+ */
+export function applyPoliceAsharaUpdateToRows(
+  rows: WorkspaceApplicantRow[] | undefined,
+  update: {
+    applicantId?: string;
+    stepName?: string;
+    policeAsharaStatus: string;
+    policeAsharaAppointmentDate?: string;
+    policeAsharaRemark?: string;
+    updatedStep?: Record<string, any> | null;
+  }
+): WorkspaceApplicantRow[] | undefined {
+  if (!Array.isArray(rows)) return rows;
+  const targetApplicant = (update.applicantId || "").trim().toLowerCase();
+  const targetStep = (update.stepName || "").trim().toLowerCase();
+  return rows.map((item) => {
+    const itemApplicant = (item.applicantId || "").trim().toLowerCase();
+    const itemStep = (item.lms?.name || "").trim().toLowerCase();
+    const matchesRow =
+      (Boolean(targetApplicant) && itemApplicant === targetApplicant) ||
+      (Boolean(targetStep) && itemStep === targetStep);
+    if (!matchesRow) return item;
+    const baseLms =
+      item.lms ||
+      (update.stepName ? ({ name: update.stepName, step_type: "Kuwait LMIS" } as any) : undefined);
+    return {
+      ...item,
+      policeAsharaStatus: update.policeAsharaStatus,
+      policeAsharaAppointmentDate:
+        update.policeAsharaAppointmentDate ?? item.policeAsharaAppointmentDate,
+      policeAsharaRemark: update.policeAsharaRemark ?? item.policeAsharaRemark,
+      lms: baseLms
+        ? {
+            ...baseLms,
+            ...(update.updatedStep || {}),
+            police_ashara_status: update.policeAsharaStatus,
+            ...(update.policeAsharaAppointmentDate !== undefined
+              ? { police_ashara_appointment_date: update.policeAsharaAppointmentDate }
+              : {}),
+            ...(update.policeAsharaRemark !== undefined
+              ? { police_ashara_remark: update.policeAsharaRemark }
+              : {}),
+          }
+        : baseLms,
+    };
+  });
+}
 
 function calculateAge(dobStr?: string): number | string {
   if (!dobStr) return "—";
@@ -40,9 +94,16 @@ export function resolveApplicantStage(app: any, plc: any): string {
   return ownStatus;
 }
 
+/**
+ * Builds the workspace rows. With `onlyApplicant`, it loads just that applicant and its
+ * placements instead of the 100 most recently changed, so a page for an older applicant still
+ * finds its row. If that applicant can't be fetched by name (e.g. the id is a passport number),
+ * it falls back to the recent lists.
+ */
 export async function fetchOperationalWorkspaceDataV2(
   streamType: OperationalStreamType,
-  corridorFilter: string = "All"
+  corridorFilter: string = "All",
+  onlyApplicant?: string
 ): Promise<WorkspaceApplicantRow[]> {
   try {
     const isNetworkError = (err: any) => {
@@ -63,25 +124,69 @@ export async function fetchOperationalWorkspaceDataV2(
     let applicantsError: any = null;
     let placementsError: any = null;
 
-    const [applicants, placements, clearanceSteps] = await Promise.all([
-      listApplicantsV2().catch((err) => {
+    let single: V2ApplicantDetails | null = null;
+    const singleId = String(onlyApplicant || "").trim();
+    if (singleId) {
+      single = await getApplicantV2(singleId).catch((err) => {
+        if (isNetworkError(err)) throw err;
+        return null;
+      });
+      if (!single?.name) single = null;
+    }
+
+    const shouldFetchKuwaitGrid =
+      streamType !== "wakala" &&
+      (Boolean(singleId) ||
+        !corridorFilter ||
+        corridorFilter === "All" ||
+        corridorFilter.toLowerCase().includes("kuwait"));
+
+    const [applicants, placements, clearanceSteps, kuwaitGridRes] = await Promise.all([
+      (single
+        ? Promise.resolve([single])
+        : listApplicantsV2(undefined, 100, "modified desc")
+      ).catch((err) => {
         if (isNetworkError(err)) throw err;
         applicantsError = err;
         console.warn("fetchOperationalWorkspaceDataV2: listApplicantsV2 failed", err);
         return [] as V2ApplicantDetails[];
       }),
-      listPlacementsV2().catch((err) => {
+      (single
+        ? listPlacementsForApplicantV2(single.name)
+        : listPlacementsV2(undefined, 100, "modified desc")
+      ).catch((err) => {
         if (isNetworkError(err)) throw err;
         placementsError = err;
         console.warn("fetchOperationalWorkspaceDataV2: listPlacementsV2 failed", err);
         return [] as V2PlacementRecord[];
       }),
-      listMyClearanceStepsV2().catch((err) => {
+      listMyClearanceStepsV2(undefined, 200).catch((err) => {
         if (isNetworkError(err)) throw err;
         console.warn("fetchOperationalWorkspaceDataV2: listMyClearanceStepsV2 failed", err);
         return [] as V2ClearanceStepItem[];
       }),
+      (shouldFetchKuwaitGrid
+        ? listClearanceGridV2("Kuwait LMIS", {
+            include_closed: 1,
+            limit_page_length: 200,
+          })
+        : Promise.resolve({ data: [] as ClearanceGridRow[], total_count: 0 })
+      ).catch(() => ({ data: [] as ClearanceGridRow[], total_count: 0 })),
     ]);
+
+    const kuwaitGridByStepName = new Map<string, ClearanceGridRow>();
+    const kuwaitGridByApplicant = new Map<string, ClearanceGridRow>();
+    for (const g of kuwaitGridRes?.data || []) {
+      if (g?.name) {
+        kuwaitGridByStepName.set(String(g.name).toLowerCase().trim(), g);
+      }
+      if (g?.applicant) {
+        const aKey = String(g.applicant).toLowerCase().trim();
+        if (!kuwaitGridByApplicant.has(aKey)) {
+          kuwaitGridByApplicant.set(aKey, g);
+        }
+      }
+    }
 
     // If both primary data sources failed, rethrow honest error instead of synthesizing empty 0 records
     if (applicants.length === 0 && placements.length === 0 && (applicantsError || placementsError)) {
@@ -92,10 +197,16 @@ export async function fetchOperationalWorkspaceDataV2(
     for (const p of placements) {
       if (p.status === "Cancelled") continue;
       if (p.applicant) {
-        placementsByApplicant.set(p.applicant.toLowerCase().trim(), p);
+        const aKey = p.applicant.toLowerCase().trim();
+        if (!placementsByApplicant.has(aKey)) {
+          placementsByApplicant.set(aKey, p);
+        }
       }
       if (p.name) {
-        placementsByApplicant.set(p.name.toLowerCase().trim(), p);
+        const pKey = p.name.toLowerCase().trim();
+        if (!placementsByApplicant.has(pKey)) {
+          placementsByApplicant.set(pKey, p);
+        }
       }
     }
 
@@ -122,6 +233,7 @@ export async function fetchOperationalWorkspaceDataV2(
         : placements.map((p) => ({
             name: p.applicant || p.name,
             full_name: p.full_name || "Candidate",
+            gender: (p as any).applicant_gender || (p as any).gender || "",
             passport_number: p.passport_number || "",
             photograph: p.photograph || "",
             photo_passport: p.photograph || "",
@@ -143,10 +255,16 @@ export async function fetchOperationalWorkspaceDataV2(
       const applicantKey = (applicant.name || "").toLowerCase().trim();
       let plc = placementsByApplicant.get(applicantKey);
       if (applicant.active_placement) {
-        const preferred = placementsByApplicant.get(
-          String(applicant.active_placement).toLowerCase().trim()
-        );
-        if (preferred) plc = preferred;
+        const activePlcKey = String(applicant.active_placement).toLowerCase().trim();
+        const preferred = placementsByApplicant.get(activePlcKey);
+        if (preferred) {
+          plc = preferred;
+        } else if (single && (!plc || plc.name.toLowerCase().trim() !== activePlcKey)) {
+          const directPlc = await getPlacementV2(String(applicant.active_placement).trim()).catch(() => null);
+          if (directPlc?.name && directPlc.status !== "Cancelled") {
+            plc = directPlc;
+          }
+        }
       }
       const dest =
         plc?.destination_country ||
@@ -167,17 +285,30 @@ export async function fetchOperationalWorkspaceDataV2(
         if (dest.toLowerCase() === "kuwait") continue;
       }
 
-      const siblingSteps = plc
+      const isSaudi = dest.toLowerCase().includes("saudi");
+      const isKuwait = dest.toLowerCase().includes("kuwait");
+
+      let siblingSteps = plc
         ? stepsByPlacement.get(plc.name.toLowerCase().trim()) || []
         : stepsByApplicant.get(applicantKey) || [];
 
-      const lmsStep = siblingSteps.find(
-        (s) => s.step_type === "LMIS Clearance" || s.step_type === "Kuwait LMIS"
-      );
-      const injazStep = siblingSteps.find(
-        (s) => s.step_type === "Taeshir" || s.step_type === "Telesign"
-      );
-      const embassyStep = siblingSteps.find(
+      if (siblingSteps.length === 0 && plc?.name && (single || singleId || isKuwait)) {
+        siblingSteps = await listMyClearanceStepsV2(plc.name).catch(() => []);
+      }
+
+      let lmsStep =
+        siblingSteps.find((s) => s.step_type === "LMIS Clearance" || s.step_type === "Kuwait LMIS") ||
+        siblingSteps.find((s) => {
+          const t = (s.step_type || "").toLowerCase();
+          return t.includes("lmis") || t.includes("lms");
+        });
+      let injazStep =
+        siblingSteps.find((s) => s.step_type === "Taeshir" || s.step_type === "Telesign") ||
+        siblingSteps.find((s) => {
+          const t = (s.step_type || "").toLowerCase();
+          return t.includes("taeshir") || t.includes("telesign") || t.includes("injaz");
+        });
+      let embassyStep = siblingSteps.find(
         (s) =>
           s.step_type === "Embassy" ||
           s.step_type === "Saudi Embassy" ||
@@ -185,9 +316,75 @@ export async function fetchOperationalWorkspaceDataV2(
           (s.step_type || "").toLowerCase().includes("embassy")
       );
 
-      // Check step completion statuses
-      const isSaudi = dest.toLowerCase().includes("saudi");
-      const isKuwait = dest.toLowerCase().includes("kuwait");
+      // Hydrate clearance step details (Police Ashara, Wakala, Telesign/Injaz fields)
+      // When single/detail mode or Kuwait applicant with steps, list_my_clearance_steps
+      // only returns the 6 basic list fields; getClearanceStepDocV2 and the clearance grid
+      // provide the full step fields including police_ashara_status.
+      if (single || singleId || isKuwait) {
+        const [fullLms, fullInjaz, fullEmbassy] = await Promise.all([
+          lmsStep?.name ? getClearanceStepDocV2(lmsStep.name) : Promise.resolve(null),
+          injazStep?.name ? getClearanceStepDocV2(injazStep.name) : Promise.resolve(null),
+          embassyStep?.name ? getClearanceStepDocV2(embassyStep.name) : Promise.resolve(null),
+        ]);
+        let gridLms = isKuwait
+          ? (lmsStep?.name ? kuwaitGridByStepName.get(lmsStep.name.toLowerCase().trim()) : undefined) ||
+            kuwaitGridByApplicant.get(applicantKey)
+          : undefined;
+        if (
+          isKuwait &&
+          !gridLms &&
+          (single || singleId) &&
+          Number(kuwaitGridRes?.total_count || 0) > (kuwaitGridRes?.data?.length || 0)
+        ) {
+          const targetedGrid = await listClearanceGridV2("Kuwait LMIS", {
+            include_closed: 1,
+            search: lmsStep?.name || applicant.passport_number || applicant.full_name || applicant.name,
+            limit_page_length: 50,
+          }).catch(() => ({ data: [] as ClearanceGridRow[], total_count: 0 }));
+          gridLms =
+            targetedGrid.data.find(
+              (g) =>
+                (lmsStep?.name && String(g.name).toLowerCase().trim() === lmsStep.name.toLowerCase().trim()) ||
+                String(g.applicant || "").toLowerCase().trim() === applicantKey
+            ) || targetedGrid.data[0];
+        }
+
+        if (!lmsStep && gridLms) {
+          lmsStep = {
+            name: gridLms.name,
+            placement: plc?.name || "",
+            step_type: gridLms.step_type || "Kuwait LMIS",
+            status: gridLms.status || "Pending",
+            sequence_order: 1,
+            is_mandatory: 1,
+          } as V2ClearanceStepItem;
+        }
+        if (gridLms || fullLms) {
+          const mergedPoliceStatus =
+            fullLms?.police_ashara_status && fullLms.police_ashara_status !== "Pending"
+              ? fullLms.police_ashara_status
+              : gridLms?.police_ashara_status || fullLms?.police_ashara_status || (lmsStep as any)?.police_ashara_status;
+          const mergedPoliceDate =
+            fullLms?.police_ashara_appointment_date ||
+            gridLms?.police_ashara_appointment_date ||
+            (lmsStep as any)?.police_ashara_appointment_date;
+          const mergedPoliceRemark =
+            fullLms?.police_ashara_remark ||
+            gridLms?.police_ashara_remark ||
+            (lmsStep as any)?.police_ashara_remark;
+
+          lmsStep = {
+            ...(lmsStep || {}),
+            ...(gridLms || {}),
+            ...(fullLms || {}),
+            ...(mergedPoliceStatus ? { police_ashara_status: mergedPoliceStatus } : {}),
+            ...(mergedPoliceDate ? { police_ashara_appointment_date: mergedPoliceDate } : {}),
+            ...(mergedPoliceRemark ? { police_ashara_remark: mergedPoliceRemark } : {}),
+          } as V2ClearanceStepItem;
+        }
+        if (fullInjaz) injazStep = { ...injazStep, ...fullInjaz };
+        if (fullEmbassy) embassyStep = { ...embassyStep, ...fullEmbassy };
+      }
 
       // 1. LMIS Completion: LMIS step must be Issued/Completed, and COC fields finished (for Saudi)
       const isLmsIssued =
@@ -200,8 +397,10 @@ export async function fetchOperationalWorkspaceDataV2(
         !isSaudi ||
         applicant.coc_status === "Issued" ||
         applicant.coc_status === "Passed" ||
+        applicant.coc_status === "Have COC" ||
         (lmsStep as any)?.coc_status === "Issued" ||
         (lmsStep as any)?.coc_status === "Passed" ||
+        (lmsStep as any)?.coc_status === "Have COC" ||
         Boolean(applicant.exam_date || (lmsStep as any)?.exam_date);
 
       const isLmsFullyCompleted = Boolean(lmsStep && isLmsIssued && hasCocFinished);
@@ -242,16 +441,20 @@ export async function fetchOperationalWorkspaceDataV2(
         continue;
       }
 
-      if (["lms", "injaz", "wakala", "embassy", "departure"].includes(streamType) && !plc) {
+      if (["lms", "injaz", "wakala", "embassy", "departure"].includes(streamType) && (!plc || plc.status === "Cancelled")) {
         continue;
       }
 
       if (streamType === "injaz") {
         if (!injazStep) continue;
-        const hasStarted = injazStep.status !== "Pending";
-        const prevDone = Boolean((injazStep as any).previous_step_done || isLmsIssued);
-        if (!hasStarted && !prevDone) {
-          continue;
+        // CRITICAL EXCEPTION: Saudi LMIS and Taeshir run IN PARALLEL (neither waits for the other).
+        // Kuwait Telesign remains sequential after Kuwait LMIS.
+        if (isKuwait) {
+          const hasStarted = injazStep.status !== "Pending";
+          const prevDone = Boolean((injazStep as any).previous_step_done || isLmsIssued);
+          if (!hasStarted && !prevDone) {
+            continue;
+          }
         }
       } else if (streamType === "embassy") {
         const isAlreadyStampedOrBeyond =
@@ -267,7 +470,10 @@ export async function fetchOperationalWorkspaceDataV2(
         }
 
         const hasStarted = (embassyStep && embassyStep.status !== "Pending") || isAlreadyStampedOrBeyond;
-        const prevDone = Boolean((embassyStep as any)?.previous_step_done || isTeshirStepFinished);
+        const precedingDone = isKuwait
+          ? Boolean(isLmsIssued && isTeshirStepFinished)
+          : Boolean(isLmsIssued && isTeshirStepFinished);
+        const prevDone = Boolean((embassyStep as any)?.previous_step_done) || precedingDone;
         if (!hasStarted && !prevDone) {
           continue;
         }
@@ -332,11 +538,10 @@ export async function fetchOperationalWorkspaceDataV2(
       let medicalRemainingDays: number | undefined = undefined;
 
       if (medicalExpiryDate) {
-        const exp = new Date(medicalExpiryDate);
-        if (!isNaN(exp.getTime())) {
-          const diffDays = Math.ceil((exp.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+        const diffDays = getCalendarDaysRemaining(medicalExpiryDate);
+        if (diffDays !== null) {
           medicalRemainingDays = diffDays;
-          medicalRemaining = `${diffDays} DAYS LEFT`;
+          medicalRemaining = diffDays === 0 ? "TODAY" : `${diffDays} DAYS LEFT`;
         }
       }
 
@@ -376,6 +581,22 @@ export async function fetchOperationalWorkspaceDataV2(
           : "Pending";
       const ticketNumber = plc?.ticket_number || "—";
 
+      const policeAsharaStatus =
+        (lmsStep as any)?.police_ashara_status ||
+        (plc as any)?.police_ashara_status ||
+        (plc as any)?.lms_clearance?.police_ashara_status ||
+        (isKuwait ? "Pending" : undefined);
+      const policeAsharaAppointmentDate =
+        (lmsStep as any)?.police_ashara_appointment_date ||
+        (plc as any)?.police_ashara_appointment_date ||
+        (plc as any)?.lms_clearance?.police_ashara_appointment_date ||
+        undefined;
+      const policeAsharaRemark =
+        (lmsStep as any)?.police_ashara_remark ||
+        (plc as any)?.police_ashara_remark ||
+        (plc as any)?.lms_clearance?.police_ashara_remark ||
+        undefined;
+
       // Select active clearance step for this stream
       const activeStep =
         streamType === "lms"
@@ -388,14 +609,8 @@ export async function fetchOperationalWorkspaceDataV2(
           ? embassyStep || lmsStep
           : undefined;
 
-      const rawApplicantMed = (applicant.medical_status || "").toUpperCase().trim();
-      const rawPlcMed = ((plc as any)?.medical_selected_status || "").toUpperCase().trim();
-      const resolvedMedical =
-        rawApplicantMed === "FIT" || rawPlcMed === "FIT"
-          ? "FIT"
-          : rawApplicantMed === "UNFIT" || rawPlcMed === "UNFIT"
-          ? "UNFIT"
-          : applicant.medical_status || (plc as any)?.medical_selected_status || "Pending";
+      const effMed = resolveEffectiveMedical(applicant, plc);
+      const resolvedMedical = effMed.status;
 
       const row: WorkspaceApplicantRow = {
         applicantId: applicant.name,
@@ -408,9 +623,11 @@ export async function fetchOperationalWorkspaceDataV2(
           `${applicant.first_name || ""} ${applicant.last_name || ""}`.trim() ||
           applicant.name
         ).toUpperCase(),
+        gender: applicant.gender || (plc as any)?.applicant_gender || (plc as any)?.gender || "",
         passportNumber: applicant.passport_number || "—",
         phone: applicant.phone || applicant.phone_number || undefined,
         medicalStatus: resolvedMedical,
+        medicalCurrent: (applicant as any).medical_current || (plc as any)?.medical_current || undefined,
         medicalDate,
         medicalExpiryDate,
         jobApplied: applicant.target_job || applicant.job_applied || "Housemaid",
@@ -443,7 +660,7 @@ export async function fetchOperationalWorkspaceDataV2(
         nationalId: applicant.national_id || "",
         emergencyContactName: applicant.emergency_contact_name || (applicant as any).relative_name || "",
         emergencyContactPhone: applicant.emergency_contact_phone || (applicant as any).relative_phone || "",
-        cocStatus: isKuwait ? "—" : (applicant.coc_status || "Not Started"),
+        cocStatus: isKuwait ? "—" : (toClientCocStatus(applicant.coc_status) || "No COC"),
         contractDate: contractDate || "—",
         duration: duration || 0,
         medicalRemaining,
@@ -494,7 +711,11 @@ export async function fetchOperationalWorkspaceDataV2(
         })(),
         teshirStatus: (() => {
           if (isKuwait) {
-            return injazStep?.status || "Pending";
+            const rawStatus = injazStep?.status || "Pending";
+            if (rawStatus.toLowerCase() === "completed" || rawStatus.toLowerCase() === "complete" || Boolean(injazStep?.date_completed)) {
+              return "Complete";
+            }
+            return rawStatus;
           }
           const isDone =
             injazStep?.status === "Completed" ||
@@ -502,15 +723,26 @@ export async function fetchOperationalWorkspaceDataV2(
             injazStep?.status === "Issued" ||
             injazStep?.status === "Approved";
           const rawTaeshir = (injazStep as any)?.taeshir_status;
-          if (rawTaeshir === "READY TO EMBASSY" || rawTaeshir === "RECEIVED") return rawTaeshir;
           if (isDone) return "Completed";
-          return rawTaeshir || injazStep?.status || "—";
+          // The Tesheer status only; the step's own status (Pending) is not one, and a new step has none.
+          return rawTaeshir || (injazStep ? "" : "—");
         })(),
-        medical2Status: (plc as any)?.medical_2_status || (applicant as any).medical_2_status || (plc?.status === "Departed" || plc?.status === "Ticketed" ? "FIT" : "—"),
+        policeAsharaStatus,
+        policeAsharaAppointmentDate,
+        policeAsharaRemark,
+        medical2Status: (plc as any)?.medical_2_status || (applicant as any)?.medical_2_status || "—",
         departureStatus:
-          plc?.status === "Departed" || (plc as any)?.departure_status === "Departed"
+          (plc as any)?.flight_outcome === "Local return" ||
+          (plc as any)?.flight_outcome === "International return"
+            ? (plc as any).flight_outcome
+            : plc?.status === "Departed" ||
+              (plc as any)?.departure_status === "Departed" ||
+              applicant.applicant_state === "Departed" ||
+              applicant.status === "Departed"
             ? "Departed"
-            : (plc as any)?.departure_status || (applicant as any)?.departure_status || (plc?.status === "Ticketed" ? "Ticketed" : (ticketStatus || "—")),
+            : (plc as any)?.departure_status ||
+              (applicant as any)?.departure_status ||
+              (plc?.status === "Ticketed" ? "Ticketed" : ticketStatus || "—"),
         lmisStatus,
         lmisRejectionReasons:
           typeof lmisRejectionReasons === "string"
@@ -546,23 +778,23 @@ export async function fetchOperationalWorkspaceDataV2(
           (embassyStep?.creation ? embassyStep.creation.split(" ")[0] : "") ||
           "",
         embassyRemarks:
+          (embassyStep as any)?.remarks ||
           embassyStep?.notes ||
           embassyStep?.rejection_remark ||
-          (embassyStep as any)?.remarks ||
           "",
         lmisRemark:
+          (lmsStep as any)?.remarks ||
           lmsStep?.notes ||
           lmsStep?.rejection_remark ||
-          (lmsStep as any)?.remarks ||
           "",
         teshirRemark:
+          (injazStep as any)?.remarks ||
           injazStep?.notes ||
           injazStep?.rejection_remark ||
-          (injazStep as any)?.remarks ||
           "",
         ticketRemark:
-          (plc as any)?.remarks ||
           (plc as any)?.ticketing_remarks ||
+          (plc as any)?.remarks ||
           "",
         plc,
 
@@ -594,6 +826,35 @@ export async function fetchOperationalWorkspaceDataV2(
 
       rows.push(row);
     }
+
+    // Sort rows so applicants recently changed (by applicant, placement, or clearance step) appear on top
+    rows.sort((a, b) => {
+      const getLatestTimestamp = (row: WorkspaceApplicantRow): number => {
+        let maxTime = 0;
+        const candidates = [
+          row.applicant?.modified,
+          row.plc?.modified,
+          row.lms?.modified,
+          row.injaz?.modified,
+          row.embassy?.modified,
+          row.ticket?.modified,
+          row.applicant?.creation,
+          row.plc?.creation,
+          row.lms?.creation,
+          row.injaz?.creation,
+          row.embassy?.creation,
+        ];
+        for (const c of candidates) {
+          if (c) {
+            const t = new Date(c).getTime();
+            if (!isNaN(t) && t > maxTime) maxTime = t;
+          }
+        }
+        return maxTime;
+      };
+
+      return getLatestTimestamp(b) - getLatestTimestamp(a);
+    });
 
     return rows;
   } catch (err) {

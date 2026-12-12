@@ -1,3 +1,5 @@
+import type { V2MedicalCurrent } from "@/lib/api/v2/medical";
+export type { V2MedicalCurrent } from "@/lib/api/v2/medical";
 // Canonical 10-state progression + Cancelled
 // Authoritative source: backend-contract/doctypes/Applicant.json field "applicant_state"
 export type ApplicantState =
@@ -219,12 +221,14 @@ export interface InjazClearance {
 export interface Applicant {
   name: string;
   applicant_type?: "Standard" | "Muayena";
+  entry_track?: "Standard" | "Muayena";
+  muayena_agency?: string;
   first_name: string;
   middle_name?: string;
   last_name: string;
   full_name: string;
   gender: "Male" | "Female" | "";
-  religion: "Muslim" | "Orthodox" | "Protestant" | "Catholic" | "Other" | "";
+  religion: "Muslim" | "Non-Muslim" | "Orthodox" | "Protestant" | "Catholic" | "Other" | "";
   marital_status: "Single" | "Married" | "Divorced" | "Widowed" | "";
   children: number;
   nationality: string;
@@ -266,6 +270,7 @@ export interface Applicant {
   exam_date?: string;
   exam_remaining_days?: number;
   medical_status?: "FIT" | "UNFIT" | "Pending" | "";
+  medical_current?: V2MedicalCurrent;
   medical_expiry_date?: string;
   medical_remaining_days?: number;
 

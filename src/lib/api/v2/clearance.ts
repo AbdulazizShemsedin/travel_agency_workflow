@@ -2,17 +2,18 @@
  * V2 Clearance Lifecycle API
  * 
  * Authoritative Backend Endpoints:
- * - POST /api/method/agency_tracking.clearance_api.list_my_clearance_steps
- * - POST /api/method/agency_tracking.clearance_api.start_clearance_step
- * - POST /api/method/agency_tracking.clearance_api.complete_clearance_step
- * - POST /api/method/agency_tracking.clearance_api.reassign_clearance_step
- * - POST /api/method/agency_tracking.clearance_api.submit_embassy_step
- * - POST /api/method/agency_tracking.clearance_api.stamp_embassy_step
- * - POST /api/method/agency_tracking.clearance_api.reject_embassy_step
- * - POST /api/method/agency_tracking.chat_engine.get_placement_officers
+ * - POST /api/method/agency_tracking.api.clearance.read?op=list_my_clearance_steps
+ * - POST /api/method/agency_tracking.api.clearance.write?op=start_clearance_step
+ * - POST /api/method/agency_tracking.api.clearance.write?op=complete_clearance_step
+ * - POST /api/method/agency_tracking.api.clearance.write?op=reassign_clearance_step
+ * - POST /api/method/agency_tracking.api.clearance.write?op=submit_embassy_step
+ * - POST /api/method/agency_tracking.api.clearance.write?op=stamp_embassy_step
+ * - POST /api/method/agency_tracking.api.clearance.write?op=reject_embassy_step
+ * - POST /api/method/agency_tracking.api.placement.read?op=get_placement_officers
  */
 
-import { requestV2 } from "./client";
+import { requestV2, ApiV2Error } from "./client";
+import { cleanFileId } from "./documents";
 import { V2UserTodoItem } from "@/types/workspace";
 
 export interface V2ClearanceStepItem {
@@ -64,17 +65,65 @@ export interface V2ClearanceStepItem {
 export type V2ClearanceStep = V2ClearanceStepItem;
 
 /**
+ * Normalizes single Clearance Step payloads whether the backend returns the
+ * document directly or wraps it in `{ message }`, `{ step }`, `{ clearance_step }`,
+ * `{ doc }`, or `{ data }`.
+ */
+export function unwrapClearanceStepPayload(res: unknown): V2ClearanceStepItem | null {
+  if (!res || typeof res !== "object") return null;
+  const r = res as Record<string, any>;
+  const candidates = [r.message, r.step, r.clearance_step, r.doc, r.data, r];
+  for (const candidate of candidates) {
+    if (
+      candidate &&
+      typeof candidate === "object" &&
+      !Array.isArray(candidate) &&
+      ("name" in candidate || "step_type" in candidate || "police_ashara_status" in candidate || "status" in candidate)
+    ) {
+      return candidate as V2ClearanceStepItem;
+    }
+  }
+  return (r.message && typeof r.message === "object" ? r.message : r) as V2ClearanceStepItem;
+}
+
+/**
  * Fetches the current user's role-scoped clearance step queue.
  */
-export async function listMyClearanceStepsV2(placement?: string): Promise<V2ClearanceStepItem[]> {
+export async function listMyClearanceStepsV2(
+  placement?: string,
+  limitPageLength?: number
+): Promise<V2ClearanceStepItem[]> {
   try {
-    const result = await requestV2<V2ClearanceStepItem[] | { steps?: V2ClearanceStepItem[] }>(
-      "/api/method/agency_tracking.clearance_api.list_my_clearance_steps",
-      { method: "POST", body: placement ? { placement } : undefined }
-    );
+    const body: Record<string, any> = {};
+    if (placement) body.placement = placement;
+    if (limitPageLength !== undefined) body.limit_page_length = limitPageLength;
+
+    let result: V2ClearanceStepItem[] | { steps?: V2ClearanceStepItem[]; items?: V2ClearanceStepItem[] };
+    try {
+      result = await requestV2<
+        V2ClearanceStepItem[] | { steps?: V2ClearanceStepItem[]; items?: V2ClearanceStepItem[] }
+      >(
+        "/api/method/agency_tracking.api.clearance.read?op=list_my_clearance_steps",
+        { method: "POST", body: Object.keys(body).length > 0 ? body : undefined }
+      );
+    } catch (err: any) {
+      if (limitPageLength !== undefined && (err?.statusCode === 400 || err?.statusCode === 422)) {
+        result = await requestV2<
+          V2ClearanceStepItem[] | { steps?: V2ClearanceStepItem[]; items?: V2ClearanceStepItem[] }
+        >(
+          "/api/method/agency_tracking.api.clearance.read?op=list_my_clearance_steps",
+          { method: "POST", body: placement ? { placement } : undefined }
+        );
+      } else {
+        throw err;
+      }
+    }
 
     if (Array.isArray(result)) {
       return result;
+    }
+    if (result && Array.isArray((result as any).items)) {
+      return (result as any).items;
     }
     if (result && Array.isArray((result as any).steps)) {
       return (result as any).steps;
@@ -100,7 +149,7 @@ export async function startClearanceStepV2(
   clearanceStepName: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.start_clearance_step",
+    "/api/method/agency_tracking.api.clearance.write?op=start_clearance_step",
     {
       method: "POST",
       body: { clearance_step_name: clearanceStepName },
@@ -119,7 +168,7 @@ export async function completeClearanceStepV2(
   dateCompleted?: string
 ): Promise<{ message?: string | V2ClearanceStepItem; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.complete_clearance_step",
+    "/api/method/agency_tracking.api.clearance.write?op=complete_clearance_step",
     {
       method: "POST",
       body: {
@@ -143,7 +192,7 @@ export async function reopenClearanceStepV2(
   targetStatus: "Pending" | "In Progress" | "Submitted" = "In Progress"
 ): Promise<{ message: V2ClearanceStepItem; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.reopen_clearance_step",
+    "/api/method/agency_tracking.api.clearance.write?op=reopen_clearance_step",
     {
       method: "POST",
       body: {
@@ -163,7 +212,7 @@ export async function reassignClearanceStepV2(
   newOfficerEmail: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.reassign_clearance_step",
+    "/api/method/agency_tracking.api.clearance.write?op=reassign_clearance_step",
     {
       method: "POST",
       body: {
@@ -185,7 +234,7 @@ export async function submitEmbassyStepV2(
   dateSubmitted?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.submit_embassy_step",
+    "/api/method/agency_tracking.api.clearance.write?op=submit_embassy_step",
     {
       method: "POST",
       body: {
@@ -211,7 +260,7 @@ export async function recordWakalaPaymentV2(
   referenceNo?: string
 ): Promise<{ message?: V2ClearanceStepItem; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.record_wakala_payment",
+    "/api/method/agency_tracking.api.clearance.write?op=record_wakala_payment",
     {
       method: "POST",
       body: {
@@ -236,7 +285,7 @@ export async function stampEmbassyStepV2(
   overrideReason?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.stamp_embassy_step",
+    "/api/method/agency_tracking.api.clearance.write?op=stamp_embassy_step",
     {
       method: "POST",
       body: {
@@ -256,7 +305,7 @@ export async function rejectEmbassyStepV2(
   rejectionRemark: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.reject_embassy_step",
+    "/api/method/agency_tracking.api.clearance.write?op=reject_embassy_step",
     {
       method: "POST",
       body: {
@@ -276,7 +325,7 @@ export async function rejectClearanceStepV2(
   rejectionRemark: string,
   stepType?: string
 ): Promise<{ message?: string; [key: string]: any }> {
-  if (stepType && stepType !== "Embassy") {
+  if (stepType && stepType !== "Embassy" && stepType !== "Kuwait Embassy") {
     throw new Error("Only Embassy clearance steps can be rejected.");
   }
   return rejectEmbassyStepV2(clearanceStepName, rejectionRemark);
@@ -298,7 +347,7 @@ export async function getPlacementOfficersV2(
   placementName: string
 ): Promise<V2PlacementOfficerItem[]> {
   const result = await requestV2<V2PlacementOfficerItem[] | { officers?: V2PlacementOfficerItem[] }>(
-    "/api/method/agency_tracking.chat_engine.get_placement_officers",
+    "/api/method/agency_tracking.api.placement.read?op=get_placement_officers",
     {
       method: "POST",
       body: { placement_name: placementName },
@@ -320,7 +369,7 @@ export async function assignClearanceStepV2(
   user: string
 ): Promise<{ status?: string; clearance_step?: string; assigned_to?: string; message?: string }> {
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.assign_clearance_step",
+    "/api/method/agency_tracking.api.clearance.write?op=assign_clearance_step",
     {
       method: "POST",
       body: {
@@ -337,7 +386,7 @@ export async function assignClearanceStepV2(
  */
 export async function listAssignedStepsV2(placement?: string): Promise<V2ClearanceStepItem[]> {
   const result = await requestV2<V2ClearanceStepItem[] | { steps?: V2ClearanceStepItem[] }>(
-    "/api/method/agency_tracking.clearance_api.list_assigned_steps",
+    "/api/method/agency_tracking.api.clearance.read?op=list_assigned_steps",
     { method: "POST", body: placement ? { placement } : undefined }
   );
 
@@ -362,7 +411,7 @@ export async function renderInjazPdfV2(
       : target;
 
   return requestV2<Blob>(
-    "/api/method/agency_tracking.clearance_api.render_injaz_pdf",
+    "/api/method/agency_tracking.api.clearance.read?op=render_injaz_pdf",
     {
       method: "POST",
       body,
@@ -388,7 +437,7 @@ export async function setTaeshirAppointmentV2(
     : null;
 
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.set_taeshir_appointment",
+    "/api/method/agency_tracking.api.clearance.write?op=set_taeshir_appointment",
     {
       method: "POST",
       body: {
@@ -410,7 +459,7 @@ export async function rescheduleTaeshirAppointmentV2(
   cause: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.reschedule_taeshir_appointment",
+    "/api/method/agency_tracking.api.clearance.write?op=reschedule_taeshir_appointment",
     {
       method: "POST",
       body: {
@@ -445,7 +494,7 @@ export async function recordInjazPaymentV2(
   }
 
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.record_injaz_payment",
+    "/api/method/agency_tracking.api.clearance.write?op=record_injaz_payment",
     {
       method: "POST",
       body: {
@@ -472,7 +521,7 @@ export async function forfeitInjazAndRestartV2(
   newInjazApplicationId?: string
 ): Promise<V2ClearanceStepItem> {
   const res = await requestV2<{ message?: V2ClearanceStepItem } | V2ClearanceStepItem>(
-    "/api/method/agency_tracking.clearance_api.forfeit_injaz_and_restart",
+    "/api/method/agency_tracking.api.clearance.write?op=forfeit_injaz_and_restart",
     {
       method: "POST",
       body: {
@@ -494,13 +543,24 @@ export async function forfeitInjazAndRestartV2(
 export async function getInjazPaperV2(
   identifier: string
 ): Promise<{ message?: any; [key: string]: any }> {
+  // The paper is read by its Te'shir step, or by the case (PLM-) it belongs to. Sending a step id as
+  // placement_name made the backend look for a case of that name ("No case found for this step").
+  let id = String(identifier || "").trim();
+  if (/^APP-/i.test(id)) {
+    const { listPlacementsForApplicantV2 } = await import("./placements");
+    const cases = await listPlacementsForApplicantV2(id);
+    const live = cases.find((p) => p.status !== "Cancelled") || cases[0];
+    if (!live?.name) throw new ApiV2Error(`${id} has no case with an Injaz paper.`, 404, "DoesNotExistError");
+    id = live.name;
+  }
+  const isCase = /^PLM-/i.test(id);
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.get_injaz_paper",
+    "/api/method/agency_tracking.api.clearance.read?op=get_injaz_paper",
     {
       method: "POST",
       body: {
-        clearance_step_name: identifier,
-        placement_name: identifier,
+        clearance_step_name: id,
+        ...(isCase ? { placement_name: id } : {}),
       },
     }
   );
@@ -522,7 +582,7 @@ export async function recordPoliceAsharaV2(
   }
 ): Promise<{ message: V2ClearanceStepItem; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.record_police_ashara",
+    "/api/method/agency_tracking.api.clearance.write?op=record_police_ashara",
     {
       method: "POST",
       body: {
@@ -555,7 +615,7 @@ export async function recordOtherPaymentV2(
   }
 ): Promise<{ message: V2ClearanceStepItem; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.record_other_payment",
+    "/api/method/agency_tracking.api.clearance.write?op=record_other_payment",
     {
       method: "POST",
       body: {
@@ -565,7 +625,7 @@ export async function recordOtherPaymentV2(
         ...(params.currency ? { currency: params.currency } : {}),
         ...(params.status ? { status: params.status } : {}),
         ...(params.remark ? { remark: params.remark } : {}),
-        ...(params.receipt_url ? { receipt_url: params.receipt_url } : {}),
+        ...(params.receipt_url ? { receipt_url: cleanFileId(params.receipt_url) } : {}),
         ...(params.payment_row_name ? { payment_row_name: params.payment_row_name } : {}),
       },
     }
@@ -601,7 +661,7 @@ export async function getClearanceStepDocV2(
 ): Promise<V2ClearanceStepItem | null> {
   try {
     const res = await requestV2<{ message?: V2ClearanceStepItem } | V2ClearanceStepItem>(
-      "/api/method/agency_tracking.clearance_api.get_clearance_step",
+      "/api/method/agency_tracking.api.clearance.read?op=get_clearance_step",
       {
         method: "POST",
         body: {
@@ -610,8 +670,7 @@ export async function getClearanceStepDocV2(
         },
       }
     );
-    if (!res) return null;
-    return (res as any).message || res;
+    return unwrapClearanceStepPayload(res);
   } catch (err) {
     console.warn("getClearanceStepDocV2 error:", err);
     return null;
@@ -629,7 +688,7 @@ export async function listMyTodosV2(
   status: string = "Open"
 ): Promise<V2UserTodoItem[]> {
   const res = await requestV2<{ message: V2UserTodoItem[] }>(
-    "/api/method/agency_tracking.clearance_api.list_my_todos",
+    "/api/method/agency_tracking.api.clearance.read?op=list_my_todos",
     {
       method: "POST",
       body: status !== undefined ? { status } : {},
@@ -665,6 +724,14 @@ export const LMIS_WORKING_STATUSES = [
 ] as const;
 
 export type V2LmisWorkingStatus = (typeof LMIS_WORKING_STATUSES)[number];
+
+/**
+ * Working LMIS statuses selectable manually by staff.
+ * "ISSUED" is excluded because it can only be assigned through the bulk LMIS Contracts import.
+ */
+export const LMIS_SELECTABLE_WORKING_STATUSES = LMIS_WORKING_STATUSES.filter(
+  (st) => st !== "ISSUED"
+);
 
 export const LMIS_REJECTION_REASONS = [
   "Employment contract",
@@ -712,7 +779,7 @@ export async function setLmisStatusV2(
   if (takenByPhone !== undefined) body.taken_by_phone = takenByPhone;
 
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.set_lmis_status",
+    "/api/method/agency_tracking.api.clearance.write?op=set_lmis_status",
     {
       method: "POST",
       body,
@@ -729,7 +796,7 @@ export async function setTaeshirStatusV2(
   taeshirStatus: "INFORMED" | "RECEIVED" | "READY TO EMBASSY" | string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.set_taeshir_status",
+    "/api/method/agency_tracking.api.clearance.write?op=set_taeshir_status",
     {
       method: "POST",
       body: {
@@ -749,7 +816,7 @@ export async function setVisaIssueDateV2(
   visaIssueDate: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.set_visa_issue_date",
+    "/api/method/agency_tracking.api.clearance.write?op=set_visa_issue_date",
     {
       method: "POST",
       body: {
@@ -769,7 +836,7 @@ export async function undoForfeitInjazV2(
   reason?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.undo_forfeit_injaz",
+    "/api/method/agency_tracking.api.clearance.write?op=undo_forfeit_injaz",
     {
       method: "POST",
       body: {
@@ -790,7 +857,7 @@ export async function setStepRemarksV2(
   remarks: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.clearance_api.set_step_remarks",
+    "/api/method/agency_tracking.api.clearance.write?op=set_step_remarks",
     {
       method: "POST",
       body: {

@@ -3,6 +3,7 @@
 import * as React from "react";
 import { Loader2, Lock, Pencil } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Select } from "@/components/ui/select";
 
 interface ExcelTextInputProps {
   value: string | number | undefined | null;
@@ -189,13 +190,11 @@ export function ExcelSelect({
   const selectRef = React.useRef<HTMLSelectElement>(null);
 
   const selectedOpt =
-    options.find((o) => o.value.toLowerCase() === currentVal.toLowerCase()) || options[0];
-
-  React.useEffect(() => {
-    if (isEditing && selectRef.current) {
-      selectRef.current.focus();
-    }
-  }, [isEditing]);
+    options.find(
+      (o) =>
+        o.value.toLowerCase() === currentVal.toLowerCase() ||
+        (o.value.toLowerCase().startsWith("complete") && currentVal.toLowerCase().startsWith("complete"))
+    ) || options[0];
 
   const handleChange = async (newVal: string) => {
     setIsEditing(false);
@@ -256,37 +255,32 @@ export function ExcelSelect({
   return (
     <div
       onClick={(e) => e.stopPropagation()}
-      className="relative inline-flex items-center"
+      className="relative inline-flex items-center min-w-[110px]"
     >
-      <select
-        ref={selectRef}
+      <Select
         value={currentVal}
         disabled={isSaving}
-        aria-label={ariaLabel || "Excel select dropdown"}
-        onBlur={() => setIsEditing(false)}
+        aria-label={ariaLabel || "Spreadsheet option selector"}
         onChange={(e) => handleChange(e.target.value)}
         className={cn(
-          "h-6 px-2 py-0.5 text-[11px] font-bold rounded cursor-pointer appearance-none outline-hidden border border-emerald-600 dark:border-emerald-500 ring-2 ring-emerald-500/20 bg-white dark:bg-[#15151a] text-slate-900 dark:text-zinc-100",
+          "h-6 px-2 py-0.5 text-[11px] font-bold rounded border-emerald-600 dark:border-emerald-500 ring-2 ring-emerald-500/20",
           className
         )}
       >
         {options.map((opt) => (
-          <option
-            key={opt.value}
-            value={opt.value}
-            disabled={opt.disabled}
-            className={cn(
-              "bg-white dark:bg-[#15151a] text-slate-900 dark:text-zinc-100 font-normal",
-              opt.disabled && "text-slate-400 dark:text-zinc-500 bg-slate-50 dark:bg-[#1a1a22]"
-            )}
-          >
+          <option key={opt.value} value={opt.value} disabled={opt.disabled}>
             {opt.label}
           </option>
         ))}
-      </select>
+      </Select>
       {isSaving && (
         <span className="ml-1.5">
           <Loader2 className="h-3 w-3 animate-spin text-emerald-600" />
+        </span>
+      )}
+      {errorMsg && (
+        <span className="ml-1.5 text-[10px] font-semibold text-rose-500 whitespace-nowrap">
+          {errorMsg}
         </span>
       )}
     </div>

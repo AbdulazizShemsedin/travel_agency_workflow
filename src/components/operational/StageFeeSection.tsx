@@ -6,6 +6,7 @@ import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/select";
 import { logStageExpenseV2, logStageIncomeV2, V2SupportedCurrency } from "@/lib/api/v2";
 import { toast } from "sonner";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
@@ -223,15 +224,15 @@ export function StageFeeSection({
                   <Label className="text-[11px] font-semibold text-slate-700 dark:text-zinc-300">
                     Direction
                   </Label>
-                  <select
+                  <Select
                     value={entry.direction}
                     onChange={(e) => updateFee(entry.id, { direction: e.target.value as "Expense" | "Income" })}
                     disabled={entry.isLogged}
-                    className="h-8 w-full rounded-md border border-slate-200 dark:border-[#2b2b35] bg-white dark:bg-[#1a1a20] px-2 text-xs text-slate-800 dark:text-zinc-200"
+                    className="h-8 text-xs"
                   >
                     <option value="Expense">Expense (Agency Paid)</option>
                     <option value="Income">Income (Applicant Paid)</option>
-                  </select>
+                  </Select>
                 </div>
 
                 <div className="space-y-1">
@@ -252,16 +253,16 @@ export function StageFeeSection({
                   <Label className="text-[11px] font-semibold text-slate-700 dark:text-zinc-300">
                     Currency
                   </Label>
-                  <select
+                  <Select
                     value={entry.currency}
                     disabled={entry.isLogged}
                     onChange={(e) => updateFee(entry.id, { currency: e.target.value as V2SupportedCurrency })}
-                    className="h-8 w-full rounded-md border border-slate-200 dark:border-[#2b2b35] bg-white dark:bg-[#1a1a20] px-2 text-xs text-slate-800 dark:text-zinc-200"
+                    className="h-8 text-xs"
                   >
                     <option value="ETB">ETB (Ethiopian Birr)</option>
                     <option value="USD">USD (US Dollar)</option>
                     <option value="SAR">SAR (Saudi Riyal)</option>
-                  </select>
+                  </Select>
                 </div>
               </div>
 

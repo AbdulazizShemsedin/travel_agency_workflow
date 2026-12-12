@@ -84,12 +84,17 @@ export default function LoginPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (lockoutSeconds > 0) return;
+    if (isSubmitting || lockoutSeconds > 0) return;
 
-    if (!email || !password) {
+    const trimmedIdentifier = email.trim();
+    if (!trimmedIdentifier || !password) {
       setError("Please enter both email and password.");
       return;
     }
+
+    const loginIdentifier = trimmedIdentifier.includes("@")
+      ? trimmedIdentifier.toLowerCase()
+      : trimmedIdentifier;
 
     setError(null);
     setIsSubmitting(true);
@@ -111,7 +116,7 @@ export default function LoginPage() {
     };
 
     try {
-      const userContext = await login(email.trim(), password);
+      const userContext = await login(loginIdentifier, password);
       if (!userContext) {
         recordFailure();
         if (failedAttempts + 1 < 5) {
@@ -129,7 +134,14 @@ export default function LoginPage() {
     } catch (err: any) {
       recordFailure();
       if (failedAttempts + 1 < 5) {
-        setError(formatCleanErrorMessage(err) || "Could not sign in. Please check your email and password.");
+        const cleaned = formatCleanErrorMessage(err);
+        const isGenericExpiredMsg =
+          /session has expired/i.test(cleaned) && err?.excType !== "SessionError";
+        setError(
+          isGenericExpiredMsg
+            ? "Invalid email/username or password. Please verify your credentials and try again."
+            : cleaned || "Could not sign in. Please check your email and password."
+        );
       }
       setIsSubmitting(false);
     }
@@ -190,7 +202,8 @@ export default function LoginPage() {
                 <Input
                   id="login-email"
                   type="text"
-                  placeholder="e.g. officer@agency.com"
+                  autoComplete="username"
+                  placeholder="e.g. agency@example.com or username"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   disabled={lockoutSeconds > 0}
@@ -209,6 +222,7 @@ export default function LoginPage() {
                 <Input
                   id="login-password"
                   type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
                   placeholder="••••••••••••"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}

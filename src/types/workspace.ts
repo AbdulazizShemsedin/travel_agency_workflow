@@ -1,3 +1,4 @@
+import type { V2MedicalCurrent } from "@/lib/api/v2/medical";
 import * as React from "react";
 
 export interface OperationalColumn<T = any> {
@@ -63,9 +64,11 @@ export interface WorkspaceApplicantRow {
   dsrName?: string;
   destinationCountry: string;
   fullName: string;
+  gender?: string;
   passportNumber: string;
   phone?: string;
   medicalStatus?: string;
+  medicalCurrent?: V2MedicalCurrent;
   medicalDate?: string;
   medicalExpiryDate?: string;
   jobApplied?: string;
@@ -98,6 +101,9 @@ export interface WorkspaceApplicantRow {
   injazApplicationId?: string;
   appointmentDate?: string;
   teshirStatus?: string;
+  policeAsharaStatus?: string;
+  policeAsharaAppointmentDate?: string;
+  policeAsharaRemark?: string;
   contact?: string;
   remark?: string;
   religion?: string;

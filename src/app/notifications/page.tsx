@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import { useSearchParams } from "next/navigation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bell,
   AlertTriangle,
@@ -12,45 +13,59 @@ import {
   ExternalLink,
   RefreshCw,
   UserCheck,
-  ListTodo,
   Send,
   Calendar,
   AlertCircle,
   FileText,
   User,
   HeartPulse,
+  CheckCheck,
+  Check,
+  X,
+  Plane,
+  ClipboardList,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
   getSentNotificationsV2,
   getLiveAlertsV2,
+  markAlertsReadV2,
+  setAlertStateV2,
   V2SentNotificationItem,
   V2LiveAlertItem,
 } from "@/lib/api/v2/notifications";
 import { listMyTodosV2 } from "@/lib/api/v2/clearance";
 import { V2UserTodoItem } from "@/types/workspace";
-import { useAuth } from "@/components/providers/AuthProvider";
-import { isPureForeignAgency } from "@/lib/auth/permissions";
+import {
+  classifyNotificationPriority,
+  isAlertUnread,
+  resolveNotificationTarget,
+  sanitizeInternalRoute,
+  sanitizeNotificationText,
+  sortLiveAlertsByPriority,
+} from "@/lib/notifications/presentation";
 import { stripRecordIds, shortRef } from "@/lib/utils/display-id";
 import { cn } from "@/lib/utils";
 
-export default function NotificationsPage() {
-  const { authUser } = useAuth();
-  const isAgency = React.useMemo(() => isPureForeignAgency(authUser), [authUser]);
+function NotificationsContent() {
+  const searchParams = useSearchParams();
+  const tabParam = searchParams?.get("tab");
 
   // Three primary tabs: "attention" (Needs attention) | "sent" (Sent to you) | "tasks" (My tasks)
-  const [activeTab, setActiveTab] = React.useState<"attention" | "sent" | "tasks">(
-    isAgency ? "sent" : "attention"
-  );
+  const [activeTab, setActiveTab] = React.useState<"attention" | "sent" | "tasks">(() => {
+    if (tabParam === "sent" || tabParam === "attention" || tabParam === "tasks") return tabParam;
+    return "attention";
+  });
   const [sentPage, setSentPage] = React.useState<number>(1);
 
   React.useEffect(() => {
-    if (isAgency && activeTab !== "sent") {
-      setActiveTab("sent");
+    if (tabParam === "sent" || tabParam === "attention" || tabParam === "tasks") {
+      setActiveTab(tabParam);
     }
-  }, [isAgency, activeTab]);
+  }, [tabParam]);
 
   // Tab 1: Live Alerts ("Needs attention")
   const {
@@ -61,15 +76,17 @@ export default function NotificationsPage() {
   } = useQuery({
     queryKey: ["v2_live_alerts"],
     queryFn: getLiveAlertsV2,
-    enabled: !isAgency,
     refetchInterval: 30000,
   });
 
   const alerts = React.useMemo<V2LiveAlertItem[]>(() => {
-    return liveAlertsData?.alerts || [];
+    return sortLiveAlertsByPriority(liveAlertsData?.alerts || []);
   }, [liveAlertsData]);
 
-  const unreadAlertsCount = liveAlertsData?.unread_count ?? alerts.length;
+  const unreadAlertsCount =
+    typeof liveAlertsData?.unread_count === "number"
+      ? liveAlertsData.unread_count
+      : alerts.filter((a) => isAlertUnread(a)).length;
 
   // Tab 2: Sent Notifications ("Sent to you")
   const {
@@ -83,6 +100,18 @@ export default function NotificationsPage() {
     refetchInterval: 30000,
   });
 
+  // Tab 3: My Tasks ("list_my_todos")
+  const {
+    data: myTodos = [],
+    isLoading: isLoadingTodos,
+    isRefetching: isRefetchingTodos,
+    refetch: refetchTodos,
+  } = useQuery<V2UserTodoItem[]>({
+    queryKey: ["v2_my_todos", "Open"],
+    queryFn: () => listMyTodosV2("Open"),
+    refetchInterval: 30000,
+  });
+
   const sentNotifications = React.useMemo<V2SentNotificationItem[]>(() => {
     return sentData?.notifications || [];
   }, [sentData]);
@@ -90,23 +119,63 @@ export default function NotificationsPage() {
   const sentTotalCount = sentData?.total_count || 0;
   const sentTotalPages = Math.max(1, Math.ceil(sentTotalCount / 50));
 
-  // Tab 3: My Tasks ("My tasks")
-  const {
-    data: myTodos = [],
-    isLoading: isLoadingTodos,
-    isRefetching: isRefetchingTodos,
-    refetch: refetchTodos,
-  } = useQuery<V2UserTodoItem[]>({
-    queryKey: ["v2_my_todos", authUser?.email],
-    queryFn: () => listMyTodosV2("Open"),
-    enabled: !isAgency && Boolean(authUser?.email),
-    refetchInterval: 30000,
-  });
+  const queryClient = useQueryClient();
+  const [isActionPending, setIsActionPending] = React.useState(false);
 
   const handleRefresh = () => {
     if (activeTab === "attention") refetchAlerts();
     else if (activeTab === "sent") refetchSent();
     else if (activeTab === "tasks") refetchTodos();
+  };
+
+  const handleMarkAllRead = async () => {
+    const keys = alerts.map((a) => a.alert_key || a.name).filter(Boolean);
+    if (keys.length === 0) return;
+    setIsActionPending(true);
+    try {
+      await markAlertsReadV2(keys);
+      toast.success("All alerts marked as read");
+      queryClient.invalidateQueries({ queryKey: ["v2_live_alerts"] });
+      refetchAlerts();
+    } catch (err: any) {
+      toast.error("Failed to mark alerts as read", {
+        description: err?.message || "An error occurred",
+      });
+    } finally {
+      setIsActionPending(false);
+    }
+  };
+
+  const handleDismissAlert = async (alert: V2LiveAlertItem, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const key = alert.alert_key || alert.name;
+    if (!key) return;
+    try {
+      await setAlertStateV2(key, "Dismissed");
+      toast.success("Alert dismissed");
+      queryClient.invalidateQueries({ queryKey: ["v2_live_alerts"] });
+      refetchAlerts();
+    } catch (err: any) {
+      toast.error("Failed to dismiss alert", {
+        description: err?.message || "An error occurred",
+      });
+    }
+  };
+
+  const handleMarkSingleRead = async (alert: V2LiveAlertItem, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const key = alert.alert_key || alert.name;
+    if (!key) return;
+    try {
+      await setAlertStateV2(key, "Read");
+      toast.success("Alert marked as read");
+      queryClient.invalidateQueries({ queryKey: ["v2_live_alerts"] });
+      refetchAlerts();
+    } catch (err: any) {
+      toast.error("Failed to update alert", {
+        description: err?.message || "An error occurred",
+      });
+    }
   };
 
   // Desktop pagination for Needs Attention tab (5 alerts per page to fit viewport)
@@ -117,15 +186,6 @@ export default function NotificationsPage() {
     const start = (alertPage - 1) * alertsPerPage;
     return alerts.slice(start, start + alertsPerPage);
   }, [alerts, alertPage]);
-
-  // Desktop pagination for My Tasks tab (5 tasks per page to fit viewport)
-  const [todoPage, setTodoPage] = React.useState(1);
-  const todosPerPage = 5;
-  const totalTodoPages = Math.max(1, Math.ceil(myTodos.length / todosPerPage));
-  const paginatedTodos = React.useMemo(() => {
-    const start = (todoPage - 1) * todosPerPage;
-    return myTodos.slice(start, start + todosPerPage);
-  }, [myTodos, todoPage]);
 
   const isCurrentRefetching =
     activeTab === "attention"
@@ -141,42 +201,39 @@ export default function NotificationsPage() {
       ? isLoadingSent
       : isLoadingTodos;
 
-  // Resolve target link and icon for notification alerts
+  // Resolve target link, priority, and icon for notification alerts
   const resolveAlertMeta = (alert: V2LiveAlertItem) => {
-    const alertType = String(alert.type || alert.title || "").toLowerCase();
-    if (alertType.includes("visa_deadline") || alertType.includes("visa deadline")) {
-      return {
-        icon: <Clock className="h-4 w-4 text-amber-600 dark:text-amber-400" />,
-        href: alert.url || "/workspaces?tab=embassy",
-        label: "Open Visa Clearance",
-      };
+    const target = resolveNotificationTarget(alert);
+    const priority = classifyNotificationPriority(alert);
+
+    let icon = <Bell className="h-4 w-4 text-teal-600 dark:text-teal-400" />;
+    if (target.category === "flight") {
+      icon = <Plane className="h-4 w-4 text-rose-600 dark:text-rose-400" />;
+    } else if (target.category === "visa" || target.category === "contract" || target.category === "appointment") {
+      icon = <Clock className="h-4 w-4 text-amber-600 dark:text-amber-400" />;
+    } else if (target.category === "replacement") {
+      icon = <UserCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />;
+    } else if (target.category === "medical") {
+      icon = <HeartPulse className="h-4 w-4 text-rose-600 dark:text-rose-400" />;
+    } else if (target.category === "complaint" || target.category === "ban") {
+      icon = <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400" />;
     }
-    if (alertType.includes("replacement_owed") || alertType.includes("replacement")) {
-      return {
-        icon: <UserCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />,
-        href: alert.url || "/agent/replacements",
-        label: "View Replacements",
-      };
-    }
-    if (alertType.includes("medical") || alertType.includes("unfit")) {
-      return {
-        icon: <HeartPulse className="h-4 w-4 text-rose-600 dark:text-rose-400" />,
-        href: alert.url || "/workspaces?tab=medical",
-        label: "View Medical Gate",
-      };
-    }
-    if (alertType.includes("complaint")) {
-      return {
-        icon: <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400" />,
-        href: alert.url || "/complaints",
-        label: "View Complaint",
-      };
-    }
+
     return {
-      icon: <Bell className="h-4 w-4 text-teal-600 dark:text-teal-400" />,
-      href: alert.url || "/workspaces",
-      label: "View Details",
+      icon,
+      href: target.href,
+      label: target.label,
+      priority,
     };
+  };
+
+  const resolveTodoHref = (todo: V2UserTodoItem): string => {
+    const stepType = String(todo.step_type || "").toLowerCase();
+    if (stepType.includes("lmis")) return "/workspaces?tab=lms";
+    if (stepType.includes("taeshir") || stepType.includes("telesign")) return "/workspaces?tab=injaz";
+    if (stepType.includes("embassy")) return "/workspaces?tab=embassy";
+    if (todo.reference_type === "Placement") return "/workspaces?tab=departure";
+    return "/workspaces";
   };
 
   return (
@@ -205,11 +262,23 @@ export default function NotificationsPage() {
             )}
           </div>
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-            Real-time compliance alerts, server dispatch logs, and assigned operational duties.
+            Real-time compliance alerts and notification delivery history.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
+          {activeTab === "attention" && unreadAlertsCount > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleMarkAllRead}
+              disabled={isActionPending || isCurrentRefetching}
+              className="text-xs border-slate-200 dark:border-[#26262d] bg-white dark:bg-[#141418] text-slate-700 dark:text-zinc-300 hover:text-emerald-600"
+            >
+              <CheckCheck className="mr-1.5 h-3.5 w-3.5 text-emerald-600" />
+              Mark all read
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -227,26 +296,24 @@ export default function NotificationsPage() {
 
       {/* Tab Navigation Strip */}
       <div className="flex items-center gap-2 border-b border-slate-200 dark:border-[#222227] pb-3">
-        {!isAgency && (
-          <button
-            type="button"
-            onClick={() => setActiveTab("attention")}
-            className={cn(
-              "flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer",
-              activeTab === "attention"
-                ? "bg-slate-900 text-white dark:bg-zinc-100 dark:text-slate-900 shadow-xs"
-                : "bg-slate-100 dark:bg-[#18181f] text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-[#22222b]"
-            )}
-          >
-            <AlertCircle className="h-3.5 w-3.5" />
-            <span>Needs Attention</span>
-            {unreadAlertsCount > 0 && (
-              <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] bg-rose-500 text-white font-mono font-bold">
-                {unreadAlertsCount}
-              </span>
-            )}
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => setActiveTab("attention")}
+          className={cn(
+            "flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer",
+            activeTab === "attention"
+              ? "bg-slate-900 text-white dark:bg-zinc-100 dark:text-slate-900 shadow-xs"
+              : "bg-slate-100 dark:bg-[#18181f] text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-[#22222b]"
+          )}
+        >
+          <AlertCircle className="h-3.5 w-3.5" />
+          <span>Needs Attention</span>
+          {unreadAlertsCount > 0 && (
+            <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] bg-rose-500 text-white font-mono font-bold">
+              {unreadAlertsCount}
+            </span>
+          )}
+        </button>
 
         <button
           type="button"
@@ -267,32 +334,31 @@ export default function NotificationsPage() {
           )}
         </button>
 
-        {!isAgency && (
-          <button
-            type="button"
-            onClick={() => setActiveTab("tasks")}
-            className={cn(
-              "flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer",
-              activeTab === "tasks"
-                ? "bg-slate-900 text-white dark:bg-zinc-100 dark:text-slate-900 shadow-xs"
-                : "bg-slate-100 dark:bg-[#18181f] text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-[#22222b]"
-            )}
-          >
-            <ListTodo className="h-3.5 w-3.5" />
-            <span>My Tasks</span>
-            {myTodos.length > 0 && (
-              <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] bg-blue-500 text-white font-mono font-bold">
-                {myTodos.length}
-              </span>
-            )}
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => setActiveTab("tasks")}
+          className={cn(
+            "flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer",
+            activeTab === "tasks"
+              ? "bg-slate-900 text-white dark:bg-zinc-100 dark:text-slate-900 shadow-xs"
+              : "bg-slate-100 dark:bg-[#18181f] text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-[#22222b]"
+          )}
+        >
+          <ClipboardList className="h-3.5 w-3.5" />
+          <span>My Tasks</span>
+          {myTodos.length > 0 && (
+            <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] bg-amber-500 text-white font-mono font-bold">
+              {myTodos.length}
+            </span>
+          )}
+        </button>
+
       </div>
 
       {/* ------------------------------------------------------------- */}
       {/* TAB 1: Needs Attention                                        */}
       {/* ------------------------------------------------------------- */}
-      {activeTab === "attention" && !isAgency && (
+      {activeTab === "attention" && (
         <div className="space-y-3">
           {isCurrentLoading ? (
             <div className="p-12 text-center text-xs text-slate-500">
@@ -311,13 +377,27 @@ export default function NotificationsPage() {
             <div className="space-y-2">
               {paginatedAlerts.map((alert, idx) => {
                 const meta = resolveAlertMeta(alert);
-                const displayTitle = stripRecordIds(alert.title || "Compliance Alert");
-                const displayBody = stripRecordIds(alert.body || alert.description || "");
+                const displayTitle = sanitizeNotificationText(alert.title || "Compliance Alert", "Compliance Alert");
+                const displayBody = sanitizeNotificationText(alert.body || alert.description || "");
+                const isUnread = isAlertUnread(alert);
+                const priorityBadgeStyle =
+                  meta.priority.rank <= 2
+                    ? "bg-rose-100 text-rose-800 dark:bg-rose-950/50 dark:text-rose-300 border-rose-200 dark:border-rose-800"
+                    : meta.priority.rank <= 4
+                    ? "bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border-amber-200 dark:border-amber-800"
+                    : "bg-slate-100 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300 border-slate-200 dark:border-zinc-700";
 
                 return (
                   <Card
-                    key={alert.name || idx}
-                    className="border-slate-200/80 dark:border-[#222227] bg-white dark:bg-[#121215] p-4 transition hover:border-slate-300 dark:hover:border-[#2c2c35]"
+                    key={alert.alert_key || alert.name || idx}
+                    className={cn(
+                      "border-slate-200/80 dark:border-[#222227] bg-white dark:bg-[#121215] p-4 transition hover:border-slate-300 dark:hover:border-[#2c2c35]",
+                      meta.priority.rank <= 2
+                        ? "border-l-4 border-l-rose-500"
+                        : isUnread
+                        ? "border-l-4 border-l-emerald-500"
+                        : ""
+                    )}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-start gap-3">
@@ -329,6 +409,12 @@ export default function NotificationsPage() {
                             <h4 className="text-xs font-bold text-slate-900 dark:text-white">
                               {displayTitle}
                             </h4>
+                            <Badge variant="outline" className={cn("text-[10px] py-0 font-semibold", priorityBadgeStyle)}>
+                              {meta.priority.label}
+                            </Badge>
+                            {isUnread && (
+                              <span className="h-2 w-2 rounded-full bg-emerald-500" title="Unread alert" />
+                            )}
                             {alert.applicant_name && (
                               <Badge variant="outline" className="text-[10px] font-mono py-0">
                                 {alert.applicant_name}
@@ -348,15 +434,37 @@ export default function NotificationsPage() {
                         </div>
                       </div>
 
-                      {meta.href && (
-                        <Link
-                          href={meta.href}
-                          className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 hover:bg-emerald-100 transition"
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {meta.href && (
+                          <Link
+                            href={meta.href}
+                            className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 hover:bg-emerald-100 transition"
+                          >
+                            <span>{meta.label}</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </Link>
+                        )}
+                        {isUnread && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={(e) => handleMarkSingleRead(alert, e)}
+                            title="Mark as read"
+                            className="h-8 w-8 p-0 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/50"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={(e) => handleDismissAlert(alert, e)}
+                          title="Dismiss alert"
+                          className="h-8 w-8 p-0 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50"
                         >
-                          <span>{meta.label}</span>
-                          <ExternalLink className="h-3 w-3" />
-                        </Link>
-                      )}
+                          <X className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
                     </div>
                   </Card>
                 );
@@ -419,12 +527,13 @@ export default function NotificationsPage() {
           ) : (
             <div className="space-y-2">
               {sentNotifications.map((n, idx) => {
-                const displayTitle = stripRecordIds(n.title || "Notification");
-                const displayBody = stripRecordIds(n.body || "");
+                const displayTitle = sanitizeNotificationText(n.title, "Notification");
+                const displayBody = sanitizeNotificationText(n.body || "");
+                const targetUrl = sanitizeInternalRoute(n.url);
 
                 return (
                   <Card
-                    key={idx}
+                    key={n.alert_key || n.name || idx}
                     className="border-slate-200/80 dark:border-[#222227] bg-white dark:bg-[#121215] p-4 transition hover:border-slate-300 dark:hover:border-[#2c2c35]"
                   >
                     <div className="flex items-start justify-between gap-3">
@@ -437,6 +546,11 @@ export default function NotificationsPage() {
                             <h4 className="text-xs font-bold text-slate-900 dark:text-white">
                               {displayTitle}
                             </h4>
+                            {n.category && (
+                              <Badge variant="outline" className="text-[10px] capitalize py-0">
+                                {n.category}
+                              </Badge>
+                            )}
                             {n.delivered ? (
                               <Badge className="text-[10px] bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 py-0">
                                 <CheckCircle2 className="h-3 w-3 mr-1 text-emerald-600" />
@@ -460,6 +574,15 @@ export default function NotificationsPage() {
                           </div>
                         </div>
                       </div>
+                      {targetUrl && (
+                        <Link
+                          href={targetUrl}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-[#26262d] bg-slate-50 dark:bg-[#18181f] px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition shrink-0"
+                        >
+                          <span>Open</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </Link>
+                      )}
                     </div>
                   </Card>
                 );
@@ -499,57 +622,64 @@ export default function NotificationsPage() {
       )}
 
       {/* ------------------------------------------------------------- */}
-      {/* TAB 3: My Tasks                                               */}
+      {/* TAB 3: My Tasks (list_my_todos)                               */}
       {/* ------------------------------------------------------------- */}
-      {activeTab === "tasks" && !isAgency && (
+      {activeTab === "tasks" && (
         <div className="space-y-3">
           {isCurrentLoading ? (
             <div className="p-12 text-center text-xs text-slate-500">
-              <RefreshCw className="h-5 w-5 animate-spin mx-auto mb-2 text-blue-600" />
-              Loading open tasks...
+              <RefreshCw className="h-5 w-5 animate-spin mx-auto mb-2 text-emerald-600" />
+              Loading assigned operational tasks...
             </div>
           ) : myTodos.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-200 dark:border-[#222227] p-12 text-center">
-              <CheckCircle2 className="h-8 w-8 mx-auto text-blue-600 dark:text-blue-400 mb-2" />
+              <CheckCircle2 className="h-8 w-8 mx-auto text-emerald-600 dark:text-emerald-400 mb-2" />
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">No Open Tasks</h3>
               <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
-                You are completely caught up on your assigned clearance steps and operational duties.
+                All clearance steps and ticketing assignments assigned to you are currently complete.
               </p>
             </div>
           ) : (
             <div className="space-y-2">
-              {paginatedTodos.map((todo) => {
-                const displayDesc = stripRecordIds(todo.description || "Operational Duty");
+              {myTodos.map((todo, idx) => {
+                const cleanDescription = sanitizeNotificationText(todo.description, "Assigned operational task");
+                const targetHref = resolveTodoHref(todo);
 
                 return (
                   <Card
-                    key={todo.name}
+                    key={todo.name || idx}
                     className="border-slate-200/80 dark:border-[#222227] bg-white dark:bg-[#121215] p-4 transition hover:border-slate-300 dark:hover:border-[#2c2c35]"
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-start gap-3">
-                        <div className="p-2 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5">
-                          <ListTodo className="h-4 w-4" />
+                        <div className="p-2 rounded-lg bg-slate-100 dark:bg-[#1a1a22] shrink-0 mt-0.5 text-amber-600 dark:text-amber-400">
+                          <ClipboardList className="h-4 w-4" />
                         </div>
                         <div className="space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
                             <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                              {displayDesc}
+                              {cleanDescription}
                             </h4>
-                            <Badge variant="outline" className="text-[10px] font-mono py-0 text-blue-700 border-blue-200 dark:border-blue-800">
-                              {todo.reference_type || "Clearance Step"}
-                            </Badge>
+                            {todo.step_type && (
+                              <Badge variant="outline" className="text-[10px] py-0">
+                                {todo.step_type}
+                              </Badge>
+                            )}
+                            {todo.step_status && (
+                              <Badge variant="outline" className="text-[10px] py-0">
+                                {todo.step_status}
+                              </Badge>
+                            )}
                           </div>
                           <div className="flex items-center gap-2 text-[11px] text-slate-400 font-mono pt-1">
                             <Calendar className="h-3 w-3" />
-                            <span>Created: {todo.creation}</span>
+                            <span>{todo.creation || "Assigned"}</span>
                           </div>
                         </div>
                       </div>
-
                       <Link
-                        href="/workspaces"
-                        className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 hover:bg-blue-100 transition"
+                        href={targetHref}
+                        className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 hover:bg-emerald-100 transition"
                       >
                         <span>Open Workspace</span>
                         <ExternalLink className="h-3 w-3" />
@@ -558,42 +688,20 @@ export default function NotificationsPage() {
                   </Card>
                 );
               })}
-
-              {/* Desktop Compact Pagination for Tasks */}
-              {myTodos.length > todosPerPage && (
-                <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-[#1e1e24] text-xs">
-                  <span className="text-slate-500 font-mono">
-                    Showing {Math.min(myTodos.length, (todoPage - 1) * todosPerPage + 1)}–{Math.min(myTodos.length, todoPage * todosPerPage)} of {myTodos.length} tasks
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setTodoPage((p) => Math.max(1, p - 1))}
-                      disabled={todoPage <= 1}
-                      className="h-7 text-xs"
-                    >
-                      Previous
-                    </Button>
-                    <span className="text-xs font-semibold text-slate-700 dark:text-zinc-300 px-1">
-                      {todoPage} / {totalTodoPages}
-                    </span>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setTodoPage((p) => Math.min(totalTodoPages, p + 1))}
-                      disabled={todoPage >= totalTodoPages}
-                      className="h-7 text-xs"
-                    >
-                      Next
-                    </Button>
-                  </div>
-                </div>
-              )}
             </div>
           )}
         </div>
       )}
+
+
     </div>
+  );
+}
+
+export default function NotificationsPage() {
+  return (
+    <React.Suspense fallback={<div className="p-8 text-xs text-slate-400">Loading notifications...</div>}>
+      <NotificationsContent />
+    </React.Suspense>
   );
 }

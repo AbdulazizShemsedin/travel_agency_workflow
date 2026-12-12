@@ -2,18 +2,25 @@
  * V2 Placement Lifecycle API
  * 
  * Authoritative Backend Endpoints:
- * - POST /api/method/agency_tracking.placement_api.create_muayena_placement
- * - POST /api/method/agency_tracking.placement_api.list_placements
- * - POST /api/method/agency_tracking.placement_api.upload_contract
- * - POST /api/method/agency_tracking.placement_api.upload_visa
- * - POST /api/method/agency_tracking.placement_api.record_selected_medical_result
- * - POST /api/method/agency_tracking.placement_api.record_predeparture_medical_result
- * - POST /api/method/agency_tracking.placement_api.advance_placement
- * - POST /api/method/agency_tracking.placement_api.record_ticket_details
- * - POST /api/method/agency_tracking.placement_api.record_reschedule
+ * - POST /api/method/agency_tracking.api.placement.write?op=create_muayena_placement
+ * - POST /api/method/agency_tracking.api.placement.read?op=list_placements
+ * - POST /api/method/agency_tracking.api.placement.write?op=upload_contract
+ * - POST /api/method/agency_tracking.api.placement.write?op=upload_visa
+ * - POST /api/method/agency_tracking.api.placement.write?op=record_selected_medical_result
+ * - POST /api/method/agency_tracking.api.placement.write?op=record_predeparture_medical_result
+ * - POST /api/method/agency_tracking.api.placement.write?op=advance_placement
+ * - POST /api/method/agency_tracking.api.placement.write?op=record_ticket_details
+ * - POST /api/method/agency_tracking.api.placement.write?op=record_reschedule
  */
 
-import { requestV2 } from "./client";
+import { requestV2, ApiV2Error, isV1Unavailable } from "./client";
+import { cleanFileId, buildFileRefArgs } from "./documents";
+import {
+  formatLocalIsoDate,
+  getCalendarDaysRemaining,
+  parseLocalCalendarDay,
+  resolveSelectedMedicalEligibility,
+} from "./medical";
 
 export type V2PlacementStatus =
   | "Selected"
@@ -59,6 +66,23 @@ export interface V2PlacementRecord {
   corridor_state?: string;
   is_muayena?: number;
   arrival_confirmed?: number;
+  // Musaned imported read-only case fields
+  musaned_contract_number?: string;
+  etawtheeq_contract_number?: string;
+  musaned_created_on?: string;
+  musaned_contract_type?: string;
+  border_number?: string;
+  musaned_issuing_authority?: string;
+  musaned_payment_status?: string;
+  musaned_request_status?: string;
+  musaned_epro?: string;
+  embassy_approval_date?: string;
+  epro_approval_date?: string;
+  fmol_approval_date?: string;
+  candidate_arrival_date?: string;
+  musaned_file?: string;
+  musaned_imported_on?: string;
+  musaned?: any;
   creation?: string;
   modified?: string;
   [key: string]: any;
@@ -69,17 +93,18 @@ export interface V2PlacementRecord {
  */
 export async function createMuayenaPlacementV2(
   applicantName: string,
-  contractorName: string,
-  fileUrl?: string
+  contractorName?: string,
+  fileIdOrUrl?: string
 ): Promise<{ name?: string; placement_name?: string; message?: string; [key: string]: any }> {
+  const cleanId = cleanFileId(fileIdOrUrl);
   return requestV2(
-    "/api/method/agency_tracking.placement_api.create_muayena_placement",
+    "/api/method/agency_tracking.api.placement.write?op=create_muayena_placement",
     {
       method: "POST",
       body: {
         applicant_name: applicantName,
-        contractor_name: contractorName,
-        ...(fileUrl ? { file_url: fileUrl } : {}),
+        ...(contractorName ? { contractor_name: contractorName } : {}),
+        ...(cleanId ? buildFileRefArgs(cleanId) : {}),
       },
     }
   );
@@ -106,7 +131,7 @@ export async function listPlacementsV2(
 export async function listPlacementsV2(
   filters?: Record<string, any> | any[] | string,
   limitPageLength: number = 100,
-  orderBy: string = "creation desc",
+  orderBy: string = "modified desc",
   limitStart: number = 0,
   withTotal: number = 0
 ): Promise<V2PlacementRecord[] | { data: V2PlacementRecord[]; total_count: number }> {
@@ -120,11 +145,12 @@ export async function listPlacementsV2(
     cleanFilters = undefined;
   }
 
-  const filtersParam = typeof cleanFilters === "object" ? JSON.stringify(cleanFilters) : cleanFilters;
-  const result = await requestV2<any>(
-    "/api/method/agency_tracking.placement_api.list_placements",
-    {
+  // A backend without /v1: the old list_placements with a field-map filter.
+  if (isV1Unavailable()) {
+    const filtersParam = typeof cleanFilters === "object" ? JSON.stringify(cleanFilters) : cleanFilters;
+    const old = await requestV2<any>("/api/method/agency_tracking.api.placement.read?op=list_placements", {
       method: "POST",
+      legacy: true,
       body: {
         ...(filtersParam ? { filters: filtersParam } : {}),
         limit_page_length: limitPageLength,
@@ -132,26 +158,60 @@ export async function listPlacementsV2(
         ...(withTotal ? { with_total: withTotal } : {}),
         order_by: orderBy,
       },
-    }
-  );
-
-  let list: V2PlacementRecord[] = [];
-  if (Array.isArray(result)) {
-    list = result;
-  } else if (result && Array.isArray((result as any).placements)) {
-    list = (result as any).placements;
-  } else if (result && Array.isArray((result as any).data)) {
-    list = (result as any).data;
-  } else if (result && Array.isArray((result as any).items)) {
-    list = (result as any).items;
-  } else if (result && Array.isArray((result as any).message)) {
-    list = (result as any).message;
+    });
+    const rows: V2PlacementRecord[] = Array.isArray(old) ? old : Array.isArray(old?.data) ? old.data : Array.isArray(old?.placements) ? old.placements : [];
+    return withTotal ? { data: rows, total_count: Number(old?.total_count ?? rows.length) } : rows;
   }
+
+  // /v1/placements takes named filters instead of a `filters` expression.
+  const qs = new URLSearchParams();
+  const f: Record<string, any> =
+    cleanFilters && typeof cleanFilters === "object" && !Array.isArray(cleanFilters)
+      ? cleanFilters
+      : typeof cleanFilters === "string" && cleanFilters.trim().startsWith("{")
+      ? JSON.parse(cleanFilters)
+      : {};
+  if (cleanFilters && (Array.isArray(cleanFilters) || (typeof cleanFilters === "string" && !cleanFilters.trim().startsWith("{")))) {
+    // A list of conditions has no /v1 form; refuse rather than answer every placement.
+    throw new ApiV2Error("listPlacementsV2: pass filters as { field: value }", 400, "ValidationError");
+  }
+  for (const [key, raw] of Object.entries(f)) {
+    // ["in", [a, b]] and ["=", a] reduce to their values; plain values pass as they are.
+    const value = Array.isArray(raw) && typeof raw[0] === "string" && ["in", "="].includes(raw[0]) ? raw[1] : raw;
+    const text = Array.isArray(value) ? value.map(String).join(",") : String(value ?? "").trim();
+    if (!text) continue;
+    const param = { destination_country: "destination", name: "q" }[key] || key;
+    if (!["status", "contractor", "applicant", "destination", "q"].includes(param)) {
+      throw new ApiV2Error(`listPlacementsV2: /v1/placements cannot filter by ${key}`, 400, "ValidationError");
+    }
+    qs.set(param, text);
+  }
+  const [field, dir] = String(orderBy || "modified desc").trim().split(/\s+/);
+  const sort = `${(dir || "asc").toLowerCase() === "desc" ? "-" : ""}${field}`;
+  if (["-modified", "modified", "-creation", "creation", "name", "-name"].includes(sort)) qs.set("sort", sort);
+  qs.set("limit", String(Math.min(Math.max(limitPageLength || 100, 1), 500)));
+  if (limitStart) qs.set("offset", String(limitStart));
+
+  let result: { items?: V2PlacementRecord[]; total?: number };
+  try {
+    result = await requestV2<{ items?: V2PlacementRecord[]; total?: number }>(`/v1/placements?${qs}`, {
+      method: "GET",
+      raw: true,
+    });
+  } catch (err: any) {
+    // The first call to a backend without /v1 lands here; isV1Unavailable() is then known.
+    if (err?.statusCode === 404 && !err?.excType) {
+      await requestV2("/api/method/agency_tracking.api.auth.read?op=get_current_user", { method: "POST" }).catch(() => {});
+      if (isV1Unavailable()) return listPlacementsV2(cleanFilters as any, limitPageLength, orderBy, limitStart, withTotal as any) as any;
+    }
+    throw err;
+  }
+  const list: V2PlacementRecord[] = Array.isArray(result?.items) ? result.items : [];
 
   if (withTotal) {
     return {
       data: list,
-      total_count: Number(result?.total_count ?? list.length),
+      total_count: Number(result?.total ?? list.length),
     };
   }
 
@@ -159,26 +219,54 @@ export async function listPlacementsV2(
 }
 
 /**
+ * Lists the Placements that belong to one Applicant.
+ *
+ * Sends the filter as a field map (`{ applicant }`), the shape every backend
+ * reads, and then keeps only rows whose `applicant` matches. The second step
+ * matters: a backend that ignores or misreads the filter returns every
+ * Placement, and showing another applicant's case on this page would let its
+ * buttons act on the wrong case.
+ */
+export async function listPlacementsForApplicantV2(
+  applicantId: string
+): Promise<V2PlacementRecord[]> {
+  const id = String(applicantId || "").trim();
+  if (!id) return [];
+  const rows = await listPlacementsV2({ applicant: id });
+  const want = id.toLowerCase();
+  return rows.filter(
+    (p) => String(p?.applicant || "").trim().toLowerCase() === want
+  );
+}
+
+/**
  * Uploads a contract file and sets contract fields on Placement.
  */
 export async function uploadPlacementContractV2(
   placementName: string,
-  fileUrl: string,
+  fileIdOrUrl: string,
   contractNumber?: string,
   contractSignedDate?: string
 ): Promise<{ message?: string; [key: string]: any }> {
-  return requestV2(
-    "/api/method/agency_tracking.placement_api.upload_contract",
+  const cleanId = cleanFileId(fileIdOrUrl);
+  const result = await requestV2(
+    "/api/method/agency_tracking.api.placement.write?op=upload_contract",
     {
       method: "POST",
       body: {
         placement_name: placementName,
-        file_url: fileUrl,
-        ...(contractNumber ? { contract_number: contractNumber } : {}),
-        ...(contractSignedDate ? { contract_signed_date: contractSignedDate } : {}),
+        ...buildFileRefArgs(cleanId),
       },
     }
   );
+  // upload_contract stores the file only; the number and date are saved as parsed fields.
+  if (contractNumber || contractSignedDate) {
+    await updatePlacementParsedFieldsV2(placementName, {
+      ...(contractNumber ? { contract_number: contractNumber } : {}),
+      ...(contractSignedDate ? { contract_signed_date: contractSignedDate } : {}),
+    });
+  }
+  return result;
 }
 
 /**
@@ -186,32 +274,39 @@ export async function uploadPlacementContractV2(
  */
 export async function uploadPlacementVisaV2(
   placementName: string,
-  fileUrl: string,
+  fileIdOrUrl: string,
   visaNumber?: string,
   visaIssueDate?: string,
   visaExpiryDate?: string
 ): Promise<{ message?: string; [key: string]: any }> {
-  if (!fileUrl) {
-    // If no file_url is provided, update the parsed visa fields directly via update_placement_parsed_fields
+  const cleanId = cleanFileId(fileIdOrUrl);
+  if (!cleanId) {
+    // If no file is provided, update the parsed visa fields directly via update_placement_parsed_fields
     return updatePlacementParsedFieldsV2(placementName, {
       ...(visaNumber ? { visa_number: visaNumber } : {}),
       ...(visaIssueDate ? { visa_issue_date: visaIssueDate } : {}),
       ...(visaExpiryDate ? { visa_expiry_date: visaExpiryDate } : {}),
     });
   }
-  return requestV2(
-    "/api/method/agency_tracking.placement_api.upload_visa",
+  const result = await requestV2(
+    "/api/method/agency_tracking.api.placement.write?op=upload_visa",
     {
       method: "POST",
       body: {
         placement_name: placementName,
-        file_url: fileUrl,
-        ...(visaNumber ? { visa_number: visaNumber } : {}),
-        ...(visaIssueDate ? { visa_issue_date: visaIssueDate } : {}),
-        ...(visaExpiryDate ? { visa_expiry_date: visaExpiryDate } : {}),
+        ...buildFileRefArgs(cleanId),
       },
     }
   );
+  // upload_visa stores the file only; the visa details are saved as parsed fields.
+  if (visaNumber || visaIssueDate || visaExpiryDate) {
+    await updatePlacementParsedFieldsV2(placementName, {
+      ...(visaNumber ? { visa_number: visaNumber } : {}),
+      ...(visaIssueDate ? { visa_issue_date: visaIssueDate } : {}),
+      ...(visaExpiryDate ? { visa_expiry_date: visaExpiryDate } : {}),
+    });
+  }
+  return result;
 }
 
 export const uploadContractV2 = uploadPlacementContractV2;
@@ -227,7 +322,7 @@ export async function recordSelectedMedicalResultV2(
   expiryDate?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.placement_api.record_selected_medical_result",
+    "/api/method/agency_tracking.api.placement.write?op=record_selected_medical_result",
     {
       method: "POST",
       body: {
@@ -250,7 +345,7 @@ export async function recordPredepartureMedicalResultV2(
   examinationDate?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.placement_api.record_predeparture_medical_result",
+    "/api/method/agency_tracking.api.placement.write?op=record_predeparture_medical_result",
     {
       method: "POST",
       body: {
@@ -262,6 +357,32 @@ export async function recordPredepartureMedicalResultV2(
   );
 }
 
+export interface V2NextAction {
+  action: string;
+  endpoint: string;
+  op: string;
+  to_status?: string;
+  blocked?: boolean;
+  reason?: string | null;
+  can_override?: boolean;
+}
+
+/**
+ * Reads next actions allowed for current user on any target record.
+ * Authoritative Backend Endpoint: GET agency_tracking.api.actions.read?op=next_actions&doctype=<doctype>&name=<name>
+ * Works for Applicant, Placement, Clearance Step, Applicant Transaction, Complaint, Commission Batch Request, etc.
+ */
+export async function getNextActionsV2(
+  doctype: string,
+  name: string
+): Promise<{ doctype: string; name: string; status: string; next_actions: V2NextAction[] }> {
+  const result = await requestV2<any>(
+    `/api/method/agency_tracking.api.actions.read?op=next_actions&doctype=${encodeURIComponent(doctype)}&name=${encodeURIComponent(name)}`,
+    { method: "GET" }
+  );
+  return result?.message || result || { doctype, name, status: "", next_actions: [] };
+}
+
 /**
  * Moves a Placement forward via the sanctioned server state transition.
  */
@@ -271,7 +392,7 @@ export async function advancePlacementV2(
   overrideReason?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.placement_api.advance_placement",
+    "/api/method/agency_tracking.api.placement.write?op=advance_placement",
     {
       method: "POST",
       body: {
@@ -297,7 +418,7 @@ export async function recordTicketDetailsV2(
   flightTime?: string
 ): Promise<{ message?: string; warning?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.placement_api.record_ticket_details",
+    "/api/method/agency_tracking.api.placement.write?op=record_ticket_details",
     {
       method: "POST",
       body: {
@@ -305,7 +426,7 @@ export async function recordTicketDetailsV2(
         ticket_number: ticketNumber,
         flight_date: flightDate,
         currency: "ETB",
-        ...(ticketCost !== undefined ? { ticket_cost: ticketCost } : {}),
+        ...(ticketCost !== undefined && Number(ticketCost) > 0 ? { ticket_cost: Number(ticketCost) } : {}),
         ...(flightTime !== undefined ? { flight_time: flightTime } : {}),
       },
     }
@@ -328,7 +449,7 @@ export async function recordRescheduleV2(
   flightTime?: string
 ): Promise<{ message?: string; reschedule_transaction?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.placement_api.record_reschedule",
+    "/api/method/agency_tracking.api.placement.write?op=record_reschedule",
     {
       method: "POST",
       body: {
@@ -362,7 +483,7 @@ export async function updatePlacementForLmisV2(
   }
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.placement_api.update_placement_for_lmis",
+    "/api/method/agency_tracking.api.placement.write?op=update_placement_for_lmis",
     {
       method: "POST",
       body: {
@@ -385,7 +506,7 @@ export async function recordFlightOutcomeV2(
   reason?: string
 ): Promise<{ message?: string; replacement_owed?: number; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.placement_api.record_flight_outcome",
+    "/api/method/agency_tracking.api.placement.write?op=record_flight_outcome",
     {
       method: "POST",
       body: {
@@ -407,7 +528,7 @@ export async function undoFlightOutcomeV2(
   reason?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.placement_api.undo_flight_outcome",
+    "/api/method/agency_tracking.api.placement.write?op=undo_flight_outcome",
     {
       method: "POST",
       body: {
@@ -427,7 +548,7 @@ export async function clearPredepartureMedicalResultV2(
   reason?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.placement_api.clear_predeparture_medical_result",
+    "/api/method/agency_tracking.api.placement.write?op=clear_predeparture_medical_result",
     {
       method: "POST",
       body: {
@@ -447,7 +568,7 @@ export async function clearSelectedMedicalResultV2(
   reason?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.placement_api.clear_selected_medical_result",
+    "/api/method/agency_tracking.api.placement.write?op=clear_selected_medical_result",
     {
       method: "POST",
       body: {
@@ -467,7 +588,7 @@ export async function undoRescheduleV2(
   reason?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.placement_api.undo_reschedule",
+    "/api/method/agency_tracking.api.placement.write?op=undo_reschedule",
     {
       method: "POST",
       body: {
@@ -487,7 +608,7 @@ export async function waiveReplacementV2(
   reason?: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.placement_api.waive_replacement",
+    "/api/method/agency_tracking.api.placement.write?op=waive_replacement",
     {
       method: "POST",
       body: {
@@ -506,7 +627,7 @@ export async function undoWaiveReplacementV2(
   placementName: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.placement_api.undo_waive_replacement",
+    "/api/method/agency_tracking.api.placement.write?op=undo_waive_replacement",
     {
       method: "POST",
       body: {
@@ -524,7 +645,7 @@ export async function getPlacementV2(
   placementName?: string
 ): Promise<V2PlacementRecord> {
   const result = await requestV2<V2PlacementRecord | { message: V2PlacementRecord }>(
-    "/api/method/agency_tracking.placement_api.get_placement",
+    "/api/method/agency_tracking.api.placement.read?op=get_placement",
     {
       method: "POST",
       body: placementName ? { placement_name: placementName } : {},
@@ -552,6 +673,8 @@ export async function updatePlacementParsedFieldsV2(
     visa_reference_number?: string;
     contract_number?: string;
     contract_signed_date?: string;
+    contract_salary_amount?: string | number;
+    contract_salary_currency?: string;
     employer_name?: string;
     employer_national_id?: string;
     employer_address?: string;
@@ -564,13 +687,73 @@ export async function updatePlacementParsedFieldsV2(
     [key: string]: any;
   }
 ): Promise<V2PlacementRecord> {
+  const ALLOWED_PARSED_PROPS = new Set([
+    "contract_duration",
+    "contract_end_date",
+    "contract_number",
+    "contract_salary_amount",
+    "contract_salary_currency",
+    "contract_signed_date",
+    "contract_start_date",
+    "employer_address",
+    "employer_alt_phone",
+    "employer_city",
+    "employer_house_number",
+    "employer_name",
+    "employer_national_id",
+    "employer_phone",
+    "employment_site",
+    "kuwait_agency_license",
+    "kuwait_agency_name",
+    "saudi_agency_license",
+    "saudi_agency_name",
+    "sponsor_civil_id",
+    "sponsor_name",
+    "visa_expiry_date",
+    "visa_issue_date",
+    "visa_number",
+    "visa_reference_number",
+    "visa_type",
+  ]);
+
+  const ALIAS_MAP: Record<string, string> = {
+    salary_amount: "contract_salary_amount",
+    salary: "contract_salary_amount",
+    salary_currency: "contract_salary_currency",
+    currency: "contract_salary_currency",
+    contract_date: "contract_signed_date",
+    signed_date: "contract_signed_date",
+    sponsor_id: "employer_national_id",
+    employer_id: "employer_national_id",
+    civil_id: "sponsor_civil_id",
+    work_site: "employment_site",
+    duration: "contract_duration",
+    contract_period: "contract_duration",
+  };
+
+  const cleanFields: Record<string, any> = {};
+  for (const [k, v] of Object.entries(fields)) {
+    if (v !== undefined && v !== null && v !== "") {
+      const canonicalKey = ALIAS_MAP[k] || k;
+      if (ALLOWED_PARSED_PROPS.has(canonicalKey)) {
+        cleanFields[canonicalKey] = typeof v === "string" ? v.trim() : v;
+      }
+    }
+  }
+
+  // Prevent sending an empty JSON payload that causes backend 417 "No editable field supplied"
+  const hasSuppliedField = Object.keys(cleanFields).length > 0;
+  if (!hasSuppliedField) {
+    return { name: placementName } as V2PlacementRecord;
+  }
+
   const result = await requestV2<V2PlacementRecord | { message: V2PlacementRecord }>(
-    "/api/method/agency_tracking.placement_api.update_placement_parsed_fields",
+    "/api/method/agency_tracking.api.placement.write?op=update_placement_parsed_fields",
     {
       method: "POST",
       body: {
         placement_name: placementName,
-        ...fields,
+        ...cleanFields,
       },
     }
   );
@@ -585,94 +768,6 @@ export async function updatePlacementParsedFieldsV2(
  * Lists Placements scoped to the current foreign agency portal user.
  * Accepts optional contractorName for internal staff viewing a specific agency's placements.
  * Authoritative Backend Endpoint: portal_api.list_my_placements
- */
-export async function listMyPlacementsV2(
-  contractorName?: string
-): Promise<V2PlacementRecord[]>;
-export async function listMyPlacementsV2(
-  contractorName: string | undefined,
-  limitStart: number | undefined,
-  limitPageLength: number | undefined,
-  withTotal: 1
-): Promise<{ data: V2PlacementRecord[]; total_count: number }>;
-export async function listMyPlacementsV2(
-  contractorName?: string,
-  limitStart?: number,
-  limitPageLength?: number,
-  withTotal?: 0
-): Promise<V2PlacementRecord[]>;
-export async function listMyPlacementsV2(
-  limitStart?: number,
-  limitPageLength?: number,
-  withTotal?: 0
-): Promise<V2PlacementRecord[]>;
-export async function listMyPlacementsV2(
-  limitStart: number | undefined,
-  limitPageLength: number | undefined,
-  withTotal: 1
-): Promise<{ data: V2PlacementRecord[]; total_count: number }>;
-export async function listMyPlacementsV2(
-  arg1?: string | number,
-  arg2?: number,
-  arg3?: number,
-  arg4?: number
-): Promise<V2PlacementRecord[] | { data: V2PlacementRecord[]; total_count: number }> {
-  let contractorName: string | undefined;
-  let limitStart = 0;
-  let limitPageLength: number | undefined;
-  let withTotal = 0;
-
-  if (typeof arg1 === "string") {
-    contractorName = arg1;
-    if (typeof arg2 === "number") limitStart = arg2;
-    if (typeof arg3 === "number") limitPageLength = arg3;
-    if (typeof arg4 === "number") withTotal = arg4;
-  } else if (typeof arg1 === "number") {
-    limitStart = arg1;
-    if (typeof arg2 === "number") limitPageLength = arg2;
-    if (typeof arg3 === "number") withTotal = arg3;
-  }
-
-  const body: Record<string, any> = {};
-  if (contractorName && contractorName.trim()) {
-    body.contractor_name = contractorName.trim();
-    body.contractor = contractorName.trim();
-  }
-  if (limitStart > 0) body.limit_start = limitStart;
-  if (limitPageLength !== undefined) body.limit_page_length = limitPageLength;
-  if (withTotal) body.with_total = withTotal;
-
-  const result = await requestV2<any>(
-    "/api/method/agency_tracking.portal_api.list_my_placements",
-    {
-      method: "POST",
-      body: Object.keys(body).length > 0 ? body : undefined,
-    }
-  );
-
-  let list: V2PlacementRecord[] = [];
-  if (Array.isArray(result)) {
-    list = result;
-  } else if (result && Array.isArray((result as any).placements)) {
-    list = (result as any).placements;
-  } else if (result && Array.isArray((result as any).data)) {
-    list = (result as any).data;
-  } else if (result && Array.isArray((result as any).items)) {
-    list = (result as any).items;
-  } else if (result && Array.isArray((result as any).message)) {
-    list = (result as any).message;
-  }
-
-  if (withTotal) {
-    return {
-      data: list,
-      total_count: Number(result?.total_count ?? list.length),
-    };
-  }
-
-  return list;
-}
-
 /**
  * Sets remarks on Ticket & Departure screen (B5: separate Ticket & Departure screen remark).
  * Authoritative Backend Endpoint: placement_api.set_ticketing_remarks
@@ -683,7 +778,7 @@ export async function setTicketingRemarksV2(
   remarks: string
 ): Promise<{ message?: string; [key: string]: any }> {
   return requestV2(
-    "/api/method/agency_tracking.placement_api.set_ticketing_remarks",
+    "/api/method/agency_tracking.api.placement.write?op=set_ticketing_remarks",
     {
       method: "POST",
       body: {
@@ -692,6 +787,470 @@ export async function setTicketingRemarksV2(
       },
     }
   );
+}
+
+export interface V2SelectCandidateResponse {
+  placement_name?: string;
+  status?: string;
+  message?: string;
+  [key: string]: any;
+}
+
+/**
+ * Directly selects a candidate for an agency by internal staff.
+ * `select_candidate` always creates the placement in status "Selected" (no "Requested" step).
+ * Endpoint: POST /api/method/agency_tracking.api.portal.write?op=select_candidate
+ */
+export async function selectCandidateDirectlyV2(
+  applicantName: string,
+  contractorName: string,
+  replacementFor?: string
+): Promise<V2SelectCandidateResponse> {
+  if (!contractorName || !contractorName.trim()) {
+    throw new Error("Contractor/Agency name is required for candidate selection.");
+  }
+  const body: Record<string, any> = {
+    applicant_name: applicantName,
+    contractor_name: contractorName.trim(),
+  };
+  if (replacementFor && typeof replacementFor === "string" && replacementFor.trim()) {
+    const trimmed = replacementFor.trim();
+    body.replacement_for = trimmed;
+    body.free_replacement_for_complaint = trimmed;
+  }
+  return requestV2<V2SelectCandidateResponse>(
+    "/api/method/agency_tracking.api.portal.write?op=select_candidate",
+    {
+      method: "POST",
+      body,
+    }
+  );
+}
+
+export interface SelectionQueryClientLike {
+  setQueryData?: <T = unknown>(
+    queryKey: unknown[],
+    updater: (oldData: T | undefined) => T | undefined
+  ) => unknown;
+  invalidateQueries: (filters: {
+    queryKey: unknown[];
+    refetchType?: "active" | "inactive" | "all" | "none";
+  }) => Promise<void> | void;
+}
+
+export interface SelectionCacheSyncOptions {
+  applicantName?: string;
+  placementResponse?: unknown;
+  contractorName?: string;
+  destinationCountry?: string;
+}
+
+type SelectionRecord = Record<string, unknown>;
+
+function unwrapPlacementResponse(response: unknown): SelectionRecord | null {
+  if (!response || typeof response !== "object") return null;
+  const obj = response as SelectionRecord;
+  if (obj.placement && typeof obj.placement === "object") {
+    return obj.placement as SelectionRecord;
+  }
+  if (obj.message && typeof obj.message === "object") {
+    return obj.message as SelectionRecord;
+  }
+  return obj;
+}
+
+/**
+ * Synchronizes React Query caches across Applicant Directory and Placement views
+ * immediately after selecting a candidate or undoing a selection.
+ */
+export async function syncSelectionQueryCaches(
+  queryClient: SelectionQueryClientLike,
+  options: SelectionCacheSyncOptions = {}
+): Promise<void> {
+  const rawResponse = unwrapPlacementResponse(options.placementResponse);
+
+  const placementName = String(
+    rawResponse?.name || rawResponse?.placement_name || ""
+  ).trim();
+  const applicantName = String(
+    rawResponse?.applicant || options.applicantName || ""
+  ).trim();
+  const resolvedStatus = String(rawResponse?.status || "").trim();
+
+  if (queryClient.setQueryData && applicantName && placementName && resolvedStatus) {
+    const resolvedContractor = String(
+      rawResponse?.contractor ||
+        rawResponse?.contractor_name ||
+        options.contractorName ||
+        ""
+    );
+    const resolvedContractorName = String(
+      rawResponse?.contractor_name ||
+        rawResponse?.contractor ||
+        options.contractorName ||
+        ""
+    );
+    const optimisticPlacement: SelectionRecord = {
+      ...rawResponse,
+      name: placementName,
+      applicant: applicantName,
+      contractor: resolvedContractor,
+      contractor_name: resolvedContractorName,
+      destination_country:
+        rawResponse?.destination_country || options.destinationCountry || "",
+      status: resolvedStatus,
+      modified: rawResponse?.modified || new Date().toISOString(),
+    };
+
+    queryClient.setQueryData<SelectionRecord[]>(["applicants-placement-join"], (old) => {
+      if (!Array.isArray(old)) return old;
+      const lowerPlc = placementName.toLowerCase();
+      const filtered = old.filter(
+        (p) => String(p?.name || "").toLowerCase().trim() !== lowerPlc
+      );
+      return [optimisticPlacement, ...filtered];
+    });
+
+    queryClient.setQueryData<SelectionRecord[]>(["applicants"], (old) => {
+      if (!Array.isArray(old)) return old;
+      const lowerApp = applicantName.toLowerCase();
+      return old.map((row) => {
+        if (String(row?.name || "").toLowerCase().trim() !== lowerApp) return row;
+        return {
+          ...row,
+          active_placement: placementName,
+          contractor_name:
+            optimisticPlacement.contractor_name || row.contractor_name,
+          modified: optimisticPlacement.modified,
+        };
+      });
+    });
+  }
+
+  const keysToInvalidate: unknown[][] = [
+    ["applicant"],
+    ["applicants"],
+    ["applicants-placement-join"],
+    ["placement"],
+    ["placements"],
+    ["applicant-placements"],
+    ["dashboard-clearance-steps"],
+    ["operational_workspace_v2"],
+    ["v2_applicant_doc_center"],
+    ["v2_placements_for_doc_center"],
+    ["undoable_step"],
+  ];
+
+  await Promise.all(
+    keysToInvalidate.map((queryKey) =>
+      Promise.resolve(
+        queryClient.invalidateQueries({ queryKey, refetchType: "active" })
+      )
+    )
+  );
+}
+
+/**
+ * Puts an unavailable candidate back into the available pool.
+ * Authoritative Backend Endpoint: placement_api.make_applicant_available
+ * Roles: Registrar, Manager, Admin
+ */
+export async function makeApplicantAvailableV2(
+  applicantName: string,
+  reason?: string
+): Promise<{ message?: string; [key: string]: any }> {
+  return requestV2(
+    "/api/method/agency_tracking.api.applicant.write?op=make_applicant_available",
+    {
+      method: "POST",
+      body: {
+        applicant_name: applicantName,
+        ...(reason ? { reason } : {}),
+      },
+    }
+  );
+}
+
+export interface PlacementDocumentReadiness {
+  isKuwait: boolean;
+  hasContract: boolean;
+  hasKuwaitVisa: boolean;
+  hasRequiredDocument: boolean;
+}
+
+type UnknownRecord = Record<string, unknown>;
+
+function firstTruthyString(...values: unknown[]): string | null {
+  for (const val of values) {
+    if (typeof val === "string" && val.trim()) return val;
+    if (typeof val === "number") return String(val);
+  }
+  return null;
+}
+
+/**
+ * Determines whether a placement has the contract or (for Kuwait) eVisa
+ * document/details required to proceed cleanly from Selected -> Processing.
+ */
+export function resolvePlacementDocumentReadiness(
+  applicant?: UnknownRecord | null,
+  plcRecord?: UnknownRecord | null
+): PlacementDocumentReadiness {
+  const effectiveContractFile = firstTruthyString(
+    applicant?.contract_file_url,
+    applicant?.contract_doc_url,
+    applicant?.contract_file,
+    plcRecord?.contract_file,
+    plcRecord?.contract_file_url
+  );
+  const effectiveContractDate = firstTruthyString(
+    applicant?.contract_signed_date,
+    applicant?.contract_date,
+    plcRecord?.contract_signed_date
+  );
+  const effectiveContractNo = firstTruthyString(
+    applicant?.contract_number,
+    applicant?.contract_no,
+    plcRecord?.contract_number,
+    plcRecord?.contract_no
+  );
+
+  const isKuwait = String(
+    applicant?.destination_country ||
+      applicant?.country ||
+      plcRecord?.destination_country ||
+      ""
+  )
+    .toLowerCase()
+    .includes("kuwait");
+
+  const hasContract = Boolean(
+    effectiveContractNo ||
+      effectiveContractFile ||
+      (isKuwait &&
+        (effectiveContractDate ||
+          applicant?.employment_site ||
+          plcRecord?.employment_site))
+  );
+
+  const hasKuwaitVisa = Boolean(
+    isKuwait &&
+      (plcRecord?.visa_file ||
+        plcRecord?.visa_file_url ||
+        applicant?.visa_file ||
+        applicant?.visa_file_url ||
+        plcRecord?.visa_number ||
+        plcRecord?.visa_no ||
+        plcRecord?.visa_reference_number ||
+        plcRecord?.visa_issue_date ||
+        plcRecord?.visa_expiry_date)
+  );
+
+  return {
+    isKuwait,
+    hasContract,
+    hasKuwaitVisa,
+    hasRequiredDocument: Boolean(hasContract || hasKuwaitVisa),
+  };
+}
+
+export interface AdvanceToProcessingOptions {
+  placementName: string;
+  applicant?: UnknownRecord | null;
+  placement?: UnknownRecord | null;
+}
+
+function isSelectedMedicalPendingGateError(err: unknown): boolean {
+  const errObj = (err && typeof err === "object" ? err : null) as UnknownRecord | null;
+  const msg = String(errObj?.message || err || "").toLowerCase();
+  const statusCode = errObj?.statusCode;
+  if (statusCode !== undefined && statusCode !== 417 && statusCode !== 400) {
+    return false;
+  }
+  return (
+    msg.includes("medical") &&
+    (msg.includes("selected") || msg.includes("pending") || msg.includes("fit"))
+  );
+}
+
+/**
+ * Advances a Selected placement to Processing.
+ * First attempts the direct backend advance_placement RPC; if the backend
+ * requires an explicit Selected-stage medical result while the candidate
+ * already holds an unexpired Registration FIT medical, records that FIT
+ * result via record_selected_medical_result and retries advancing cleanly.
+ */
+export async function advancePlacementToProcessingWithMedicalSyncV2({
+  placementName,
+  applicant,
+  placement,
+}: AdvanceToProcessingOptions): Promise<Record<string, unknown>> {
+  try {
+    return await advancePlacementV2(placementName, "Processing");
+  } catch (err) {
+    const eligibility = resolveSelectedMedicalEligibility(applicant, placement);
+    const canSyncRegistrationFit =
+      eligibility.isEligible &&
+      eligibility.coveredByRegistrationMedical &&
+      placement?.medical_selected_status !== "FIT" &&
+      isSelectedMedicalPendingGateError(err);
+
+    if (!canSyncRegistrationFit) {
+      throw err;
+    }
+
+    const examDate =
+      firstTruthyString(
+        placement?.medical_selected_examination_date,
+        eligibility.examDate,
+        applicant?.medical_issue_date,
+        applicant?.exam_date
+      ) || formatLocalIsoDate();
+    const expiryDate =
+      firstTruthyString(
+        placement?.medical_selected_expiry_date,
+        eligibility.expiryDate,
+        applicant?.medical_expiry_date
+      ) || undefined;
+
+    await recordSelectedMedicalResultV2(placementName, "FIT", examDate, expiryDate);
+    return await advancePlacementV2(placementName, "Processing");
+  }
+}
+
+export interface AdvanceToDepartedOptions {
+  placementName: string;
+  currentStatus?: string | null;
+  ticketNumber?: string | null;
+  flightDate?: string | null;
+  flightTime?: string | null;
+  ticketCost?: number;
+  medical2Status?: string | null;
+  gender?: string | null;
+  ensureMedical2Fit?: boolean;
+  allowFallbackTicketNumber?: boolean;
+}
+
+/**
+ * Transitions a Placement to Departed along the authoritative state machine:
+ * Stamped -> (record_ticket_details if needed) -> Ticketed -> (Medical 2 FIT if needed) -> Departed.
+ * Reads live Placement state from getPlacementV2 first so stale UI state never
+ * skips Stamped -> Ticketed and throws "Cannot move Placement from 'Stamped' to 'Departed'".
+ */
+export async function advancePlacementToDepartedV2({
+  placementName,
+  currentStatus,
+  ticketNumber,
+  flightDate,
+  flightTime,
+  ticketCost,
+  medical2Status,
+  gender,
+  ensureMedical2Fit = false,
+  allowFallbackTicketNumber = false,
+}: AdvanceToDepartedOptions): Promise<Record<string, unknown>> {
+  let livePlacement: V2PlacementRecord | null = null;
+  try {
+    livePlacement = await getPlacementV2(placementName);
+  } catch {
+    livePlacement = null;
+  }
+
+  let status = String(livePlacement?.status || currentStatus || "").trim();
+  if (status === "Departed") {
+    return (livePlacement as Record<string, unknown>) || { name: placementName, status: "Departed" };
+  }
+  if (status === "Cancelled") {
+    throw new Error(`Placement ${placementName} is Cancelled and cannot be moved to Departed.`);
+  }
+
+  const sanitizeDisplayPlaceholder = (val?: string | null) => {
+    const trimmed = String(val || "").trim();
+    const upper = trimmed.toUpperCase();
+    return upper === "—" || upper === "-" || upper === "TKT-PENDING" || upper === "PENDING" ? "" : trimmed;
+  };
+
+  const providedTicket = sanitizeDisplayPlaceholder(ticketNumber);
+  const serverTicket = sanitizeDisplayPlaceholder(livePlacement?.ticket_number);
+  const providedFlightDate = sanitizeDisplayPlaceholder(flightDate);
+  const serverFlightDate = sanitizeDisplayPlaceholder(
+    String(livePlacement?.flight_date || "").split(" ")[0]
+  );
+  const providedFlightTime = sanitizeDisplayPlaceholder(flightTime);
+  const serverFlightTime = sanitizeDisplayPlaceholder((livePlacement as any)?.flight_time);
+
+  if (status.toLowerCase() === "stamped") {
+    const effectiveTicket = providedTicket || serverTicket;
+    if (!effectiveTicket) {
+      throw new Error(
+        `Cannot advance to Ticketed: a valid ticket number is required before moving Placement ${placementName} from Stamped to Ticketed and Departed.`
+      );
+    }
+    const effectiveFlightDate = providedFlightDate || serverFlightDate || formatLocalIsoDate();
+    const needsTicketWrite =
+      !serverTicket ||
+      (providedTicket && providedTicket !== serverTicket) ||
+      (providedFlightDate && providedFlightDate !== serverFlightDate) ||
+      (typeof ticketCost === "number" && ticketCost > 0) ||
+      Boolean(providedFlightTime && providedFlightTime !== serverFlightTime);
+
+    if (needsTicketWrite) {
+      await recordTicketDetailsV2(
+        placementName,
+        effectiveTicket,
+        effectiveFlightDate,
+        ticketCost,
+        providedFlightTime || undefined
+      );
+    }
+
+    const ticketedPlc = await advancePlacementV2(placementName, "Ticketed");
+    status = String(ticketedPlc?.status || "Ticketed").trim();
+  }
+
+  const effectiveTicketAfterTicketing = providedTicket || serverTicket || sanitizeDisplayPlaceholder(livePlacement?.ticket_number);
+  if (!effectiveTicketAfterTicketing) {
+    throw new Error("Cannot confirm departure: a valid ticket number is required.");
+  }
+
+  const effMed2 = String(livePlacement?.medical_2_status || medical2Status || "")
+    .toUpperCase()
+    .trim();
+  if (effMed2 === "UNFIT") {
+    throw new Error("Cannot confirm departure: pre-departure Medical 2 result is UNFIT.");
+  }
+
+  const effGender = String(
+    gender ?? (livePlacement as any)?.applicant_gender ?? (livePlacement as any)?.gender ?? ""
+  )
+    .trim()
+    .toLowerCase();
+  const isMaleExempt = effGender === "male";
+
+  if (!isMaleExempt && effMed2 !== "FIT") {
+    throw new Error("Cannot confirm departure: pre-departure Medical 2 must be FIT.");
+  }
+
+  const effectiveFlightDate =
+    providedFlightDate ||
+    serverFlightDate ||
+    sanitizeDisplayPlaceholder(String(livePlacement?.flight_date || "").split(" ")[0]);
+  const parsedFlightDay = parseLocalCalendarDay(effectiveFlightDate);
+  if (!parsedFlightDay) {
+    throw new Error("Cannot confirm departure: flight date must be recorded first.");
+  }
+  const daysUntilFlight = getCalendarDaysRemaining(effectiveFlightDate);
+  if (daysUntilFlight !== null && daysUntilFlight > 0) {
+    throw new Error(
+      `Cannot confirm departure before flight date (${formatLocalIsoDate(parsedFlightDay)}).`
+    );
+  }
+
+  if (status.toLowerCase() === "stamped") {
+    throw new Error(`Placement ${placementName} must reach Ticketed before moving to Departed.`);
+  }
+
+  return await advancePlacementV2(placementName, "Departed");
 }
 
 

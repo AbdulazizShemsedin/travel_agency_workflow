@@ -24,6 +24,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -43,11 +44,18 @@ import {
   undoForfeitInjazV2,
   forfeitInjazAndRestartV2,
   getInjazPaperV2,
+  setStepRemarksV2,
 } from "@/lib/api/v2/clearance";
 import { UndoLastStepButton } from "@/components/ui/UndoLastStepButton";
-import { updateApplicantForLmisV2, getApplicantV2, updateApplicantV2 } from "@/lib/api/v2/applicants";
+import { getApplicantV2 } from "@/lib/api/v2/applicants";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { hasAnyV2Role } from "@/lib/auth/v2Roles";
+import {
+  checkClearanceOperationGate,
+  isClearanceStepComplete,
+  isClearanceStepTerminal,
+  isKuwaitCountry,
+} from "@/lib/workflow/prerequisites";
 import {
   downloadInjazDocumentPDF,
   InjazCandidateData,
@@ -106,7 +114,7 @@ export function InjazWorkspace({
   onCorridorChange,
 }: InjazWorkspaceProps) {
   const queryClient = useQueryClient();
-  const { authUser, roles } = useAuth();
+  const { authUser, roles, can } = useAuth();
 
   const authUserV2 = authUser
     ? {
@@ -137,9 +145,9 @@ export function InjazWorkspace({
       ["manager", "agency admin"].includes(String(r).trim().toLowerCase())
     );
 
-  const canEdit =
-    isAdmin ||
-    hasAnyV2Role(authUserV2, ["Saudi Taeshir", "Kuwait Telesign", "Clearance Officer"]);
+  const canEdit = can("editInjaz");
+
+
 
   // Edit Modal State (Triggered ONLY via Action 'Edit' button, not row click)
   const [editingRow, setEditingRow] = React.useState<WorkspaceApplicantRow | null>(null);
@@ -221,7 +229,7 @@ export function InjazWorkspace({
         ""
     );
 
-    setModalRemark(editingRow.remark || inj?.notes || inj?.rejection_remark || "");
+    setModalRemark(editingRow.teshirRemark || "");
     setModalEmployee(inj?.assigned_officer || inj?.employee || "");
     setModalTaeshirStatus(inj?.taeshir_status || (editingRow as any)?.taeshir_status || "");
 
@@ -317,14 +325,6 @@ export function InjazWorkspace({
 
     try {
       await setTaeshirAppointmentV2(stepName, appointmentDate, injazNo);
-      const candId = row.applicantId || row.applicantName || row.name;
-      if (injazNo && candId) {
-        try {
-          await updateApplicantV2(candId, { application_number: injazNo.trim() });
-        } catch (e) {
-          console.warn("Failed to sync application_number to applicant:", e);
-        }
-      }
       toast.success("Te'shir details saved");
       await queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
       onRefresh();
@@ -334,6 +334,34 @@ export function InjazWorkspace({
     }
   };
 
+  const getStepGate = React.useCallback(
+    (
+      row: WorkspaceApplicantRow,
+      action: "start" | "update" | "complete" = "update",
+      injazPaymentOverride?: string
+    ) => {
+      const isKuwaitRow = isKuwaitCountry(row.destinationCountry);
+      const stepType = isKuwaitRow ? "Telesign" : "Taeshir";
+      const rawPayment =
+        injazPaymentOverride ||
+        (row.injaz as any)?.injaz_payment_status ||
+        (row as any)?.injaz_payment_status ||
+        (row.injazPayment === "PAID" ? "Paid" : "Unpaid");
+      return checkClearanceOperationGate({
+        action,
+        stepType,
+        destinationCountry: row.destinationCountry,
+        placement: row.plc,
+        applicant: row.applicant,
+        step: row.injaz,
+        allSteps: [row.lms, row.injaz, row.embassy].filter(Boolean) as any[],
+        injazPaymentStatus: rawPayment,
+        authUser,
+      });
+    },
+    [authUser]
+  );
+
   // In-cell quick update helper: Step Status
   const handleUpdateStatus = async (row: WorkspaceApplicantRow, newStatus: string) => {
     const stepName = row.clearanceStepName || row.injaz?.name;
@@ -342,17 +370,15 @@ export function InjazWorkspace({
       throw new Error("No active Te'shir clearance step found");
     }
 
+    const action = newStatus === "Completed" ? "complete" : "start";
+    const gate = getStepGate(row, action);
+    if (!gate.allowed) {
+      toast.error("Action Blocked", { description: gate.reason });
+      throw new Error(gate.reason || "Prerequisites not satisfied");
+    }
+
     try {
       if (newStatus === "Completed") {
-        const isPaid =
-          ((row.injaz as any)?.injaz_payment_status || (row.injazPayment === "PAID" ? "Paid" : ""))
-            .toLowerCase() === "paid";
-        if (!isPaid) {
-          toast.error("Injaz Payment Required", {
-            description: "Taeshir cannot be completed until the Injaz payment is marked Paid.",
-          });
-          return;
-        }
         const injazNo =
           (row.injaz as any)?.injaz_application_id ||
           row.injazApplicationId ||
@@ -362,7 +388,7 @@ export function InjazWorkspace({
       } else {
         await startClearanceStepV2(stepName);
       }
-      toast.success(`Te'shir status updated to ${newStatus}`);
+      toast.success(`Status updated to ${newStatus}`);
       await queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
       onRefresh();
     } catch (err: any) {
@@ -408,12 +434,12 @@ export function InjazWorkspace({
     }
   };
 
-  // In-cell quick update helper: Remark (Applicant.remarks)
+  // In-cell quick update helper: Remark (the Te'shir step's remark)
   const handleUpdateRemark = async (row: WorkspaceApplicantRow, remark: string) => {
     try {
-      await updateApplicantV2(row.applicantId, {
-        remarks: remark,
-      });
+      const stepName = row.injaz?.name;
+      if (!stepName) throw new Error("No clearance step found for this candidate.");
+      await setStepRemarksV2(stepName, remark.trim());
       toast.success("Remark saved");
       await queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
       await queryClient.invalidateQueries({ queryKey: ["applicants"] });
@@ -474,13 +500,22 @@ export function InjazWorkspace({
   const handleExportTaeshir = async () => {
     try {
       setIsExportingTaeshir(true);
-      const selectedIds = Array.from(selectedApplicantIds);
+      const saudiEligibleIds = new Set(
+        data
+          .filter((r) => !isKuwaitCountry(r.destinationCountry))
+          .map((r) => r.applicantId)
+      );
+      const selectedIds = Array.from(selectedApplicantIds).filter((id) =>
+        saudiEligibleIds.has(id)
+      );
       const isSelective = selectedIds.length > 0;
 
-      const applicantIds = isSelective ? selectedIds : validCandidateIds;
+      const applicantIds = isSelective
+        ? selectedIds
+        : validCandidateIds.filter((id) => saudiEligibleIds.has(id));
 
       if (applicantIds.length === 0) {
-        toast.error("No candidates in the workspace to export.");
+        toast.error("No eligible Saudi Taeshir candidates in the workspace to export.");
         return;
       }
 
@@ -519,65 +554,43 @@ export function InjazWorkspace({
       const stepName = editingRow.clearanceStepName || editingRow.injaz?.name;
       if (!stepName) return;
 
-      const isRowDeparted =
-        editingRow.placementStatus === "Departed" ||
-        editingRow.ticketStatus === "Departed";
-      if (isRowDeparted) {
-        throw new Error("Placement is Departed/Cancelled; clearance steps cannot be edited.");
+      const isKuwaitRow = isKuwaitCountry(editingRow.destinationCountry);
+      const action = modalStatus === "Completed" ? "complete" : "update";
+      const opGate = getStepGate(editingRow, action, isKuwaitRow ? undefined : modalInjazPaymentStatus);
+      if (!opGate.allowed) {
+        throw new Error(opGate.reason || "Prerequisites for this operation are unmet.");
       }
 
       // Update Appointment & Injaz Number
-      if (modalAppointmentDate || modalInjazNumber) {
+      if (!isKuwaitRow && (modalAppointmentDate || modalInjazNumber)) {
         await setTaeshirAppointmentV2(
           stepName,
           modalAppointmentDate || "",
           modalInjazNumber || ""
         );
-        if (modalInjazNumber && editingRow.applicantId) {
-          try {
-            await updateApplicantV2(editingRow.applicantId, {
-              application_number: modalInjazNumber.trim(),
-            });
-          } catch (e) {
-            console.warn("Failed to sync application_number to applicant:", e);
-          }
-        }
       }
 
-      // Update Remark on applicant record
-      if (modalRemark.trim()) {
-        try {
-          await updateApplicantV2(editingRow.applicantId, {
-            remarks: modalRemark.trim(),
-          });
-        } catch (err) {
-          console.warn("Remark update warning:", err);
-        }
+      // The remark belongs to the step
+      if (modalRemark.trim() !== (editingRow.teshirRemark || "").trim()) {
+        await setStepRemarksV2(editingRow.injaz?.name || stepName, modalRemark.trim());
       }
 
-      // Update Taeshir follow-up status
-      if (modalTaeshirStatus) {
+      // Update Saudi-only Taeshir follow-up & Injaz Payment Status
+      if (!isKuwaitRow && modalTaeshirStatus) {
         await setTaeshirStatusV2(stepName, modalTaeshirStatus);
       }
 
-      // Update Injaz Payment Status
-      if (modalInjazPaymentStatus) {
+      const isAlreadyComplete = isClearanceStepComplete(
+        editingRow.injaz,
+        isKuwaitRow ? "Telesign" : "Taeshir",
+        editingRow.destinationCountry
+      );
+      if (!isKuwaitRow && modalInjazPaymentStatus && !isAlreadyComplete) {
         await recordInjazPaymentV2(stepName, modalInjazPaymentStatus);
       }
 
       // Step Completion / Progression
-      if (modalStatus === "Completed") {
-        const isPaid =
-          modalInjazPaymentStatus === "Paid" ||
-          ((editingRow.injaz as any)?.injaz_payment_status ||
-            (editingRow.injazPayment === "PAID" ? "Paid" : ""))
-            .toLowerCase() === "paid";
-        if (
-          !isPaid &&
-          !["Complete", "Completed", "Issued"].includes(editingRow.injaz?.status || "")
-        ) {
-          throw new Error("Taeshir cannot be completed until the Injaz payment is marked Paid.");
-        }
+      if (modalStatus === "Completed" && !isAlreadyComplete) {
         await completeClearanceStepV2(stepName, modalInjazNumber || undefined);
       }
 
@@ -714,10 +727,6 @@ export function InjazWorkspace({
             {row.fullName}
           </span>
           <div className="flex items-center gap-1.5 mt-0.5">
-            <span className="font-mono text-[10px] text-slate-500 dark:text-zinc-400">
-              {row.applicantId}
-            </span>
-            <span className="text-[10px] text-slate-400">•</span>
             <span className="font-mono text-[10px] text-emerald-800 dark:text-emerald-400 font-semibold">
               {row.passportNumber}
             </span>
@@ -834,12 +843,16 @@ export function InjazWorkspace({
       align: "center",
       editable: true,
       cell: (row) => {
+        if (isKuwaitCountry(row.destinationCountry)) {
+          return <span className="text-slate-400 text-xs font-mono">—</span>;
+        }
+        const rowGate = getStepGate(row, "update");
         const currentStatus =
           (row.injaz as any)?.taeshir_status || (row as any)?.taeshir_status || "";
         return (
           <ExcelSelect
             value={currentStatus || "NONE"}
-            disabled={!canEdit}
+            disabled={!canEdit || !rowGate.allowed}
             options={[
               {
                 value: "NONE",
@@ -874,6 +887,10 @@ export function InjazWorkspace({
       align: "center",
       editable: true,
       cell: (row) => {
+        if (isKuwaitCountry(row.destinationCountry)) {
+          return <span className="text-slate-400 text-xs font-mono">—</span>;
+        }
+        const rowGate = getStepGate(row, "update");
         const rawVal =
           (row.injaz as any)?.injaz_payment_status ||
           (row as any)?.injaz_payment_status ||
@@ -883,7 +900,7 @@ export function InjazWorkspace({
         return (
           <ExcelSelect
             value={currentPayment}
-            disabled={!canEdit}
+            disabled={!canEdit || !rowGate.allowed}
             options={[
               {
                 value: "Unpaid",
@@ -915,30 +932,29 @@ export function InjazWorkspace({
       align: "center",
       editable: true,
       cell: (row) => {
-        const isComplete =
-          row.injaz?.status === "Complete" ||
-          row.injaz?.status === "Completed" ||
-          row.injaz?.status === "Issued";
-        const isInjazPaid =
-          ((row.injaz as any)?.injaz_payment_status ||
-            (row as any)?.injaz_payment_status ||
-            (row.injazPayment === "PAID" ? "Paid" : ""))
-            .toLowerCase() === "paid";
+        const isComplete = isClearanceStepComplete(
+          row.injaz,
+          isKuwaitCountry(row.destinationCountry) ? "Telesign" : "Taeshir",
+          row.destinationCountry
+        );
+        const startGate = getStepGate(row, "start");
+        const completeGate = getStepGate(row, "complete");
         return (
           <ExcelSelect
             value={isComplete ? "Completed" : "Pending"}
-            disabled={!canEdit}
+            disabled={!canEdit || isComplete || !startGate.allowed}
             options={[
               {
                 value: "Pending",
                 label: "Pending",
                 badgeClass: "bg-amber-500 text-white font-semibold text-[10px]",
+                disabled: isComplete,
               },
               {
                 value: "Completed",
-                label: isComplete || isInjazPaid ? "Completed" : "Completed (Injaz Unpaid)",
+                label: completeGate.allowed ? "Completed" : "Completed (Blocked)",
                 badgeClass: "bg-emerald-600 text-white font-semibold text-[10px]",
-                disabled: !isComplete && !isInjazPaid,
+                disabled: !isComplete && !completeGate.allowed,
               },
             ]}
             onSave={(val) => handleUpdateStatus(row, val)}
@@ -954,7 +970,7 @@ export function InjazWorkspace({
       editable: true,
       cell: (row) => (
         <ExcelTextInput
-          value={row.remark}
+          value={row.teshirRemark || ""}
           disabled={!canEdit}
           placeholder="Add remark..."
           onSave={(val) => handleUpdateRemark(row, val)}
@@ -969,8 +985,11 @@ export function InjazWorkspace({
       sortable: false,
       cell: (row) => (
         <div className="flex items-center justify-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-          {/* Missed Appointment Button (T1) */}
-          <Button
+          {/* Missed Appointment Button (Saudi Taeshir only, non-terminal) */}
+          {!isKuwaitCountry(row.destinationCountry) &&
+            canEdit &&
+            !isClearanceStepTerminal(row.injaz, "Taeshir", row.destinationCountry) && (
+            <Button
             type="button"
             variant="outline"
             size="sm"
@@ -987,6 +1006,7 @@ export function InjazWorkspace({
             <Clock className="h-3 w-3" />
             <span>Missed</span>
           </Button>
+          )}
 
           {/* Undo Missed Button (T1: only when previous outcome is Forfeited or Missed, outcome is Active and payment is Unpaid) */}
           {Boolean(
@@ -1197,10 +1217,10 @@ export function InjazWorkspace({
                   editingRow?.injaz?.status || ""
                 );
                 return (
-                  <select
+                  <Select
                     value={modalStatus}
                     onChange={(e) => setModalStatus(e.target.value as any)}
-                    className="w-full h-8 px-2 text-xs border rounded-md bg-white dark:bg-[#15151a] font-bold"
+                    className="h-8 text-xs font-bold"
                   >
                     <option value="Pending">Pending</option>
                     <option
@@ -1209,36 +1229,36 @@ export function InjazWorkspace({
                     >
                       Completed (Cleared) {!isPaid && !isAlreadyCompleted ? "— (Requires Injaz Paid)" : ""}
                     </option>
-                  </select>
+                  </Select>
                 );
               })()}
             </div>
 
             <div className="space-y-1">
               <Label className="text-xs font-semibold">Taeshir Follow-up Status</Label>
-              <select
+              <Select
                 value={modalTaeshirStatus}
                 onChange={(e) => setModalTaeshirStatus(e.target.value)}
-                className="w-full h-8 px-2 text-xs border rounded-md bg-white dark:bg-[#15151a]"
+                className="h-8 text-xs"
               >
                 <option value="">None</option>
                 <option value="INFORMED">INFORMED</option>
                 <option value="RECEIVED">RECEIVED</option>
                 <option value="READY TO EMBASSY">READY TO EMBASSY</option>
-              </select>
+              </Select>
             </div>
 
             <div className="space-y-1">
               <Label className="text-xs font-semibold">Injaz Payment Status</Label>
-              <select
+              <Select
                 value={modalInjazPaymentStatus}
                 onChange={(e) => setModalInjazPaymentStatus(e.target.value as any)}
-                className="w-full h-8 px-2 text-xs border rounded-md bg-white dark:bg-[#15151a]"
+                className="h-8 text-xs"
               >
                 <option value="Unpaid">Unpaid</option>
                 <option value="Printed">Printed (Does not count as paid)</option>
                 <option value="Paid">Paid</option>
-              </select>
+              </Select>
             </div>
 
             <div className="space-y-1">
@@ -1282,7 +1302,18 @@ export function InjazWorkspace({
               <Button
                 type="button"
                 size="sm"
-                disabled={modalSaveMutation.isPending}
+                disabled={
+                  modalSaveMutation.isPending ||
+                  !canEdit ||
+                  Boolean(
+                    editingRow &&
+                    !getStepGate(
+                      editingRow,
+                      modalStatus === "Completed" ? "complete" : "update",
+                      isKuwaitCountry(editingRow.destinationCountry) ? undefined : modalInjazPaymentStatus
+                    ).allowed
+                  )
+                }
                 onClick={() => modalSaveMutation.mutate()}
                 className="h-8 px-4 text-xs font-semibold bg-emerald-800 hover:bg-emerald-900 text-white shadow-xs"
               >
@@ -1307,14 +1338,14 @@ export function InjazWorkspace({
           <div className="space-y-3 py-2 text-xs">
             <div className="space-y-1">
               <Label className="text-xs font-semibold">Target Status</Label>
-              <select
+              <Select
                 value={reopenTargetStatus}
                 onChange={(e) => setReopenTargetStatus(e.target.value as any)}
-                className="w-full h-8 px-2 text-xs border rounded-md bg-white dark:bg-[#15151a]"
+                className="h-8 text-xs"
               >
                 <option value="In Progress">In Progress</option>
                 <option value="Pending">Pending</option>
-              </select>
+              </Select>
             </div>
             <div className="space-y-1">
               <Label className="text-xs font-semibold">Audit Reason *</Label>

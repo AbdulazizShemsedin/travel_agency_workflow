@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { useAuth } from "@/components/providers/AuthProvider";
@@ -379,17 +380,19 @@ export function ContractorRateMatrixModal({
                 <span className="text-xs font-semibold text-emerald-900 dark:text-emerald-300">
                   Quick Corridor Generator:
                 </span>
-                <select
-                  value={presetCountry}
-                  onChange={(e) => setPresetCountry(e.target.value)}
-                  className="h-8 px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-[#121217] text-xs font-semibold text-slate-900 dark:text-white"
-                >
-                  {SUPPORTED_COUNTRIES.map((c) => (
-                    <option key={c} value={c} className="dark:bg-[#121217]">
-                      {c}
-                    </option>
-                  ))}
-                </select>
+                <div className="min-w-[160px]">
+                  <Select
+                    value={presetCountry}
+                    onChange={(e) => setPresetCountry(e.target.value)}
+                    className="h-8 border-emerald-300 dark:border-emerald-800 text-xs font-semibold"
+                  >
+                    {SUPPORTED_COUNTRIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
                 <Button
                   type="button"
                   size="sm"
@@ -477,7 +480,7 @@ export function ContractorRateMatrixModal({
 
           {/* Rates Table */}
           <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-[#22222a] bg-white dark:bg-[#121217]">
-            <div className="overflow-x-auto lg:overflow-hidden">
+            <div className="overflow-x-auto">
               <table className="w-full text-xs text-left lg:table-fixed">
                 <thead className="text-[11px] text-slate-400 bg-slate-50 dark:bg-[#171720] border-b border-slate-100 dark:border-[#202028]">
                   <tr>
@@ -516,19 +519,19 @@ export function ContractorRateMatrixModal({
                           {/* Destination Country */}
                           <td className="py-2 px-3">
                             {canEdit ? (
-                              <select
+                              <Select
                                 value={row.destination_country}
                                 onChange={(e) =>
                                   handleUpdateRow(realIndex, "destination_country", e.target.value)
                                 }
-                                className="h-7 px-2 rounded-md border border-slate-200 dark:border-[#2d2d38] bg-transparent text-xs text-slate-900 dark:text-white"
+                                className="h-7 px-2 text-xs bg-transparent"
                               >
                                 {SUPPORTED_COUNTRIES.map((c) => (
-                                  <option key={c} value={c} className="dark:bg-[#121217]">
+                                  <option key={c} value={c}>
                                     {c}
                                   </option>
                                 ))}
-                              </select>
+                              </Select>
                             ) : (
                               <span className="font-semibold text-slate-900 dark:text-white">
                                 {row.destination_country}
@@ -539,19 +542,19 @@ export function ContractorRateMatrixModal({
                           {/* Entry Track */}
                           <td className="py-2 px-3">
                             {canEdit ? (
-                              <select
+                              <Select
                                 value={row.entry_track}
                                 onChange={(e) =>
                                   handleUpdateRow(realIndex, "entry_track", e.target.value)
                                 }
-                                className="h-7 px-2 rounded-md border border-slate-200 dark:border-[#2d2d38] bg-transparent text-xs font-medium text-slate-900 dark:text-white"
+                                className="h-7 px-2 text-xs font-medium bg-transparent"
                               >
                                 {ENTRY_TRACKS.map((t) => (
-                                  <option key={t} value={t} className="dark:bg-[#121217]">
+                                  <option key={t} value={t}>
                                     {t}
                                   </option>
                                 ))}
-                              </select>
+                              </Select>
                             ) : (
                               <Badge
                                 variant="outline"
@@ -570,19 +573,19 @@ export function ContractorRateMatrixModal({
                           {/* Gender */}
                           <td className="py-2 px-3">
                             {canEdit ? (
-                              <select
+                              <Select
                                 value={row.gender}
                                 onChange={(e) =>
                                   handleUpdateRow(realIndex, "gender", e.target.value)
                                 }
-                                className="h-7 px-2 rounded-md border border-slate-200 dark:border-[#2d2d38] bg-transparent text-xs font-medium text-slate-900 dark:text-white"
+                                className="h-7 px-2 text-xs font-medium bg-transparent"
                               >
                                 {GENDERS.map((g) => (
-                                  <option key={g} value={g} className="dark:bg-[#121217]">
+                                  <option key={g} value={g}>
                                     {g}
                                   </option>
                                 ))}
-                              </select>
+                              </Select>
                             ) : (
                               <span className="font-medium text-slate-700 dark:text-zinc-300">
                                 {row.gender}
@@ -613,19 +616,19 @@ export function ContractorRateMatrixModal({
                           {/* Currency */}
                           <td className="py-2 px-3">
                             {canEdit ? (
-                              <select
+                              <Select
                                 value={row.currency}
                                 onChange={(e) =>
                                   handleUpdateRow(realIndex, "currency", e.target.value)
                                 }
-                                className="h-7 px-2 rounded-md border border-slate-200 dark:border-[#2d2d38] bg-transparent text-xs font-semibold text-slate-900 dark:text-white"
+                                className="h-7 px-2 text-xs font-semibold bg-transparent"
                               >
                                 {CURRENCIES.map((cur) => (
-                                  <option key={cur} value={cur} className="dark:bg-[#121217]">
+                                  <option key={cur} value={cur}>
                                     {cur}
                                   </option>
                                 ))}
-                              </select>
+                              </Select>
                             ) : (
                               <Badge
                                 variant="outline"

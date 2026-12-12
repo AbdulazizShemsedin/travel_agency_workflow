@@ -43,6 +43,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
@@ -71,6 +72,7 @@ import { getCorridorStepsV2, V2CorridorStepDefinition } from "@/lib/api/v2/corri
 import { listPlacementsV2, V2PlacementRecord } from "@/lib/api/v2/placements";
 import { triggerWakalaReminderV2 } from "@/lib/api/v2/notifications";
 import { cn } from "@/lib/utils";
+import { canUserOperateClearanceStep } from "@/lib/workflow/prerequisites";
 
 // Mapping authoritative clearance roles to step types per clearance_step.py & ROLE-PERMISSIONS-MATRIX.md
 const CLEARANCE_ROLE_BY_STEP_TYPE: Record<string, string> = {
@@ -285,30 +287,32 @@ export function V2ClearanceQueueWorkspace() {
     return Array.from(types).filter(Boolean);
   }, [corridorFilter, saudiCorridorSteps, kuwaitCorridorSteps, enrichedRows]);
 
-  // Check if current user has permission to operate the selected step
+  // Check if current user has permission to operate the selected step (respects (View) read-only & corridor matching)
   const canOperateSelectedStep = React.useMemo<boolean>(() => {
     if (!selectedRow) return false;
-    if (isManagerOrAdmin) return true;
+    return canUserOperateClearanceStep(
+      authUser,
+      selectedRow.step_type,
+      selectedRow.destination_country
+    ).allowed;
+  }, [selectedRow, authUser]);
 
-    const requiredRole = CLEARANCE_ROLE_BY_STEP_TYPE[selectedRow.step_type];
-    const userRoles = Array.isArray(roles) ? roles.map((r) => String(r).trim().toLowerCase()) : [];
-    if (userRoles.includes("clearance officer")) return true;
-    if (selectedRow.step_type === "Embassy" && userRoles.some((r) => r.includes("embassy"))) return true;
-    if (!requiredRole) return false;
-
-    return userRoles.includes(requiredRole.toLowerCase());
-  }, [selectedRow, isManagerOrAdmin, roles]);
-
-  // Check if current user has permission to record/update Wakala payment
+  // Check if current user has permission to record/update Wakala payment (Saudi Embassy write or assigned officer)
   const canUpdateWakala = React.useMemo<boolean>(() => {
     if (!selectedRow) return false;
-    if (isManagerOrAdmin) return true;
-    const userRoles = Array.isArray(roles) ? roles.map((r) => String(r).trim().toLowerCase()) : [];
-    if (userRoles.some((r) => r.includes("embassy") || r.includes("clearance"))) return true;
+    if (
+      canUserOperateClearanceStep(
+        authUser,
+        selectedRow.step_type || "Embassy",
+        selectedRow.destination_country
+      ).allowed
+    ) {
+      return true;
+    }
     const userIdentifier = (authUser?.email || "").toLowerCase();
     const assigned = (selectedRow.assigned_officer || "").toLowerCase();
     return Boolean(userIdentifier && assigned && userIdentifier === assigned);
-  }, [selectedRow, isManagerOrAdmin, roles, authUser]);
+  }, [selectedRow, authUser]);
 
   // Action Mutations
   const startMutation = useMutation({
@@ -435,6 +439,11 @@ export function V2ClearanceQueueWorkspace() {
         throw new Error("Placement is Departed/Cancelled; clearance steps cannot be edited.");
       }
       const stepStatus = (selectedRow.status || "").toLowerCase();
+      if (isLmisImportStep) {
+        throw new Error(
+          "LMIS Issued status can only be assigned through 'Import Issued Records from LMIS'."
+        );
+      }
       if (isTerminalStatus) {
         if (isEmbassyStep) {
           if (stepStatus === "stamped" || stepStatus === "approved") {
@@ -558,6 +567,11 @@ export function V2ClearanceQueueWorkspace() {
       s === "cancelled"
     );
   }, [selectedRow]);
+
+  // An LMIS step is completed, and its reference and date set, only by the LMIS Contracts import.
+  const isLmisImportStep =
+    ["LMIS Clearance", "Kuwait LMIS"].includes(selectedRow?.step_type || "") &&
+    ["issued", "in progress"].includes((selectedRow?.status || "").toLowerCase());
 
   // Helper status badge renderer
   const renderStatusBadge = (status: string) => {
@@ -1401,19 +1415,21 @@ export function V2ClearanceQueueWorkspace() {
             {activeSheetTab === "all" && availableStepTypes.length > 0 && (
               <div className="flex items-center gap-1.5">
                 <span className="text-xs text-slate-500 dark:text-zinc-400 hidden sm:inline">Step:</span>
-                <select
-                  aria-label="Filter by step type"
-                  value={selectedStepTypeFilter}
-                  onChange={(e) => setSelectedStepTypeFilter(e.target.value)}
-                  className="h-8 px-2.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-[#2a2a35] bg-white dark:bg-[#14141a] text-slate-700 dark:text-zinc-300"
-                >
-                  <option value="All">All Step Types</option>
-                  {availableStepTypes.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
+                <div className="min-w-[140px]">
+                  <Select
+                    aria-label="Filter by step type"
+                    value={selectedStepTypeFilter}
+                    onChange={(e) => setSelectedStepTypeFilter(e.target.value)}
+                    className="h-8 text-xs font-semibold"
+                  >
+                    <option value="All">All Step Types</option>
+                    {availableStepTypes.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
               </div>
             )}
           </div>
@@ -1433,7 +1449,7 @@ export function V2ClearanceQueueWorkspace() {
         statusBadge={selectedRow ? renderStatusBadge(selectedRow.status) : undefined}
         canEdit={canOperateSelectedStep && !isRowDeparted}
         isSaving={isSaving}
-        onSave={canOperateSelectedStep && !isRowDeparted ? () => saveDetailsMutation.mutate() : undefined}
+        onSave={canOperateSelectedStep && !isRowDeparted && !isLmisImportStep ? () => saveDetailsMutation.mutate() : undefined}
         saveButtonText={
           isTerminalStatus
             ? "Save Corrections"
@@ -1606,10 +1622,10 @@ export function V2ClearanceQueueWorkspace() {
                   </div>
                   <div className="space-y-1">
                     <p className="text-xs font-bold uppercase tracking-wider text-blue-900 dark:text-blue-200">
-                      Step Finalized — Data Corrections Allowed
+                      {isLmisImportStep ? "Step Finalized" : "Step Finalized — Data Corrections Allowed"}
                     </p>
                     <p className="text-xs font-medium text-blue-800 dark:text-blue-300 leading-relaxed">
-                      This clearance step is finalized (<span className="font-bold underline">{selectedRow.status}</span>). Reference numbers, amounts, and rejection remarks can be corrected and saved. To reverse the completed outcome itself, click <strong className="underline">Reopen Step</strong> above.
+                      This clearance step is finalized (<span className="font-bold underline">{selectedRow.status}</span>). {isLmisImportStep ? "Its reference and date come from the LMIS Contracts import." : "Reference numbers, amounts, and rejection remarks can be corrected and saved."} To reverse the completed outcome itself, click <strong className="underline">Reopen Step</strong> above.
                     </p>
                   </div>
                 </div>
@@ -1622,7 +1638,7 @@ export function V2ClearanceQueueWorkspace() {
                   placeholder="e.g. REF-2026-91823"
                   value={referenceNo}
                   onChange={(e) => setReferenceNo(e.target.value)}
-                  disabled={!canOperateSelectedStep || isSaving || isRowDeparted}
+                  disabled={!canOperateSelectedStep || isSaving || isRowDeparted || isLmisImportStep}
                   className="h-9 text-xs font-mono bg-white dark:bg-[#1a1a20] border-slate-200 dark:border-[#2c2c36]"
                 />
               </DrawerField>
@@ -1633,7 +1649,7 @@ export function V2ClearanceQueueWorkspace() {
                   placeholder="YYYY-MM-DD"
                   value={dateCompleted}
                   onChange={(e) => setDateCompleted(e.target.value)}
-                  disabled={!canOperateSelectedStep || isSaving || isRowDeparted}
+                  disabled={!canOperateSelectedStep || isSaving || isRowDeparted || isLmisImportStep}
                   className="h-9 text-xs bg-white dark:bg-[#1a1a20] border-slate-200 dark:border-[#2c2c36]"
                   title="Pass date to backdate or correct the recorded completion date"
                 />
@@ -1714,8 +1730,24 @@ export function V2ClearanceQueueWorkspace() {
                 </div>
               )}
 
-              {/* Action: In Progress & NOT Embassy -> Complete Step */}
+              {/* Action: In Progress & NOT Embassy -> Complete Step (LMIS Issued disabled — managed by Bulk Import) */}
               {!isTerminalStatus && selectedRow.status === "In Progress" && !isEmbassyStep && (() => {
+                const isLmisStep =
+                  selectedRow.step_type === "LMIS Clearance" ||
+                  selectedRow.step_type === "Kuwait LMIS";
+                if (isLmisStep) {
+                  return (
+                    <div className="p-3 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/50 dark:bg-emerald-950/20 text-xs text-slate-700 dark:text-zinc-300 space-y-1">
+                      <div className="font-semibold text-emerald-900 dark:text-emerald-300">
+                        LMIS Issued via Bulk Import Only
+                      </div>
+                      <p className="text-[11px] leading-relaxed">
+                        Individual completion to <strong>Issued</strong> is disabled. Use{" "}
+                        <strong>Import Issued Records from LMIS</strong> on the LMIS / Follow-up workspace to mark candidates Issued from the LMIS Contracts table.
+                      </p>
+                    </div>
+                  );
+                }
                 const isTaeshir = selectedRow.step_type === "Taeshir";
                 const isInjazPaid =
                   !isTaeshir ||
@@ -1896,13 +1928,13 @@ export function V2ClearanceQueueWorkspace() {
                       disabled={
                         !canOperateSelectedStep ||
                         isSaving ||
-                        (isSaudi && !isWakalaPaid && (!isManagerOrAdmin || !confirmUnpaidWakalaOverride))
+                        (isSaudi && !isWakalaPaid && (!isManagerOrAdmin || !confirmUnpaidWakalaOverride || !embassyOverrideReason.trim()))
                       }
                       onClick={() =>
                         submitEmbassyMutation.mutate({
                           stepName: selectedRow.name,
                           overrideReason: isSaudi && !isWakalaPaid && isManagerOrAdmin && confirmUnpaidWakalaOverride
-                            ? embassyOverrideReason.trim() || "Manager authorized override"
+                            ? embassyOverrideReason.trim()
                             : undefined,
                         })
                       }
@@ -2212,15 +2244,15 @@ export function V2ClearanceQueueWorkspace() {
               <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-300 mb-1">
                 Target Status
               </label>
-              <select
+              <Select
                 value={reopenTargetStatus}
                 onChange={(e) => setReopenTargetStatus(e.target.value as any)}
-                className="h-9 w-full px-3 text-xs bg-white dark:bg-[#1a1a20] border border-slate-200 dark:border-[#2c2c36] rounded-md font-semibold text-slate-900 dark:text-white"
+                className="h-9 text-xs font-semibold"
               >
                 <option value="In Progress">In Progress (Default)</option>
                 <option value="Pending">Pending</option>
                 {isEmbassyStep && <option value="Submitted">Submitted (At Embassy)</option>}
-              </select>
+              </Select>
             </div>
 
             <div>

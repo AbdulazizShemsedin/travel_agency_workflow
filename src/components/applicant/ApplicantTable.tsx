@@ -24,14 +24,48 @@ import {
   Ban,
   Building2,
   Edit3,
+  History,
+  RefreshCw,
+  Briefcase,
+  AlertCircle,
+  AlertTriangle,
+  Download,
+  ShieldAlert,
 } from "lucide-react";
+import {
+  SetCountryBanModal,
+  ManageCountryBanModal,
+  BanApplicantTarget,
+} from "./CountryBanModals";
+import {
+  listCountryBansV2,
+  V2CountryBanRecord,
+} from "@/lib/api/v2/applicants";
+import {
+  checkApplicantRegistrationGate,
+  checkCancelCaseGate,
+  checkCvGenerationGate,
+  checkStandardSelectionGate,
+} from "@/lib/workflow/prerequisites";
 import { V2ApplicantDetails, listApplicantsV2, listPlacementsV2, listMyClearanceStepsV2, registerApplicantV2 } from "@/lib/api/v2";
-import { cancelApplicantV2, restartApplicantV2 } from "@/lib/api/v2/applicants";
+import {
+  cancelApplicantV2,
+  restartApplicantV2,
+  restoreApplicantProcessV2,
+  getPreCancellationSnapshot,
+} from "@/lib/api/v2/applicants";
 import { sendApplicantToExtension } from "@/lib/extensionBridge";
-import { generateCvV2 } from "@/lib/api/v2/cv";
-import { recordSelectedMedicalResultV2, clearSelectedMedicalResultV2, advancePlacementV2 } from "@/lib/api/v2/placements";
+import { generateCvV2, renderCvPdfV2 } from "@/lib/api/v2/cv";
+import {
+  recordSelectedMedicalResultV2,
+  clearSelectedMedicalResultV2,
+  advancePlacementToProcessingWithMedicalSyncV2,
+  resolvePlacementDocumentReadiness,
+} from "@/lib/api/v2/placements";
 import { TicketingDepartureModal } from "@/components/applicant/TicketingDepartureModal";
 import { MuayenaPlacementModal } from "@/components/applicant/MuayenaPlacementModal";
+import { SelectForAgencyModal } from "@/components/applicant/SelectForAgencyModal";
+import { MedicalBadge } from "@/components/ui/MedicalBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -51,6 +85,8 @@ import { AssignEmployeeModal } from "./AssignEmployeeModal";
 import { SimpleSelect } from "@/components/ui/select";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { extractRoleName } from "@/lib/auth/permissions";
+import { getCalendarDaysRemaining, resolveEffectiveMedical, resolveSelectedMedicalEligibility } from "@/lib/api/v2/medical";
+import { isRoleReadOnly } from "@/lib/auth/v2Roles";
 import { cn } from "@/lib/utils";
 
 // Live backend truth: the Applicant's own `status` stays at the intake lifecycle stop
@@ -143,7 +179,8 @@ function stepStatusClass(status?: string | null): string {
 /** Days remaining from today to a target date (positive = future, negative = past) */
 function daysRemaining(targetDate?: string | null): string {
   if (!targetDate) return "—";
-  const diff = Math.floor((new Date(targetDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+  const diff = getCalendarDaysRemaining(targetDate);
+  if (diff === null) return "—";
   if (diff === 0) return "TODAY";
   if (diff > 0) return `${diff} DAYS LEFT`;
   return `${Math.abs(diff)} DAYS AGO`;
@@ -162,7 +199,8 @@ export function ApplicantTable() {
   const queryClient = useQueryClient();
   const urlFilter = searchParams?.get("status") || searchParams?.get("stage") || searchParams?.get("filter") || "";
 
-  const { authUser, can } = useAuth();
+  const { authUser, roles = [], can, isReadOnly } = useAuth();
+  const isStaffReadOnly = isReadOnly();
 
   // Derive corridor restriction from user roles
   const corridorRestriction = React.useMemo(() => {
@@ -225,19 +263,77 @@ export function ApplicantTable() {
   const [isTicketingModalOpen, setIsTicketingModalOpen] = React.useState(false);
   const [ticketingTargetPlacement, setTicketingTargetPlacement] = React.useState<any>(null);
   const [ticketingTargetApplicantName, setTicketingTargetApplicantName] = React.useState<string>("");
+  const [ticketingTargetApplicantGender, setTicketingTargetApplicantGender] = React.useState<string>("");
   const [ticketingInitialTab, setTicketingInitialTab] = React.useState<"ticket" | "reschedule" | "medical2">("ticket");
 
   // ── Muayena Placement Modal State ─────────────────────────────────────────
   const [isMuayenaModalOpen, setIsMuayenaModalOpen] = React.useState(false);
+  const [isSelectAgencyModalOpen, setIsSelectAgencyModalOpen] = React.useState(false);
+  const [selectAgencyTargetApplicant, setSelectAgencyTargetApplicant] = React.useState<any>(null);
   const [muayenaTargetApplicant, setMuayenaTargetApplicant] = React.useState<any | null>(null);
 
   const canCreateMuayena = React.useMemo(() => {
     if (!authUser?.roles) return false;
     const roleNames = authUser.roles.map(extractRoleName);
-    return roleNames.some((r) =>
-      ["admin", "manager", "system manager", "administrator", "registrar", "contract parser"].includes(r)
+    const hasAdminOrManager = roleNames.some((r) =>
+      ["admin", "manager", "system manager", "administrator"].includes(r)
     );
+    if (hasAdminOrManager) return true;
+    const isRegistrar = roleNames.includes("registrar") && !isRoleReadOnly(authUser as any, "Registrar");
+    const isContractParser = roleNames.includes("contract parser") && !isRoleReadOnly(authUser as any, "Contract Parser");
+    return isRegistrar || isContractParser;
   }, [authUser]);
+
+  // ── Country Ban Permissions & Active Bans ──────────────────────────────────
+  const isManagerOrAdmin = React.useMemo<boolean>(() => {
+    const emailOrName = (authUser?.email || authUser?.full_name || "").toLowerCase().trim();
+    if (emailOrName === "administrator") return true;
+    if (can("manageUsers")) return true;
+    if (!Array.isArray(roles)) return false;
+    return roles.some((r) => {
+      const norm = String(r).trim().toLowerCase();
+      return (
+        norm === "system manager" ||
+        norm === "administrator" ||
+        norm === "manager" ||
+        norm === "agency admin" ||
+        norm === "admin"
+      );
+    });
+  }, [authUser, roles, can]);
+
+  const canSetBan = React.useMemo<boolean>(() => {
+    if (isManagerOrAdmin) return true;
+    if (!Array.isArray(roles)) return false;
+    return roles.some((r) => {
+      const norm = String(r).trim().toLowerCase();
+      return norm === "registrar" || norm === "complaint manager" || norm === "complaints manager";
+    });
+  }, [isManagerOrAdmin, roles]);
+
+  const { data: activeBans = [], refetch: refetchActiveBans } = useQuery<V2CountryBanRecord[]>({
+    queryKey: ["v2_active_country_bans"],
+    queryFn: () => listCountryBansV2(undefined, 1),
+    staleTime: 30000,
+  });
+
+  const activeBansMap = React.useMemo(() => {
+    const map = new Map<string, V2CountryBanRecord>();
+    for (const ban of activeBans) {
+      if (ban.applicant && (ban.active === 1 || ban.active === undefined)) {
+        map.set(ban.applicant.toLowerCase().trim(), ban);
+      }
+    }
+    return map;
+  }, [activeBans]);
+
+  // Country Ban Modal States
+  const [isSetBanModalOpen, setIsSetBanModalOpen] = React.useState(false);
+  const [setBanTargetApplicant, setSetBanTargetApplicant] = React.useState<BanApplicantTarget | null>(null);
+
+  const [isManageBanModalOpen, setIsManageBanModalOpen] = React.useState(false);
+  const [manageBanTargetApplicant, setManageBanTargetApplicant] = React.useState<BanApplicantTarget | null>(null);
+  const [manageBanActiveRecord, setManageBanActiveRecord] = React.useState<V2CountryBanRecord | null>(null);
 
   // Sync stage filter if URL parameter changes
   React.useEffect(() => {
@@ -252,16 +348,19 @@ export function ApplicantTable() {
   const [assignTargetIds, setAssignTargetIds] = React.useState<string[]>([]);
   const [assignTargetNames, setAssignTargetNames] = React.useState<string[]>([]);
 
-  const { data: applicants = [], isLoading } = useQuery<V2ApplicantDetails[]>({
+  const { data: applicants = [], isLoading, refetch: refetchApplicants } = useQuery<V2ApplicantDetails[]>({
     queryKey: ["applicants"],
     queryFn: () => listApplicantsV2(),
     enabled: Boolean(authUser),
   });
 
   // Join active-placement derived fields onto each applicant row.
-  const { data: placementsData = [] } = useQuery({
+  const { data: placementsData = [], refetch: refetchPlacementsJoin } = useQuery({
     queryKey: ["applicants-placement-join"],
-    queryFn: () => listPlacementsV2(),
+    // The badge shows the case's status (a worker's own status stays "CV Generated" for the whole
+    // case), so load as many cases as one /v1 page allows: with the default 100, an older case
+    // was missing and a departed worker showed "CV Generated".
+    queryFn: () => listPlacementsV2(undefined, 500),
     enabled: Boolean(authUser),
     staleTime: 30000,
     retry: false,
@@ -274,6 +373,15 @@ export function ApplicantTable() {
     staleTime: 30000,
     retry: false,
   });
+
+  // Build placement map for quick lookup in row rendering and restore snapshot (name → placement record)
+  const placementByName = React.useMemo(() => {
+    const m = new Map<string, any>();
+    for (const p of placementsData) {
+      if (p.name) m.set(String(p.name).toLowerCase().trim(), p);
+    }
+    return m;
+  }, [placementsData]);
 
   // Inline CV generation mutation — called per-row from action button
   const generateCvMutation = useMutation({
@@ -299,10 +407,43 @@ export function ApplicantTable() {
     },
   });
 
+  // Direct CV PDF download handler for optional user download
+  const [downloadingCvId, setDownloadingCvId] = React.useState<string | null>(null);
+  const handleDownloadCvDirect = async (applicantName: string, passportNumber?: string) => {
+    try {
+      setDownloadingCvId(applicantName);
+      toast.info(`Preparing CV PDF for ${applicantName}...`);
+      const blob = await renderCvPdfV2(applicantName);
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `CV_${(passportNumber || applicantName).replace(/\s+/g, "_")}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(url);
+      toast.success("CV PDF downloaded successfully");
+    } catch (err: any) {
+      toast.error("Failed to download CV PDF", {
+        description: err?.message || "Please ensure the applicant profile has required photo and details.",
+      });
+    } finally {
+      setDownloadingCvId(null);
+    }
+  };
+
   // Inline Register Applicant mutation (Draft -> Registered)
   const [registeringApplicant, setRegisteringApplicant] = React.useState<string | null>(null);
   const registerApplicantMutation = useMutation({
     mutationFn: async (applicantName: string) => {
+      const targetApp = (applicants || []).find((a: any) => a.name === applicantName);
+      const gate = checkApplicantRegistrationGate({
+        applicant: targetApp || { status: "Draft" },
+        authUser,
+      });
+      if (!gate.allowed) {
+        throw new Error(gate.reason || "Cannot register applicant.");
+      }
       setRegisteringApplicant(applicantName);
       return registerApplicantV2(applicantName);
     },
@@ -371,12 +512,27 @@ export function ApplicantTable() {
 
   // Inline Advance to Processing mutation
   const advanceToProcessingMutation = useMutation({
-    mutationFn: async (placementName: string) => {
-      return advancePlacementV2(placementName, "Processing");
+    mutationFn: async (
+      input:
+        | string
+        | {
+            placementName: string;
+            applicant?: Record<string, unknown> | null;
+            placement?: Record<string, unknown> | null;
+          }
+    ) => {
+      const payload =
+        typeof input === "string" ? { placementName: input } : input;
+      return advancePlacementToProcessingWithMedicalSyncV2(payload);
     },
-    onSuccess: (_data, placementName) => {
+    onSuccess: (_data, input) => {
+      const placementName =
+        typeof input === "string" ? input : input.placementName;
       queryClient.invalidateQueries({ queryKey: ["applicants-placement-join"] });
       queryClient.invalidateQueries({ queryKey: ["applicants"] });
+      queryClient.invalidateQueries({ queryKey: ["placements"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-clearance-steps"] });
+      queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
       toast.success("Placement advanced to Processing.", {
         description: `Placement ${placementName} is now in the Processing stage.`,
       });
@@ -393,7 +549,19 @@ export function ApplicantTable() {
   const cancelMutation = useMutation({
     mutationFn: async () => {
       if (!cancelTargetApplicant) throw new Error("No applicant selected");
-      return cancelApplicantV2(cancelTargetApplicant.name, cancelRemarks || "Administrative cancellation");
+      const activePlc = (cancelTargetApplicant as any)._activePlacementName
+        ? placementByName.get(String((cancelTargetApplicant as any)._activePlacementName).toLowerCase().trim())
+        : null;
+      const gate = checkCancelCaseGate({
+        applicantStatus: cancelTargetApplicant.applicant_state || cancelTargetApplicant.status,
+        placementStatus: activePlc?.status,
+        reason: cancelRemarks,
+        authUser,
+      });
+      if (!gate.allowed) {
+        throw new Error(gate.reason || "Cannot cancel applicant process.");
+      }
+      return cancelApplicantV2(cancelTargetApplicant.name, cancelRemarks.trim());
     },
     onSuccess: (data) => {
       setIsCancelModalOpen(false);
@@ -406,7 +574,46 @@ export function ApplicantTable() {
     onError: (err: Error) => toast.error("Cancellation failed", { description: err.message }),
   });
 
-  // Restart Applicant modal & mutation
+  // Restore Process modal & mutation (NEW)
+  const [isRestoreModalOpen, setIsRestoreModalOpen] = React.useState(false);
+  const [restoreTargetApplicant, setRestoreTargetApplicant] = React.useState<any | null>(null);
+  const [restoreReason, setRestoreReason] = React.useState("");
+  const [restoreErrorNotice, setRestoreErrorNotice] = React.useState<string | null>(null);
+
+  const restoreSnapshot = React.useMemo(() => {
+    if (!restoreTargetApplicant) return null;
+    const plc = placementByName.get(String(restoreTargetApplicant.name).toLowerCase().trim()) ||
+      placementByName.get(String((restoreTargetApplicant as any)._activePlacementName || "").toLowerCase().trim());
+    return getPreCancellationSnapshot(restoreTargetApplicant, plc ? [plc] : []);
+  }, [restoreTargetApplicant, placementByName]);
+
+  const restoreMutation = useMutation({
+    mutationFn: async () => {
+      if (!restoreTargetApplicant) throw new Error("No applicant selected");
+      if (!restoreReason.trim()) throw new Error("A written restoration reason is required.");
+      if (restoreSnapshot?.isMedicalUnfit) {
+        throw new Error(
+          "Cannot restore process with UNFIT medical result. Please perform authorized medical re-examination/correction first."
+        );
+      }
+      return restoreApplicantProcessV2(restoreTargetApplicant.name, restoreReason.trim());
+    },
+    onSuccess: (data) => {
+      setIsRestoreModalOpen(false);
+      setRestoreTargetApplicant(null);
+      setRestoreReason("");
+      setRestoreErrorNotice(null);
+      queryClient.invalidateQueries({ queryKey: ["applicants"] });
+      queryClient.invalidateQueries({ queryKey: ["applicants-placement-join"] });
+      queryClient.invalidateQueries({ queryKey: ["placements"] });
+      toast.success(data?.message || "Applicant process successfully restored to previous state.");
+    },
+    onError: (err: any) => {
+      toast.error("Restoration failed", { description: err?.message || String(err) });
+    },
+  });
+
+  // Restart Applicant modal & mutation (EXISTING)
   const [isRestartModalOpen, setIsRestartModalOpen] = React.useState(false);
   const [restartTargetApplicant, setRestartTargetApplicant] = React.useState<any | null>(null);
   const [restartTargetStatus, setRestartTargetStatus] = React.useState<"Draft" | "Registered">("Draft");
@@ -420,7 +627,7 @@ export function ApplicantTable() {
       setRestartTargetApplicant(null);
       queryClient.invalidateQueries({ queryKey: ["applicants"] });
       queryClient.invalidateQueries({ queryKey: ["applicants-placement-join"] });
-      toast.success(data?.message || `Applicant restarted to ${restartTargetStatus}.`);
+      toast.success(data?.message || `Applicant restarted to ${restartTargetStatus} (new cycle).`);
     },
     onError: (err: Error) => toast.error("Restart failed", { description: err.message }),
   });
@@ -472,15 +679,6 @@ export function ApplicantTable() {
     return set;
   }, [clearanceStepsData]);
 
-  // Build placement map for quick lookup in row rendering (name → placement record)
-  const placementByName = React.useMemo(() => {
-    const m = new Map<string, any>();
-    for (const p of placementsData) {
-      if (p.name) m.set(String(p.name).toLowerCase().trim(), p);
-    }
-    return m;
-  }, [placementsData]);
-
   const applicantRows = React.useMemo(() => {
     if (placementsData.length === 0) return applicants;
     const byApplicant = new Map<string, any>();
@@ -490,7 +688,7 @@ export function ApplicantTable() {
       if (p.applicant) byApplicant.set(String(p.applicant).toLowerCase().trim(), p);
       if (p.name) byName.set(String(p.name).toLowerCase().trim(), p);
     }
-    return applicants.map((applicant) => {
+    const mapped = applicants.map((applicant) => {
       let plc =
         byApplicant.get(String(applicant.name || "").toLowerCase().trim()) ||
         byApplicant.get(String((applicant as any).active_placement || "").toLowerCase().trim()) ||
@@ -512,10 +710,36 @@ export function ApplicantTable() {
         ["medical_selected_status", "medical_selected_status"],
         ["medical_selected_examination_date", "medical_selected_examination_date"],
         ["medical_selected_expiry_date", "medical_selected_expiry_date"],
+        ["medical_2_status", "medical_2_status"],
+        ["medical_2_examination_date", "medical_2_examination_date"],
+        ["medical_2_date", "medical_2_date"],
+        ["medical_current", "medical_current"],
+        ["contract_file", "contract_file"],
         ["contract_file_url", "contract_file_url"],
+        ["visa_file", "visa_file"],
+        ["visa_file_url", "visa_file_url"],
+        ["visa_reference_number", "visa_reference_number"],
+        ["employment_site", "employment_site"],
+        ["contract_duration", "contract_duration"],
+        ["contract_salary_amount", "contract_salary_amount"],
+        ["contract_salary_currency", "contract_salary_currency"],
+        ["kuwait_agency_name", "kuwait_agency_name"],
+        ["kuwait_agency_license", "kuwait_agency_license"],
       ] as const;
       for (const [src, dst] of mergeKeys) {
         if ((plc as any)[src] && !(copy as any)[dst]) (copy as any)[dst] = (plc as any)[src];
+      }
+      if (!copy.destination_country && plc.destination_country) {
+        copy.destination_country = plc.destination_country;
+      }
+      if (!copy.contract_file && (plc.contract_file || (plc as any).contract_file_url)) {
+        copy.contract_file = plc.contract_file || (plc as any).contract_file_url;
+      }
+      if (!copy.contract_file_url && ((plc as any).contract_file_url || plc.contract_file)) {
+        copy.contract_file_url = (plc as any).contract_file_url || plc.contract_file;
+      }
+      if (!copy.visa_file && (plc.visa_file || (plc as any).visa_file_url)) {
+        copy.visa_file = plc.visa_file || (plc as any).visa_file_url;
       }
       if (!copy.sponsor_name && (copy.employer_name || plc.employer_name)) {
         copy.sponsor_name = copy.employer_name || plc.employer_name;
@@ -537,10 +761,31 @@ export function ApplicantTable() {
       copy.flight_outcome_date = plc.flight_outcome_date || (applicant as any).flight_outcome_date;
       copy.replacement_owed = plc.replacement_owed ?? (applicant as any).replacement_owed;
       // Store the active placement name so we can look up clearance steps per row
-        copy._activePlacementName = plc.name;
-        return copy;
-      });
-    }, [applicants, placementsData, clearedPlacementNames]);
+      copy._activePlacementName = plc.name;
+      return copy;
+    });
+
+    // Bring applicants recently changed on the top of the table
+    return mapped.sort((a, b) => {
+      const getTimestamp = (app: any): number => {
+        let maxTime = 0;
+        const candidates = [
+          app.modified,
+          (app as any).applicant_modified,
+          (app as any).placement_modified,
+          app.creation,
+        ];
+        for (const c of candidates) {
+          if (c) {
+            const t = new Date(c).getTime();
+            if (!isNaN(t) && t > maxTime) maxTime = t;
+          }
+        }
+        return maxTime;
+      };
+      return getTimestamp(b) - getTimestamp(a);
+    });
+  }, [applicants, placementsData, clearedPlacementNames]);
 
   // Dynamically discover all destination countries present across applicants
   const availableCountries = React.useMemo(() => {
@@ -909,12 +1154,28 @@ export function ApplicantTable() {
               aria-label="Filter by Destination Country"
             />
           </div>
+
+          {!isStaffReadOnly &&
+            (can("registerApplicant") || can("manageClearances") || can("manageUsers")) && (
+              <Link href="/applicants/musaned">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-9.5 px-3 rounded-lg border-emerald-700/50 dark:border-emerald-600/60 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-xs font-semibold gap-1.5 cursor-pointer"
+                  title="Open bulk multi-applicant Musaned Excel upload & extraction"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
+                  <span>Musaned Doc</span>
+                </Button>
+              </Link>
+            )}
         </div>
       </div>
 
       {/* Table Container */}
       <div data-tour="applicants-table" className="flex-1 min-h-0 flex flex-col justify-between rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0f172a] shadow-xs overflow-hidden">
-        <div className="flex-1 min-h-0 w-full max-w-full overflow-x-auto overflow-y-auto lg:overflow-hidden touch-pan-x">
+        <div className="flex-1 min-h-0 w-full max-w-full overflow-x-auto overflow-y-auto touch-pan-x">
           {/*
             Column order:
             ✓ (checkbox) | No | Name | Passport | Stage Status | Contract Date | Contract No |
@@ -1022,20 +1283,33 @@ export function ApplicantTable() {
                   const contractFileUrl =
                     (applicant as any).contract_file_url ||
                     (applicant as any).contract_doc_url ||
+                    (applicant as any).contract_file ||
                     null;
-                  const hasContract = Boolean(contractNo || contractFileUrl);
 
-                  const medicalStatus = (applicant as any).medical_selected_status || null;
-                  const examDate = (applicant as any).medical_selected_examination_date || null;
-                  const examExpiry = (applicant as any).medical_selected_expiry_date || null;
-
-                  // Clearance steps for this applicant's active placement
+                  // Active placement reference
                   const plcName = String(
                     (applicant as any)._activePlacementName ||
                     (applicant as any).active_placement ||
                     ""
                   ).toLowerCase().trim();
+                  const plcRecord = plcName ? placementByName.get(plcName) : undefined;
                   const clrSteps = plcName ? (clearanceByPlacement.get(plcName) || {}) : {};
+
+                  const docReadiness = resolvePlacementDocumentReadiness(applicant, plcRecord);
+                  const isKuwaitRow = docReadiness.isKuwait;
+                  const hasContract = docReadiness.hasContract;
+                  const hasKuwaitVisa = docReadiness.hasKuwaitVisa;
+                  const hasRequiredPlacementDoc = docReadiness.hasRequiredDocument;
+
+                  // Authoritative hierarchical medical resolution & Selected -> Processing gate check
+                  const effectiveMedical = resolveEffectiveMedical(applicant, plcRecord);
+                  const selectedMedicalEligibility = resolveSelectedMedicalEligibility(applicant, plcRecord);
+                  const medicalStatus = effectiveMedical.status;
+                  const examDate = effectiveMedical.examDate;
+                  const examExpiry = effectiveMedical.expiryDate;
+
+                  // Check if Selected medical gate is satisfied (Selected FIT or unexpired Registration FIT with expiry >= today)
+                  const isMedicalFit = selectedMedicalEligibility.isEligible;
 
                   const teshirStatus = (clrSteps as any).teshir?.status || null;
                   const injazStatus = (clrSteps as any).injaz?.status || null;
@@ -1049,13 +1323,21 @@ export function ApplicantTable() {
                     (clrSteps as any).embassy?.appointment_date ||
                     null;
 
-                  // Medical status colour
+                  // Medical status colour & styling
                   const medicalClass =
-                    medicalStatus === "FIT"
-                      ? "text-emerald-700 dark:text-emerald-400 font-bold"
-                      : medicalStatus === "UNFIT"
+                    effectiveMedical.rawStatus === "FIT"
+                      ? effectiveMedical.isExpired
+                        ? "text-amber-700 dark:text-amber-400 font-bold"
+                        : "text-emerald-700 dark:text-emerald-400 font-bold"
+                      : effectiveMedical.rawStatus === "UNFIT"
                       ? "text-rose-600 dark:text-rose-400 font-bold"
+                      : effectiveMedical.rawStatus === "Pending"
+                      ? "text-blue-600 dark:text-blue-400 font-semibold"
                       : "text-slate-400";
+
+                  // Country Ban resolution
+                  const activeBan = activeBansMap.get(applicant.name.toLowerCase().trim()) || null;
+                  const isBanned = Boolean(activeBan);
 
                   return (
                     <tr
@@ -1110,6 +1392,15 @@ export function ApplicantTable() {
                                 M
                               </span>
                             )}
+                            {isBanned && (
+                              <span
+                                className="px-1.5 py-0.2 rounded text-[8.5px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300 border border-rose-300 dark:border-rose-800 shrink-0 flex items-center gap-0.5"
+                                title={`Active Country Ban for ${activeBan?.country || "restricted destination"}`}
+                              >
+                                <ShieldAlert className="h-2.5 w-2.5 text-rose-600" />
+                                Banned
+                              </span>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -1122,7 +1413,7 @@ export function ApplicantTable() {
                       {/* Col 5: Stage Status */}
                       <td className="px-1.5 py-2 xl:py-2.5 text-center truncate border-r border-slate-100 dark:border-[#1e1e26]">
                         <Badge variant={badge.variant} dotColor={badge.dotColor} className={cn("py-0.5 px-2 text-[9.5px] xl:text-[10px] font-semibold inline-block max-w-full leading-tight", badge.className)}>
-                          {stage === "Processing" ? "Processing (LMIS / Teashir)" : stage}
+                          {stage === "Processing" ? (isKuwaitRow ? "Processing (LMIS / Telesign)" : "Processing (LMIS / Teashir)") : stage}
                         </Badge>
                       </td>
 
@@ -1153,7 +1444,14 @@ export function ApplicantTable() {
                       </td>
 
                       {/* Medical Status */}
-                      <td className="px-1 py-2 xl:py-2.5 text-center text-xs xl:text-[12px] truncate border-r border-slate-100 dark:border-[#1e1e26]">
+                      <td
+                        className="px-1 py-2 xl:py-2.5 text-center text-xs xl:text-[12px] truncate border-r border-slate-100 dark:border-[#1e1e26]"
+                        title={
+                          stage === "Selected"
+                            ? `${selectedMedicalEligibility.summaryTitle}: ${selectedMedicalEligibility.summaryDetail}`
+                            : undefined
+                        }
+                      >
                         <span className={medicalClass}>
                           {medicalStatus || "—"}
                         </span>
@@ -1176,7 +1474,7 @@ export function ApplicantTable() {
                           <span
                             className={cn(
                               "font-semibold text-[10.5px] xl:text-[11px]",
-                              new Date(examExpiry) > new Date()
+                              (getCalendarDaysRemaining(examExpiry) ?? -1) >= 0
                                 ? "text-emerald-700 dark:text-emerald-400"
                                 : "text-rose-600 dark:text-rose-400"
                             )}
@@ -1224,15 +1522,19 @@ export function ApplicantTable() {
                         className="px-1.5 py-2 xl:py-2.5 text-right truncate"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <div className="flex items-center justify-end gap-1 truncate">
+                        {/* Wrap, never clip: with justify-end a clipped row hid its first buttons under the date cell. */}
+                        <div className="flex flex-wrap items-center justify-end gap-1">
                           {/* Stage: Draft — Register Applicant */}
-                          {stage === "Draft" && (
+                          {stage === "Draft" && can("registerApplicant") && (
                             <button
                               type="button"
-                              disabled={registerApplicantMutation.isPending && registeringApplicant === applicant.name}
+                              disabled={
+                                (registerApplicantMutation.isPending && registeringApplicant === applicant.name) ||
+                                !checkApplicantRegistrationGate({ applicant, authUser }).allowed
+                              }
                               onClick={() => registerApplicantMutation.mutate(applicant.name)}
                               className="hidden 2xl:inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold text-emerald-950 dark:text-emerald-200 bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950/80 dark:hover:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 transition cursor-pointer shadow-2xs disabled:opacity-60 disabled:cursor-not-allowed"
-                              title="Register this applicant"
+                              title={checkApplicantRegistrationGate({ applicant, authUser }).reason || "Register this applicant"}
                             >
                               {registerApplicantMutation.isPending && registeringApplicant === applicant.name ? (
                                 <Loader2 className="h-2.5 w-2.5 animate-spin text-emerald-700" />
@@ -1240,28 +1542,6 @@ export function ApplicantTable() {
                                 <CheckCircle2 className="h-2.5 w-2.5 text-emerald-700 dark:text-emerald-400" />
                               )}
                               <span>Register</span>
-                            </button>
-                          )}
-
-                          {/* Muayena Track — Create Muayena Placement */}
-                          {Boolean(
-                            (applicant.entry_track === "Muayena" || applicant.applicant_type === "Muayena" || Boolean((applicant as any).is_muayena)) &&
-                            !(applicant as any)._activePlacementName &&
-                            canCreateMuayena &&
-                            (stage === "Draft" || stage === "Registered")
-                          ) && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setMuayenaTargetApplicant(applicant);
-                                setIsMuayenaModalOpen(true);
-                              }}
-                              className="hidden 2xl:inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold text-emerald-950 dark:text-emerald-200 bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950/80 dark:hover:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 transition cursor-pointer shadow-2xs"
-                              title="Create Muayena Placement directly with foreign agency"
-                            >
-                              <Building2 className="h-2.5 w-2.5 text-emerald-700 dark:text-emerald-400" />
-                              <span>Muayena</span>
                             </button>
                           )}
 
@@ -1310,31 +1590,36 @@ export function ApplicantTable() {
                               Boolean((applicant as any).is_muayena)
                             ) && (
                             <Link
-                              href={`/applicants/${encodeURIComponent(applicant.name)}/cv?download=1`}
+                              href={`/applicants/${encodeURIComponent(applicant.name)}/cv`}
                               onClick={(e) => e.stopPropagation()}
                               className="hidden 2xl:inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold text-teal-950 dark:text-teal-200 bg-teal-100 hover:bg-teal-200 dark:bg-teal-950/80 dark:hover:bg-teal-900 border border-teal-300 dark:border-teal-700 transition cursor-pointer shadow-2xs"
-                              title="View or download CV"
+                              title="View CV"
                             >
                               <FileText className="h-2.5 w-2.5 text-teal-700 dark:text-teal-400" />
                               <span>View CV</span>
                             </Link>
                           )}
 
-                          {/* View Contract / Contract Doc — directly on table for stages Selected and onwards */}
-                          {["Selected", "Processing", "Stamped", "Ticketed", "Departed"].includes(stage) && (
+                          {/* View Existing Contract / Kuwait eVisa — view-only link when placement doc exists; upload stays in placement/detail workflows */}
+                          {["Selected", "Processing", "Stamped", "Ticketed", "Departed"].includes(stage) &&
+                            (hasContract || hasKuwaitVisa) && (
                             <Link
                               href={`/applicants/${encodeURIComponent(applicant.name)}/contractor-doc`}
                               onClick={(e) => e.stopPropagation()}
                               className="hidden 2xl:inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold text-amber-950 dark:text-amber-200 bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/80 dark:hover:bg-amber-900 border border-amber-300 dark:border-amber-700 transition cursor-pointer shadow-2xs"
-                              title={hasContract ? "View signed bilateral employment contract" : "Generate/Upload bilateral contract"}
+                              title={
+                                hasContract
+                                  ? "View signed bilateral employment contract"
+                                  : "View Kuwait eVisa & placement documents"
+                              }
                             >
                               <FileText className="h-2.5 w-2.5 text-amber-700 dark:text-amber-400" />
-                              <span>{hasContract ? "Contract" : "Doc"}</span>
+                              <span>{hasContract ? "Contract" : "eVisa"}</span>
                             </Link>
                           )}
 
-                          {/* Record Medical — Selected stage, opens inline modal only if NOT yet recorded */}
-                          {stage === "Selected" && (applicant as any)._activePlacementName && (!medicalStatus || (medicalStatus !== "FIT" && medicalStatus !== "UNFIT")) && (
+                          {/* Record Medical — Selected stage, opens inline modal only if no valid FIT/UNFIT result covers Selected stage */}
+                          {stage === "Selected" && (applicant as any)._activePlacementName && can("manageMedical") && !isMedicalFit && medicalStatus !== "UNFIT" && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1342,29 +1627,37 @@ export function ApplicantTable() {
                                 setMedicalTargetPlacementName((applicant as any)._activePlacementName);
                                 setMedicalTargetApplicantName(applicant.full_name || applicant.name);
                                 setMed1Status("FIT");
-                                setMed1Date(examDate || "");
-                                setMed1Expiry("");
+                                setMed1Date(plcRecord?.medical_selected_examination_date || examDate || new Date().toISOString().split("T")[0]);
+                                setMed1Expiry(plcRecord?.medical_selected_expiry_date || examExpiry || "");
                                 setIsMedicalModalOpen(true);
                               }}
                               className="hidden 2xl:inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold border transition cursor-pointer shadow-2xs text-rose-800 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border-rose-300 dark:border-rose-700"
-                              title="Record Medical Status (FIT / UNFIT)"
+                              title={selectedMedicalEligibility.summaryDetail || "Record Medical Status (FIT / UNFIT)"}
                             >
                               <HeartPulse className="h-2.5 w-2.5 text-rose-500" />
                               <span>Medical</span>
                             </button>
                           )}
 
-                          {/* Advance to Processing — Selected stage with contract + FIT medical */}
-                          {stage === "Selected" && (applicant as any)._activePlacementName && hasContract && medicalStatus === "FIT" && (
+                          {/* Advance to Processing — Selected stage with contract or Kuwait eVisa + valid FIT medical */}
+                          {stage === "Selected" && (applicant as any)._activePlacementName && hasRequiredPlacementDoc && isMedicalFit && !isStaffReadOnly && (
                             <button
                               type="button"
                               disabled={advanceToProcessingMutation.isPending}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                advanceToProcessingMutation.mutate((applicant as any)._activePlacementName);
+                                advanceToProcessingMutation.mutate({
+                                  placementName: (applicant as any)._activePlacementName,
+                                  applicant,
+                                  placement: plcRecord,
+                                });
                               }}
                               className="hidden 2xl:inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold text-blue-950 dark:text-blue-200 bg-blue-100 hover:bg-blue-200 dark:bg-blue-950/80 dark:hover:bg-blue-900 border border-blue-300 dark:border-blue-700 transition cursor-pointer shadow-2xs disabled:opacity-60 disabled:cursor-not-allowed"
-                              title="Advance this placement to Processing stage"
+                              title={
+                                selectedMedicalEligibility.coveredByRegistrationMedical
+                                  ? `Proceed to Processing (${selectedMedicalEligibility.summaryTitle}: ${selectedMedicalEligibility.summaryDetail})`
+                                  : "Proceed to Processing stage"
+                              }
                             >
                               {advanceToProcessingMutation.isPending ? (
                                 <Loader2 className="h-2.5 w-2.5 animate-spin text-blue-600" />
@@ -1375,8 +1668,8 @@ export function ApplicantTable() {
                             </button>
                           )}
 
-                          {/* Stage 8: Ticketed — Reschedule Flight */}
-                          {stage === "Ticketed" && (applicant as any)._activePlacementName && (
+                          {/* Stage: Stamped — Record Flight Ticket */}
+                          {stage === "Stamped" && (applicant as any)._activePlacementName && (can("manageTicketing") || can("createTicket")) && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1386,6 +1679,30 @@ export function ApplicantTable() {
                                   : null;
                                 setTicketingTargetPlacement(plc || null);
                                 setTicketingTargetApplicantName(applicant.full_name || applicant.name);
+setTicketingTargetApplicantGender(applicant.gender || "");
+                                setTicketingInitialTab("ticket");
+                                setIsTicketingModalOpen(true);
+                              }}
+                              className="hidden 2xl:inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold text-indigo-950 dark:text-indigo-200 bg-indigo-100 hover:bg-indigo-200 dark:bg-indigo-950/80 dark:hover:bg-indigo-900 border border-indigo-300 dark:border-indigo-700 transition cursor-pointer shadow-2xs"
+                              title="Record flight ticket details (moves to Ticketed)"
+                            >
+                              <Ticket className="h-2.5 w-2.5 text-indigo-700 dark:text-indigo-400" />
+                              <span>Ticket</span>
+                            </button>
+                          )}
+
+                          {/* Stage 8: Ticketed — Reschedule Flight */}
+                          {stage === "Ticketed" && (applicant as any)._activePlacementName && (can("manageTicketing") || can("createTicket")) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const plc = (applicant as any)._activePlacementName
+                                  ? placementByName.get(String((applicant as any)._activePlacementName).toLowerCase().trim())
+                                  : null;
+                                setTicketingTargetPlacement(plc || null);
+                                setTicketingTargetApplicantName(applicant.full_name || applicant.name);
+setTicketingTargetApplicantGender(applicant.gender || "");
                                 setTicketingInitialTab("reschedule");
                                 setIsTicketingModalOpen(true);
                               }}
@@ -1398,7 +1715,7 @@ export function ApplicantTable() {
                           )}
 
                           {/* Stage 8: Ticketed — Medical 2 & Depart */}
-                          {stage === "Ticketed" && (applicant as any)._activePlacementName && (
+                          {stage === "Ticketed" && (applicant as any)._activePlacementName && (can("manageTicketing") || can("createDeparture") || can("manageMedical")) && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1407,6 +1724,7 @@ export function ApplicantTable() {
                                   : null;
                                 setTicketingTargetPlacement(plc || null);
                                 setTicketingTargetApplicantName(applicant.full_name || applicant.name);
+setTicketingTargetApplicantGender(applicant.gender || "");
                                 setTicketingInitialTab("medical2");
                                 setIsTicketingModalOpen(true);
                               }}
@@ -1419,7 +1737,7 @@ export function ApplicantTable() {
                           )}
 
                           {/* Stage: Departed with International return — Send Again */}
-                          {stage === "Departed" && (applicant as any).flight_outcome === "International return" && (
+                          {stage === "Departed" && (applicant as any).flight_outcome === "International return" && can("registerApplicant") && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1433,6 +1751,24 @@ export function ApplicantTable() {
                             >
                               <RotateCcw className="h-2.5 w-2.5 text-emerald-700 dark:text-emerald-400" />
                               <span>Send Again</span>
+                            </button>
+                          )}
+
+                          {/* Dedicated Country Ban Action (When Banned) */}
+                          {isBanned && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setManageBanTargetApplicant(applicant as any);
+                                setManageBanActiveRecord(activeBan || null);
+                                setIsManageBanModalOpen(true);
+                              }}
+                              className="inline-flex items-center gap-0.5 h-5 px-1.5 rounded text-[9.5px] font-bold text-rose-950 dark:text-rose-200 bg-rose-100 hover:bg-rose-200 dark:bg-rose-950/80 dark:hover:bg-rose-900 border border-rose-300 dark:border-rose-700 transition cursor-pointer shadow-2xs"
+                              title={`Manage country ban details and exception requests for ${activeBan?.country || "restricted destination"}`}
+                            >
+                              <ShieldAlert className="h-2.5 w-2.5 text-rose-700 dark:text-rose-400" />
+                              <span>Manage Ban</span>
                             </button>
                           )}
 
@@ -1466,15 +1802,19 @@ export function ApplicantTable() {
                                 )}
 
                                 {/* Register Applicant (Draft stage) */}
-                                {stage === "Draft" && (
+                                {stage === "Draft" && can("registerApplicant") && (
                                   <button
                                     type="button"
-                                    disabled={registerApplicantMutation.isPending && registeringApplicant === applicant.name}
+                                    disabled={
+                                      (registerApplicantMutation.isPending && registeringApplicant === applicant.name) ||
+                                      !checkApplicantRegistrationGate({ applicant, authUser }).allowed
+                                    }
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       registerApplicantMutation.mutate(applicant.name);
                                     }}
-                                    className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition disabled:opacity-60 cursor-pointer"
+                                    className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition disabled:opacity-60 cursor-pointer disabled:cursor-not-allowed"
+                                    title={checkApplicantRegistrationGate({ applicant, authUser }).reason || "Register applicant"}
                                   >
                                     {registerApplicantMutation.isPending && registeringApplicant === applicant.name ? (
                                       <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
@@ -1518,56 +1858,88 @@ export function ApplicantTable() {
                                   </button>
                                 )}
 
-                                {/* View CV (T9: table CV buttons open with ?download=1) */}
-                                {(cvGeneratedSet.has(applicant.name) || !["Draft", "Registered", "Cancelled"].includes(stage) || applicant.cv_attachment || applicant.cv_file) && (
-                                  <Link
-                                    href={`/applicants/${encodeURIComponent(applicant.name)}/cv?download=1`}
-                                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-slate-700 dark:text-zinc-200 hover:bg-teal-50 hover:text-teal-700 dark:hover:bg-teal-950/40 dark:hover:text-teal-300 transition"
-                                  >
-                                    <FileText className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
-                                    <span>View / Download CV</span>
-                                  </Link>
+                                {/* View CV & Optional Download CV (Standard track only) */}
+                                {(cvGeneratedSet.has(applicant.name) || !["Draft", "Registered", "Cancelled"].includes(stage) || applicant.cv_attachment || applicant.cv_file) &&
+                                  !(
+                                    applicant.entry_track === "Muayena" ||
+                                    applicant.applicant_type === "Muayena" ||
+                                    Boolean((applicant as any).is_muayena)
+                                  ) && (
+                                  <>
+                                    <Link
+                                      href={`/applicants/${encodeURIComponent(applicant.name)}/cv`}
+                                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-slate-700 dark:text-zinc-200 hover:bg-teal-50 hover:text-teal-700 dark:hover:bg-teal-950/40 dark:hover:text-teal-300 transition"
+                                    >
+                                      <FileText className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+                                      <span>View CV</span>
+                                    </Link>
+                                    <button
+                                      type="button"
+                                      disabled={downloadingCvId === applicant.name}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleDownloadCvDirect(applicant.name, applicant.passport_number);
+                                      }}
+                                      className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-slate-700 dark:text-zinc-200 hover:bg-teal-50 hover:text-teal-700 dark:hover:bg-teal-950/40 dark:hover:text-teal-300 transition cursor-pointer disabled:opacity-50"
+                                    >
+                                      {downloadingCvId === applicant.name ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-600" />
+                                      ) : (
+                                        <Download className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+                                      )}
+                                      <span>{downloadingCvId === applicant.name ? "Downloading CV..." : "Download CV"}</span>
+                                    </button>
+                                  </>
                                 )}
 
-                                {/* View Contract / Contract Doc */}
-                                {["Selected", "Processing", "Stamped", "Ticketed", "Departed"].includes(stage) && (
+                                {/* View Existing Contract / Kuwait eVisa (only when placement doc already exists; never obsolete Contract Doc) */}
+                                {["Selected", "Processing", "Stamped", "Ticketed", "Departed"].includes(stage) &&
+                                  (hasContract || hasKuwaitVisa) && (
                                   <Link
                                     href={`/applicants/${encodeURIComponent(applicant.name)}/contractor-doc`}
                                     className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-slate-700 dark:text-zinc-200 hover:bg-amber-50 hover:text-amber-700 dark:hover:bg-amber-950/40 dark:hover:text-amber-300 transition"
                                   >
                                     <FileText className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-                                    <span>{hasContract ? "View Contract" : "Contract Doc"}</span>
+                                    <span>{hasContract ? "View Contract" : "View eVisa"}</span>
                                   </Link>
                                 )}
 
-                                {/* Record Medical (Selected stage) */}
-                                {stage === "Selected" && (applicant as any)._activePlacementName && (!medicalStatus || (medicalStatus !== "FIT" && medicalStatus !== "UNFIT")) && (
+                                {/* Record / Update Medical (Selected stage) */}
+                                {stage === "Selected" && (applicant as any)._activePlacementName && can("manageMedical") && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setMedicalTargetPlacementName((applicant as any)._activePlacementName);
                                       setMedicalTargetApplicantName(applicant.full_name || applicant.name);
-                                      setMed1Status("FIT");
-                                      setMed1Date(examDate || "");
-                                      setMed1Expiry("");
+                                      setMed1Status(plcRecord?.medical_selected_status === "UNFIT" ? "UNFIT" : "FIT");
+                                      setMed1Date(plcRecord?.medical_selected_examination_date || examDate || new Date().toISOString().split("T")[0]);
+                                      setMed1Expiry(plcRecord?.medical_selected_expiry_date || examExpiry || "");
                                       setIsMedicalModalOpen(true);
                                     }}
                                     className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer"
                                   >
                                     <HeartPulse className="h-3.5 w-3.5 text-rose-500" />
-                                    <span>Record Medical (FIT/UNFIT)</span>
+                                    <span>
+                                      {isMedicalFit || medicalStatus === "UNFIT"
+                                        ? "Update Medical (FIT/UNFIT)"
+                                        : "Record Medical (FIT/UNFIT)"}
+                                    </span>
                                   </button>
                                 )}
 
                                 {/* Advance to Processing (Selected stage) */}
-                                {stage === "Selected" && (applicant as any)._activePlacementName && hasContract && medicalStatus === "FIT" && (
+                                {stage === "Selected" && (applicant as any)._activePlacementName && hasRequiredPlacementDoc && isMedicalFit && !isStaffReadOnly && (
                                   <button
                                     type="button"
                                     disabled={advanceToProcessingMutation.isPending}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      advanceToProcessingMutation.mutate((applicant as any)._activePlacementName);
+                                      advanceToProcessingMutation.mutate({
+                                        placementName: (applicant as any)._activePlacementName,
+                                        applicant,
+                                        placement: plcRecord,
+                                      });
                                     }}
                                     className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition disabled:opacity-60 cursor-pointer"
                                   >
@@ -1580,8 +1952,30 @@ export function ApplicantTable() {
                                   </button>
                                 )}
 
-                                {/* Assign Staff */}
-                                {can("manageUsers") && (
+                                {/* Record Flight Ticket (Stamped stage) */}
+                                {stage === "Stamped" && (applicant as any)._activePlacementName && (can("manageTicketing") || can("createTicket")) && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      const plc = (applicant as any)._activePlacementName
+                                        ? placementByName.get(String((applicant as any)._activePlacementName).toLowerCase().trim())
+                                        : null;
+                                      setTicketingTargetPlacement(plc || null);
+                                      setTicketingTargetApplicantName(applicant.full_name || applicant.name);
+setTicketingTargetApplicantGender(applicant.gender || "");
+                                      setTicketingInitialTab("ticket");
+                                      setIsTicketingModalOpen(true);
+                                    }}
+                                    className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition cursor-pointer"
+                                  >
+                                    <Ticket className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                                    <span>Record Flight Ticket</span>
+                                  </button>
+                                )}
+
+                                {/* Assign Staff (hidden on Draft rows) */}
+                                {can("manageUsers") && stage !== "Draft" && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -1595,28 +1989,37 @@ export function ApplicantTable() {
                                   </button>
                                 )}
 
-                                {/* Create Muayena Placement */}
+                                {/* Select for an Agency (Staff direct selection requires CV Generated on Standard track) */}
                                 {Boolean(
-                                  (applicant.entry_track === "Muayena" || applicant.applicant_type === "Muayena" || Boolean((applicant as any).is_muayena)) &&
-                                  !(applicant as any)._activePlacementName &&
-                                  canCreateMuayena
+                                  roles.some((r) =>
+                                    ["Admin", "Manager", "System Manager", "Administrator"].includes(r)
+                                  ) &&
+                                  checkStandardSelectionGate({
+                                    applicant: {
+                                      ...applicant,
+                                      status: stage,
+                                      applicant_state: stage,
+                                      active_placement: (applicant as any)._activePlacementName || applicant.active_placement,
+                                    },
+                                    authUser,
+                                  }).allowed
                                 ) && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      setMuayenaTargetApplicant(applicant);
-                                      setIsMuayenaModalOpen(true);
+                                      setSelectAgencyTargetApplicant(applicant);
+                                      setIsSelectAgencyModalOpen(true);
                                     }}
-                                    className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition"
+                                    className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition cursor-pointer"
                                   >
-                                    <Building2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                                    <span>Create Muayena Placement</span>
+                                    <Building2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                                    <span>Select for an Agency</span>
                                   </button>
                                 )}
 
                                 {/* Reschedule Flight */}
-                                {stage === "Ticketed" && (applicant as any)._activePlacementName && (
+                                {stage === "Ticketed" && (applicant as any)._activePlacementName && (can("manageTicketing") || can("createTicket")) && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -1626,6 +2029,7 @@ export function ApplicantTable() {
                                         : null;
                                       setTicketingTargetPlacement(plc || null);
                                       setTicketingTargetApplicantName(applicant.full_name || applicant.name);
+setTicketingTargetApplicantGender(applicant.gender || "");
                                       setTicketingInitialTab("reschedule");
                                       setIsTicketingModalOpen(true);
                                     }}
@@ -1637,7 +2041,7 @@ export function ApplicantTable() {
                                 )}
 
                                 {/* Verify Medical 2 & Depart */}
-                                {stage === "Ticketed" && (applicant as any)._activePlacementName && (
+                                {stage === "Ticketed" && (applicant as any)._activePlacementName && (can("manageTicketing") || can("createDeparture") || can("manageMedical")) && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -1647,6 +2051,7 @@ export function ApplicantTable() {
                                         : null;
                                       setTicketingTargetPlacement(plc || null);
                                       setTicketingTargetApplicantName(applicant.full_name || applicant.name);
+setTicketingTargetApplicantGender(applicant.gender || "");
                                       setTicketingInitialTab("medical2");
                                       setIsTicketingModalOpen(true);
                                     }}
@@ -1679,38 +2084,97 @@ export function ApplicantTable() {
                                   <span>Send to Extension</span>
                                 </button>
 
+                                {/* Dedicated Country Ban Action */}
+                                {(
+                                  isBanned ? (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setManageBanTargetApplicant(applicant as any);
+                                        setManageBanActiveRecord(activeBan || null);
+                                        setIsManageBanModalOpen(true);
+                                      }}
+                                      className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer font-semibold"
+                                    >
+                                      <ShieldAlert className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
+                                      <span>Manage Ban</span>
+                                      <span className="ml-auto text-[9px] font-mono px-1.5 py-0.2 bg-rose-100 dark:bg-rose-950/80 border border-rose-300 dark:border-rose-800 rounded text-rose-800 dark:text-rose-300 font-bold">
+                                        Active
+                                      </span>
+                                    </button>
+                                  ) : canSetBan ? (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setSetBanTargetApplicant(applicant as any);
+                                        setIsSetBanModalOpen(true);
+                                      }}
+                                      className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-slate-700 dark:text-zinc-200 hover:bg-rose-50 hover:text-rose-700 dark:hover:bg-rose-950/40 dark:hover:text-rose-300 transition cursor-pointer"
+                                    >
+                                      <ShieldAlert className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                                      <span>Impose Country Ban</span>
+                                    </button>
+                                  ) : null
+                                )}
+
                                 <div className="h-px bg-slate-100 dark:bg-[#252530] my-1" />
 
-                                {/* Cancel Process / Restore Applicant */}
+                                {/* Cancel Process / Restore Applicant / Restart */}
                                 {applicant.applicant_state === "Cancelled" || stage === "Cancelled" ? (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setRestartTargetApplicant(applicant);
-                                      setRestartTargetStatus("Draft");
-                                      setIsRestartModalOpen(true);
-                                    }}
-                                    className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition"
-                                  >
-                                    <RotateCcw className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                                    <span>Restore Applicant</span>
-                                  </button>
+                                  can("registerApplicant") ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setRestoreTargetApplicant(applicant);
+                                          setRestoreReason("");
+                                          setRestoreErrorNotice(null);
+                                          setIsRestoreModalOpen(true);
+                                        }}
+                                        className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition cursor-pointer"
+                                      >
+                                        <History className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                                        <span>Restore Previous Process</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setRestartTargetApplicant(applicant);
+                                          setRestartTargetStatus("Draft");
+                                          setIsRestartModalOpen(true);
+                                        }}
+                                        className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                                      >
+                                        <RefreshCw className="h-3.5 w-3.5 text-slate-500" />
+                                        <span>Restart as New Attempt</span>
+                                      </button>
+                                    </>
+                                  ) : null
                                 ) : stage === "Departed" && (applicant as any).flight_outcome === "International return" ? (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setRestartTargetApplicant(applicant);
-                                      setRestartTargetStatus("Draft");
-                                      setIsRestartModalOpen(true);
-                                    }}
-                                    className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition"
-                                  >
-                                    <RotateCcw className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                                    <span>Send Again (Restart)</span>
-                                  </button>
-                                ) : (
+                                  can("registerApplicant") ? (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setRestartTargetApplicant(applicant);
+                                        setRestartTargetStatus("Draft");
+                                        setIsRestartModalOpen(true);
+                                      }}
+                                      className="flex items-center gap-2 w-full text-left px-2.5 py-1.5 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition"
+                                    >
+                                      <RefreshCw className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                                      <span>Send Again (Restart)</span>
+                                    </button>
+                                  ) : null
+                                ) : checkCancelCaseGate({
+                                    applicantStatus: applicant.applicant_state || applicant.status || stage,
+                                    placementStatus: plcRecord?.status || (stage === "Departed" ? "Departed" : undefined),
+                                    authUser,
+                                  }).allowed ? (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -1724,7 +2188,7 @@ export function ApplicantTable() {
                                     <Ban className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
                                     <span>Cancel Process</span>
                                   </button>
-                                )}
+                                ) : null}
                               </div>
                             </PopoverContent>
                           </Popover>
@@ -1757,7 +2221,7 @@ export function ApplicantTable() {
               <span className="text-xs text-slate-500 dark:text-zinc-400 font-medium mr-1">
                 Show:
               </span>
-              {[10, 15, 25, 50].map((size) => {
+              {[10, 15, 25, 50, 100].map((size) => {
                 const isCurrent = pageSize === size;
                 return (
                   <button
@@ -1943,6 +2407,7 @@ export function ApplicantTable() {
         onClose={() => setIsTicketingModalOpen(false)}
         placement={ticketingTargetPlacement}
         applicantName={ticketingTargetApplicantName}
+        applicantGender={ticketingTargetApplicantGender}
         initialTab={ticketingInitialTab}
         onSuccess={() => {
           queryClient.invalidateQueries({ queryKey: ["applicants"] });
@@ -1986,7 +2451,7 @@ export function ApplicantTable() {
             <Button
               size="sm"
               className="bg-rose-600 hover:bg-rose-700 text-white"
-              disabled={cancelMutation.isPending}
+              disabled={cancelMutation.isPending || !cancelRemarks.trim()}
               onClick={() => cancelMutation.mutate()}
             >
               {cancelMutation.isPending ? (
@@ -1999,16 +2464,156 @@ export function ApplicantTable() {
         </DialogContent>
       </Dialog>
 
-      {/* Restart / Restore Applicant Modal */}
-      <Dialog open={isRestartModalOpen} onOpenChange={(open) => { if (!open) setIsRestartModalOpen(false); }}>
-        <DialogContent className="max-w-md">
+      {/* Restore Previous Process Modal (NEW) */}
+      <Dialog open={isRestoreModalOpen} onOpenChange={(open) => { if (!open) { setIsRestoreModalOpen(false); setRestoreErrorNotice(null); } }}>
+        <DialogContent className="max-w-lg bg-white dark:bg-[#121216] border-slate-200 dark:border-[#222227]">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-emerald-700">
-              <RotateCcw className="h-4 w-4" />
-              Restore Cancelled Applicant
+            <DialogTitle className="flex items-center gap-2 text-emerald-800 dark:text-emerald-400">
+              <History className="h-5 w-5" />
+              Restore Previous Process
             </DialogTitle>
-            <DialogDescription className="text-xs">
-              Restart recruitment process for <strong>{restartTargetApplicant?.full_name || restartTargetApplicant?.name}</strong>.
+            <DialogDescription className="text-xs text-slate-500 dark:text-zinc-400">
+              Restores this cancelled workflow back to its exact pre-cancellation operational state in the current cycle.
+              Completed clearance steps and existing attachments are preserved without incrementing cycle number or duplicating records.
+            </DialogDescription>
+          </DialogHeader>
+
+          {/* Pre-Cancellation Workflow Snapshot Card */}
+          {restoreSnapshot && (
+            <div className="rounded-xl border border-slate-200 dark:border-[#252530] bg-slate-50/80 dark:bg-[#17171d] p-3.5 space-y-2 text-xs">
+              <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-[#22222a] pb-2">
+                <span className="font-bold text-slate-800 dark:text-zinc-200 flex items-center gap-1.5">
+                  <Briefcase className="h-3.5 w-3.5 text-emerald-600" />
+                  Pre-Cancellation Snapshot
+                </span>
+                <Badge variant="outline" className="text-[10px] font-mono">
+                  Cycle {restoreSnapshot.cycleNumber} (Preserved)
+                </Badge>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-[11px] pt-1">
+                <div>
+                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Prev. Applicant Stage</span>
+                  <span className="font-bold text-slate-800 dark:text-zinc-100">{restoreSnapshot.previousApplicantStage}</span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Prev. Case Status</span>
+                  <span className="font-bold text-slate-800 dark:text-zinc-100">{restoreSnapshot.previousPlacementStatus}</span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Assigned Agency</span>
+                  <span className="font-medium text-slate-700 dark:text-zinc-300">{restoreSnapshot.contractorName || "None"}</span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Destination Country</span>
+                  <span className="font-medium text-slate-700 dark:text-zinc-300">{restoreSnapshot.destinationCountry || "—"}</span>
+                </div>
+              </div>
+
+              {restoreSnapshot.cancellationReason && (
+                <div className="pt-2 border-t border-slate-200/60 dark:border-[#22222a] text-[11px]">
+                  <span className="text-slate-400 text-[10px] block font-semibold uppercase">Recorded Cancellation Reason</span>
+                  <p className="text-slate-600 dark:text-zinc-400 italic">"{restoreSnapshot.cancellationReason}"</p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Medical UNFIT Warning Guard */}
+          {restoreSnapshot?.isMedicalUnfit && (
+            <div className="rounded-xl border border-rose-300 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 p-3 text-xs text-rose-800 dark:text-rose-300 flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+              <div>
+                <p className="font-bold">Medical UNFIT Cancellation Guard</p>
+                <p className="text-[11px] mt-0.5 text-rose-700 dark:text-rose-300">
+                  This candidate was cancelled due to an UNFIT medical examination. Restoration cannot occur until the medical fitness is validly re-examined or cleared through the authorized medical workflow.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Backend Readiness Notice */}
+          {restoreErrorNotice && (
+            <div className="rounded-xl border border-amber-300 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <div className="space-y-2 flex-1 min-w-0">
+                <p className="font-bold">Service Notice</p>
+                <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
+                  {restoreErrorNotice}
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const target = restoreTargetApplicant;
+                    setIsRestoreModalOpen(false);
+                    setRestoreErrorNotice(null);
+                    setRestartTargetApplicant(target);
+                    setIsRestartModalOpen(true);
+                  }}
+                  className="h-7 text-xs bg-white dark:bg-zinc-900 border-amber-400 text-amber-900 dark:text-amber-200 hover:bg-amber-100"
+                >
+                  <RefreshCw className="mr-1.5 h-3 w-3" />
+                  Switch to Restart as New Attempt
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* Restoration Reason (Mandatory) */}
+          <div className="space-y-1.5 py-1">
+            <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 flex items-center justify-between">
+              <span>Restoration Reason <span className="text-rose-600">*</span></span>
+              <span className="text-[10px] text-slate-400 font-normal">Recorded in audit history</span>
+            </label>
+            <Input
+              value={restoreReason}
+              onChange={(e) => setRestoreReason(e.target.value)}
+              placeholder="e.g. Cancelled by mistake; employer reinstated demand; visa re-authorized..."
+              className="text-xs h-9"
+            />
+          </div>
+
+          <div className="flex gap-2 justify-end pt-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setIsRestoreModalOpen(false);
+                setRestoreErrorNotice(null);
+              }}
+              disabled={restoreMutation.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              className="bg-emerald-700 hover:bg-emerald-800 text-white font-semibold"
+              disabled={restoreMutation.isPending || !restoreReason.trim() || restoreSnapshot?.isMedicalUnfit}
+              onClick={() => restoreMutation.mutate()}
+            >
+              {restoreMutation.isPending ? (
+                <><Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />Restoring Process...</>
+              ) : (
+                <><History className="h-3.5 w-3.5 mr-1.5" />Confirm Restoration</>
+              )}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Restart as New Attempt Modal (EXISTING) */}
+      <Dialog open={isRestartModalOpen} onOpenChange={(open) => { if (!open) setIsRestartModalOpen(false); }}>
+        <DialogContent className="max-w-md bg-white dark:bg-[#121216] border-slate-200 dark:border-[#222227]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-emerald-800 dark:text-emerald-400">
+              <RefreshCw className="h-4 w-4" />
+              Restart as New Attempt (New Cycle)
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-500 dark:text-zinc-400">
+              Initiates a brand new recruitment cycle for <strong>{restartTargetApplicant?.full_name || restartTargetApplicant?.name}</strong>.
+              The applicant cycle number will bump from <strong>Cycle {restartTargetApplicant?.cycle_number || 1}</strong> to <strong>Cycle {Number(restartTargetApplicant?.cycle_number || 1) + 1}</strong>.
+              Previous placement and clearance step records remain archived as historical cancelled records.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2">
@@ -2018,27 +2623,27 @@ export function ApplicantTable() {
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => setRestartTargetStatus("Draft")}
-                className={cn(
-                  "flex-1 py-2 rounded-lg text-xs font-bold border transition",
-                  restartTargetStatus === "Draft"
-                    ? "bg-emerald-600 text-white border-emerald-600"
-                    : "bg-white dark:bg-[#1a1a22] border-slate-300 dark:border-slate-700 text-slate-700 dark:text-zinc-300 hover:border-emerald-400"
-                )}
-              >
-                Draft
-              </button>
-              <button
-                type="button"
                 onClick={() => setRestartTargetStatus("Registered")}
                 className={cn(
                   "flex-1 py-2 rounded-lg text-xs font-bold border transition",
                   restartTargetStatus === "Registered"
-                    ? "bg-emerald-600 text-white border-emerald-600"
+                    ? "bg-emerald-700 text-white border-emerald-700"
                     : "bg-white dark:bg-[#1a1a22] border-slate-300 dark:border-slate-700 text-slate-700 dark:text-zinc-300 hover:border-emerald-400"
                 )}
               >
-                Registered
+                Registered (Ready for CV)
+              </button>
+              <button
+                type="button"
+                onClick={() => setRestartTargetStatus("Draft")}
+                className={cn(
+                  "flex-1 py-2 rounded-lg text-xs font-bold border transition",
+                  restartTargetStatus === "Draft"
+                    ? "bg-emerald-700 text-white border-emerald-700"
+                    : "bg-white dark:bg-[#1a1a22] border-slate-300 dark:border-slate-700 text-slate-700 dark:text-zinc-300 hover:border-emerald-400"
+                )}
+              >
+                Draft (Editable Intake)
               </button>
             </div>
           </div>
@@ -2049,23 +2654,39 @@ export function ApplicantTable() {
               onClick={() => setIsRestartModalOpen(false)}
               disabled={restartMutation.isPending}
             >
-              Close
+              Cancel
             </Button>
             <Button
               size="sm"
-              className="bg-emerald-700 hover:bg-emerald-800 text-white"
+              className="bg-emerald-700 hover:bg-emerald-800 text-white font-semibold"
               disabled={restartMutation.isPending}
               onClick={() => restartMutation.mutate()}
             >
               {restartMutation.isPending ? (
-                <><Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />Restoring...</>
+                <><Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />Restarting (New Cycle)...</>
               ) : (
-                <><RotateCcw className="h-3.5 w-3.5 mr-1.5" />Confirm Restore</>
+                <><RefreshCw className="h-3.5 w-3.5 mr-1.5" />Confirm Restart (New Cycle)</>
               )}
             </Button>
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* Select for an Agency Modal (0.-23) */}
+      {isSelectAgencyModalOpen && (
+        <SelectForAgencyModal
+          isOpen={isSelectAgencyModalOpen}
+          onClose={() => {
+            setIsSelectAgencyModalOpen(false);
+            setSelectAgencyTargetApplicant(null);
+          }}
+          applicant={selectAgencyTargetApplicant}
+          onSuccess={() => {
+            refetchApplicants();
+            refetchPlacementsJoin();
+          }}
+        />
+      )}
 
       {/* Muayena Placement Modal */}
       {isMuayenaModalOpen && muayenaTargetApplicant && (
@@ -2082,12 +2703,38 @@ export function ApplicantTable() {
             muayenaTargetApplicant.name
           }
           destinationCountry={muayenaTargetApplicant.destination_country}
+          muayenaAgency={muayenaTargetApplicant.muayena_agency}
+          passportNumber={muayenaTargetApplicant.passport_number}
           onSuccess={() => {
             queryClient.invalidateQueries({ queryKey: ["applicants"] });
             queryClient.invalidateQueries({ queryKey: ["applicants-placement-join"] });
           }}
         />
       )}
+
+      {/* Country Ban Modals */}
+      <SetCountryBanModal
+        isOpen={isSetBanModalOpen}
+        onClose={() => setIsSetBanModalOpen(false)}
+        applicant={setBanTargetApplicant}
+        onSuccess={() => {
+          refetchActiveBans();
+          queryClient.invalidateQueries({ queryKey: ["applicants"] });
+        }}
+      />
+
+      <ManageCountryBanModal
+        isOpen={isManageBanModalOpen}
+        onClose={() => setIsManageBanModalOpen(false)}
+        applicant={manageBanTargetApplicant}
+        activeBanRecord={manageBanActiveRecord}
+        isManagerOrAdmin={isManagerOrAdmin}
+        canSetBan={canSetBan}
+        onSuccess={() => {
+          refetchActiveBans();
+          queryClient.invalidateQueries({ queryKey: ["applicants"] });
+        }}
+      />
     </div>
   );
 }

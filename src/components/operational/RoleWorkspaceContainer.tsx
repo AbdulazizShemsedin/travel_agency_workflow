@@ -93,13 +93,18 @@ export function RoleWorkspaceContainer() {
     const allowed: string[] = ["directory", "follow_up"]; // All internal staff can access the Applicant List directory & Follow-up
     let prefTab = "directory";
 
-    // 0. CV Candidate Table: strictly restricted to user with "cv" role or Admin
-    if (hasRoleKeyword(["cv"])) {
+    const isNotViewRole = (roleName: string) =>
+      r.some((rn) => rn.includes(roleName) && !rn.endsWith("(view)")) &&
+      !(authUser?.read_only_roles || []).some((ro) => String(ro).toLowerCase().includes(roleName));
+    void isNotViewRole;
+
+    // 0.1 CV Candidate Table: restricted to CV, Registrar, Manager, Admin roles
+    if (can("generateCv") || hasRoleKeyword(["cv"])) {
       allowed.push("cv");
       if (prefTab === "directory") prefTab = "cv";
     }
 
-    // 0.5 Medical Clearance Table: strictly restricted to user with "medical" role or Admin
+    // 0.5 Medical Clearance Table: strictly restricted to medical / manager / admin roles
     if (hasRoleKeyword(["medical", "doctor"])) {
       allowed.push("medical");
       if (prefTab === "directory") prefTab = "medical";
@@ -129,8 +134,8 @@ export function RoleWorkspaceContainer() {
       if (prefTab === "directory") prefTab = "departure";
     }
 
-    // 5. Country Ban Requests: accessible to registrars, complaint managers, and admins
-    if (hasRoleKeyword(["registrar", "complaint", "manager", "admin", "system manager"])) {
+    // 5. Country Ban Requests: accessible to registrars, complaint managers, managers, and admins (not view-only)
+    if (isNotViewRole("registrar") || isNotViewRole("complaint") || isNotViewRole("manager")) {
       allowed.push("ban_requests");
     }
 
@@ -146,7 +151,8 @@ export function RoleWorkspaceContainer() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const filterParam = searchParams?.get("status") || searchParams?.get("stage") || searchParams?.get("filter");
-  const tabParam = searchParams?.get("tab");
+  const rawTabParam = searchParams?.get("tab");
+  const tabParam = rawTabParam === "lmis" ? "lms" : rawTabParam;
 
   const [activeTab, setActiveTab] = React.useState<string>(() => {
     if (tabParam && availableTabs.some((t) => t.id === tabParam)) return tabParam;
@@ -320,7 +326,7 @@ export function RoleWorkspaceContainer() {
       {/* Operational Workspace Navigation Tabs                         */}
       {/* ------------------------------------------------------------- */}
       {availableTabs.length > 1 && (
-        <div data-tour="applicants-workspace-tabs" className="flex items-center gap-1 overflow-x-auto lg:overflow-x-hidden pb-0.5 border-b border-slate-200 dark:border-[#272730] scrollbar-none shrink-0">
+        <div data-tour="applicants-workspace-tabs" className="flex items-center gap-1 overflow-x-auto pb-1 border-b border-slate-200 dark:border-[#272730] scrollbar-thin shrink-0">
           {availableTabs.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -441,7 +447,7 @@ export function RoleWorkspaceContainer() {
         )}
 
         {activeTab === "ban_requests" && isTabAllowed && (
-          <div className="w-full h-full min-h-0 flex flex-col">
+          <div data-tour="ban-requests-workspace-table" className="w-full h-full min-h-0 flex flex-col">
             <CountryBanRequestsWorkspace onRefresh={refetch} />
           </div>
         )}

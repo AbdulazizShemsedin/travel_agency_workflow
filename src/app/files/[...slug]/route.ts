@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 
 function getFrappeConfig(req: NextRequest) {
   const url =
+    process.env.BACKEND_URL ||
+    process.env.GO_BACKEND_URL ||
     process.env.FRAPPE_BASE_URL ||
-    process.env.NEXT_PUBLIC_FRAPPE_URL ||
-    "https://agencytracking-production-4974.up.railway.app";
+    process.env.NEXT_PUBLIC_FRAPPE_URL;
 
   if (!url) {
     return null;
@@ -13,6 +14,10 @@ function getFrappeConfig(req: NextRequest) {
   const userSessionHeaders: Record<string, string> = {
     Accept: "*/*",
   };
+
+  if (url.includes("ngrok")) {
+    userSessionHeaders["ngrok-skip-browser-warning"] = "true";
+  }
 
   const cookie = req.headers.get("cookie");
   const authHeader = req.headers.get("authorization");
@@ -44,15 +49,6 @@ async function fetchWithRetry(url: string, init: RequestInit, maxRetries = 2): P
     }
   }
 
-  if (url.includes("up.railway.app") && !url.includes("travel-agency-workflow-three.vercel.app")) {
-    const fallbackUrl = url.replace(/https:\/\/[^/]+/, "https://travel-agency-workflow-three.vercel.app");
-    try {
-      return await fetch(fallbackUrl, init);
-    } catch {
-      // Fall through to throw lastError
-    }
-  }
-
   throw lastError;
 }
 
@@ -63,6 +59,18 @@ export async function GET(
   const { slug } = await params;
   const rawPath = slug.join("/");
   const encodedPath = slug.map(encodeURIComponent).join("/");
+
+  // Known placeholder/seed artifact URLs that do not exist in storage: return 404 immediately
+  if (rawPath.toLowerCase().includes("dummy")) {
+    return new NextResponse("File Not Found", {
+      status: 404,
+      headers: {
+        "Content-Type": "text/plain",
+        "Cache-Control": "public, max-age=86400",
+      },
+    });
+  }
+
   const config = getFrappeConfig(req);
 
   if (!config) {
@@ -155,11 +163,26 @@ export async function GET(
     }
 
     if (lastRes) {
-      const errorBody = await lastRes.text().catch(() => "File Not Found");
-      return new NextResponse(errorBody || "File Not Found", { status: lastRes.status });
+      // If the backend returns 500 for a missing file (e.g. Frappe FileNotFoundError / File table without disk file),
+      // do not crash the client with a 500 error; return 404 Not Found so the browser/image component falls back gracefully.
+      const status = lastRes.status >= 500 ? 404 : lastRes.status;
+      const errorBody = status === 404 ? "File Not Found" : await lastRes.text().catch(() => "File Not Found");
+      return new NextResponse(errorBody, {
+        status,
+        headers: {
+          "Content-Type": "text/plain",
+          "Cache-Control": status === 404 ? "public, max-age=300" : "no-cache",
+        },
+      });
     }
 
-    return new NextResponse("File Not Found", { status: 404 });
+    return new NextResponse("File Not Found", {
+      status: 404,
+      headers: {
+        "Content-Type": "text/plain",
+        "Cache-Control": "public, max-age=300",
+      },
+    });
   } catch (err: any) {
     return NextResponse.json(
       {

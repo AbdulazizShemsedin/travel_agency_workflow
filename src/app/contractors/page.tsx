@@ -13,20 +13,14 @@ import {
   Mail,
   User,
   Edit2,
-  KeyRound,
-  Copy,
-  Check,
-  Eye,
-  EyeOff,
-  ShieldCheck,
   Search,
-  Filter,
   Coins,
   ShieldAlert,
   AlertCircle,
   ChevronLeft,
   ChevronRight,
   MoreVertical,
+  Filter,
 } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -37,21 +31,24 @@ import {
   listContractorsV2,
   createContractorV2,
   updateContractorV2,
-  resetEmployeePasswordV2,
-  getUserPasswordV2,
   V2ContractorItem,
+  REGISTERED_WORKFLOW_COUNTRIES,
 } from "@/lib/api/v2";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { ContractorRateMatrixModal } from "@/components/contractors/ContractorRateMatrixModal";
 import { isAdminUser } from "@/lib/auth/permissions";
 
 export default function ContractorsPage() {
   const queryClient = useQueryClient();
-  const { authUser, user, roles } = useAuth();
+  const { authUser, user, roles, isReadOnly } = useAuth();
+  const isContractorReadOnly = Boolean(
+    isReadOnly && isReadOnly("contractors")
+  );
   const isAdmin = Boolean(
     isAdminUser(authUser) ||
     user === "Administrator" ||
@@ -64,7 +61,6 @@ export default function ContractorsPage() {
 
   const [isAddModalOpen, setIsAddModalOpen] = React.useState(false);
   const [editingContractor, setEditingContractor] = React.useState<V2ContractorItem | null>(null);
-  const [credentialsContractor, setCredentialsContractor] = React.useState<V2ContractorItem | null>(null);
   const [rateMatrixContractor, setRateMatrixContractor] = React.useState<V2ContractorItem | null>(null);
   const [openActionMenuId, setOpenActionMenuId] = React.useState<string | null>(null);
 
@@ -91,14 +87,6 @@ export default function ContractorsPage() {
     notes: "",
   });
 
-  // Credentials / Password State
-  const [agentNewPassword, setAgentNewPassword] = React.useState("");
-  const [confirmAgentPassword, setConfirmAgentPassword] = React.useState("");
-  const [showAgentPassword, setShowAgentPassword] = React.useState(true);
-  const [currentAgentPassword, setCurrentAgentPassword] = React.useState<string | null>(null);
-  const [isLoadingAgentPassword, setIsLoadingAgentPassword] = React.useState(false);
-  const [copiedCredentials, setCopiedCredentials] = React.useState(false);
-
   const [successMessage, setSuccessMessage] = React.useState<string | null>(null);
 
   const { data: contractors = [], isLoading } = useQuery({
@@ -121,6 +109,17 @@ export default function ContractorsPage() {
     return ["All", ...Array.from(set).sort()];
   }, [contractors]);
 
+  // Registered corridor countries for contractor creation/editing, scaling with newly added workflows or backend records
+  const registeredCountries = React.useMemo(() => {
+    const countrySet = new Set<string>(REGISTERED_WORKFLOW_COUNTRIES);
+    contractors.forEach((c) => {
+      if (c.country && typeof c.country === "string" && c.country.trim()) {
+        countrySet.add(c.country.trim());
+      }
+    });
+    return Array.from(countrySet);
+  }, [contractors]);
+
   // Filtered Contractors
   const filteredContractors = React.useMemo(() => {
     return contractors.filter((c) => {
@@ -132,7 +131,7 @@ export default function ContractorsPage() {
         const query = searchQuery.toLowerCase().trim();
         const name = (c.contractor_name || c.company_name || c.name || "").toLowerCase();
         const contact = (c.contact_person || "").toLowerCase();
-        const email = (c.email || c.user_email || c.user || "").toLowerCase();
+        const email = (c.email || "").toLowerCase();
         const phone = (c.phone || c.whatsapp || c.whatsapp_phone || "").toLowerCase();
         const country = (c.country || "").toLowerCase();
         if (
@@ -173,7 +172,6 @@ export default function ContractorsPage() {
         contact_person: data.contact_person,
         phone: data.phone,
         whatsapp: data.whatsapp,
-        user_email: data.email,
         email: data.email,
         notes: data.notes,
       }),
@@ -220,6 +218,7 @@ export default function ContractorsPage() {
               phone: variables.values.phone !== undefined ? variables.values.phone : con.phone,
               whatsapp: variables.values.whatsapp !== undefined ? variables.values.whatsapp : con.whatsapp,
               communication_manager: variables.values.communication_manager !== undefined ? variables.values.communication_manager : con.communication_manager,
+              email: variables.values.email !== undefined ? variables.values.email : con.email,
               notes: variables.values.notes !== undefined ? variables.values.notes : con.notes,
             };
           }
@@ -240,21 +239,6 @@ export default function ContractorsPage() {
     },
   });
 
-  // Mutation 3: Set / Reset Agent Portal Password
-  const resetAgentPasswordMutation = useMutation({
-    mutationFn: (payload: { userEmail: string; newPassword: string }) =>
-      resetEmployeePasswordV2(payload.userEmail, payload.newPassword),
-    onSuccess: (_, variables) => {
-      setCurrentAgentPassword(variables.newPassword);
-      toast.success("Agent portal password updated successfully!");
-    },
-    onError: (err: any) => {
-      toast.error("Failed to update agent password", {
-        description: formatCleanErrorMessage(err),
-      });
-    },
-  });
-
   const handleOpenEdit = (c: V2ContractorItem) => {
     setEditingContractor(c);
     setEditFormData({
@@ -263,59 +247,10 @@ export default function ContractorsPage() {
       contact_person: c.contact_person || "",
       phone: c.phone || c.telephone || (c as any).phone_number || (c as any).office_phone || "",
       whatsapp: c.whatsapp || c.whatsapp_phone || (c as any).mobile_no || "",
-      email: c.email || c.user_email || (c as any).user || "",
+      email: c.email || "",
       communication_manager: c.communication_manager || "",
       notes: c.notes || "",
     });
-  };
-
-  const handleOpenCredentials = async (c: V2ContractorItem) => {
-    setCredentialsContractor(c);
-    setAgentNewPassword("");
-    setConfirmAgentPassword("");
-    setShowAgentPassword(true);
-    setCopiedCredentials(false);
-    setCurrentAgentPassword(null);
-
-    const targetUser = c.user || c.user_email || c.email;
-    if (targetUser) {
-      setIsLoadingAgentPassword(true);
-      try {
-        const recorded = await getUserPasswordV2(targetUser);
-        if (recorded) {
-          setCurrentAgentPassword(recorded);
-          setAgentNewPassword(recorded);
-          setConfirmAgentPassword(recorded);
-        }
-      } catch (err) {
-        console.warn("[handleOpenCredentials] Could not load recorded password:", err);
-      } finally {
-        setIsLoadingAgentPassword(false);
-      }
-    }
-  };
-
-  const handleGenerateRandomPassword = () => {
-    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%&*";
-    let pwd = "";
-    for (let i = 0; i < 12; i++) {
-      pwd += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
-    setAgentNewPassword(pwd);
-    setConfirmAgentPassword(pwd);
-    setShowAgentPassword(true);
-  };
-
-  const handleCopyCredentials = () => {
-    if (!credentialsContractor) return;
-    const loginUser = credentialsContractor.user || credentialsContractor.user_email || credentialsContractor.email || "";
-    const portalUrl = typeof window !== "undefined" ? `${window.location.origin}/login` : "Portal Login";
-    const activePwd = agentNewPassword || currentAgentPassword || "(No password set)";
-    const text = `Foreign Agent Portal Credentials:\nAgency: ${credentialsContractor.contractor_name || credentialsContractor.name}\nURL: ${portalUrl}\nUsername: ${loginUser}\nPassword: ${activePwd}`;
-    navigator.clipboard.writeText(text);
-    setCopiedCredentials(true);
-    toast.success("Credentials copied to clipboard!");
-    setTimeout(() => setCopiedCredentials(false), 3000);
   };
 
   const handleSubmitAdd = (e: React.FormEvent) => {
@@ -323,12 +258,6 @@ export default function ContractorsPage() {
     if (!formData.company_name.trim()) {
       toast.error("Agency Name Required", {
         description: "Foreign contractor agency name is strictly required.",
-      });
-      return;
-    }
-    if (!formData.email.trim()) {
-      toast.error("Portal Email Required", {
-        description: "User login email is strictly required to create the linked agency portal account.",
       });
       return;
     }
@@ -344,8 +273,8 @@ export default function ContractorsPage() {
       country: formData.country.trim(),
       contact_person: formData.contact_person.trim(),
       phone: formData.phone.trim(),
-      whatsapp: (formData.whatsapp || formData.phone).trim(),
-      email: formData.email.trim(),
+      whatsapp: formData.whatsapp.trim(),
+      email: formData.email.trim().toLowerCase(),
       active_status: 1,
       notes: formData.notes.trim(),
     });
@@ -362,7 +291,7 @@ export default function ContractorsPage() {
         contact_person: editFormData.contact_person,
         phone: editFormData.phone,
         whatsapp: editFormData.whatsapp,
-        email: editFormData.email,
+        email: editFormData.email.trim(),
         communication_manager: editFormData.communication_manager,
         notes: editFormData.notes,
       },
@@ -396,7 +325,7 @@ export default function ContractorsPage() {
             Foreign Agencies
           </h2>
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-            Manage partner agencies and credentials.
+            Manage partner agencies, contacts, and commission rates.
           </p>
         </div>
         <Button
@@ -433,24 +362,26 @@ export default function ContractorsPage() {
             <Filter className="h-3.5 w-3.5 text-slate-400" />
             <span className="text-xs font-semibold text-slate-500 dark:text-zinc-400">Country:</span>
           </div>
-          <select
-            value={selectedCountry}
-            onChange={(e) => setSelectedCountry(e.target.value)}
-            className="h-9 px-3 rounded-lg border border-slate-200 dark:border-[#26262d] bg-white dark:bg-[#141418] text-xs font-semibold text-slate-800 dark:text-zinc-200 focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
-            aria-label="Filter Agencies by Country"
-          >
-            {availableCountries.map((country) => {
-              const count =
-                country === "All"
-                  ? contractors.length
-                  : contractors.filter((c) => (c.country || "Saudi Arabia").toLowerCase().trim() === country.toLowerCase().trim()).length;
-              return (
-                <option key={country} value={country}>
-                  {country === "All" ? `All Countries (${count})` : `${country} (${count})`}
-                </option>
-              );
-            })}
-          </select>
+          <div className="min-w-[180px]">
+            <Select
+              value={selectedCountry}
+              onChange={(e) => setSelectedCountry(e.target.value)}
+              className="h-9 text-xs font-semibold"
+              aria-label="Filter Agencies by Country"
+            >
+              {availableCountries.map((country) => {
+                const count =
+                  country === "All"
+                    ? contractors.length
+                    : contractors.filter((c) => (c.country || "Saudi Arabia").toLowerCase().trim() === country.toLowerCase().trim()).length;
+                return (
+                  <option key={country} value={country}>
+                    {country === "All" ? `All Countries (${count})` : `${country} (${count})`}
+                  </option>
+                );
+              })}
+            </Select>
+          </div>
           {selectedCountry !== "All" && (
             <Button
               type="button"
@@ -480,7 +411,7 @@ export default function ContractorsPage() {
                   <th className="px-2.5 py-2.5 lg:w-[12%] 2xl:w-[11%] whitespace-normal break-words">Agency ID</th>
                   <th className="px-2.5 py-2.5 lg:w-[22%] 2xl:w-[20%] whitespace-normal break-words">Agency Name</th>
                   <th className="px-2.5 py-2.5 lg:w-[11%] 2xl:w-[10%] whitespace-normal break-words">Country</th>
-                  <th className="px-2.5 py-2.5 lg:w-[20%] 2xl:w-[18%] whitespace-normal break-words">User Account</th>
+                  <th className="px-2.5 py-2.5 lg:w-[20%] 2xl:w-[18%] whitespace-normal break-words">Contact Email</th>
                   <th className="px-2.5 py-2.5 lg:w-[18%] 2xl:w-[16%] whitespace-normal break-words">Phone & Contact</th>
                   <th className="px-2.5 py-2.5 lg:w-[9%] 2xl:w-[8%] text-center whitespace-normal break-words">Status</th>
                   <th className="px-2.5 py-2.5 lg:w-[8%] 2xl:w-[17%] text-right whitespace-normal break-words">Actions</th>
@@ -489,7 +420,7 @@ export default function ContractorsPage() {
               <tbody className="divide-y divide-slate-100 dark:divide-[#222227]">
                 {filteredContractors.length > 0 ? (
                   paginatedContractors.map((c) => {
-                  const portalUser = c.user || c.user_email || c.email;
+                  const contactEmail = c.email;
                   return (
                     <tr key={c.name} className="hover:bg-slate-50/80 dark:hover:bg-[#16161c]/80 transition">
                       <td className="px-3 py-2 lg:px-4 lg:py-2 font-mono font-bold text-slate-800 dark:text-zinc-200">{c.name}</td>
@@ -505,10 +436,10 @@ export default function ContractorsPage() {
                       </td>
                       <td className="px-3 py-2 lg:px-4 lg:py-2 text-slate-600 dark:text-zinc-300">{c.country || "Saudi Arabia"}</td>
                       <td className="px-3 py-2 lg:px-4 lg:py-2 font-mono">
-                        {portalUser ? (
-                          <span className="text-slate-800 dark:text-zinc-300">{portalUser}</span>
+                        {contactEmail ? (
+                          <span className="text-slate-800 dark:text-zinc-300">{contactEmail}</span>
                         ) : (
-                          <span className="text-amber-600 dark:text-amber-400 italic">No User Linked</span>
+                          <span className="text-slate-400 dark:text-zinc-500 italic">Not provided</span>
                         )}
                       </td>
                       <td className="px-3 py-2 lg:px-4 lg:py-2 text-slate-600 dark:text-zinc-300">
@@ -544,17 +475,6 @@ export default function ContractorsPage() {
                           >
                             <Edit2 className="h-3 w-3 mr-1" />
                             Edit
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => handleOpenCredentials(c)}
-                            className="h-7 px-2.5 text-xs border-amber-500/30 text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                            title="View / Reset Agent Credentials"
-                          >
-                            <KeyRound className="h-3 w-3 mr-1" />
-                            Credentials
                           </Button>
                         </div>
 
@@ -601,17 +521,6 @@ export default function ContractorsPage() {
                                 >
                                   <Edit2 className="h-3.5 w-3.5 text-blue-600 shrink-0" />
                                   <span>Edit</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOpenActionMenuId(null);
-                                    handleOpenCredentials(c);
-                                  }}
-                                  className="flex items-center gap-2 w-full px-2.5 py-1.5 rounded-lg text-left text-slate-700 dark:text-zinc-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 hover:text-amber-800 dark:hover:text-amber-300 transition-colors cursor-pointer"
-                                >
-                                  <KeyRound className="h-3.5 w-3.5 text-amber-600 shrink-0" />
-                                  <span>Credentials</span>
                                 </button>
                               </div>
                             </PopoverContent>
@@ -681,7 +590,7 @@ export default function ContractorsPage() {
             <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-[#222227]">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">Add Contractor Agency</h3>
-                <p className="text-xs text-slate-400">Creates foreign agency record & linked portal user account.</p>
+                <p className="text-xs text-slate-400">Register a partner agency with optional contact person, WhatsApp, and email.</p>
               </div>
               <button
                 onClick={() => setIsAddModalOpen(false)}
@@ -710,13 +619,19 @@ export default function ContractorsPage() {
                   <Label htmlFor="con_country" className="text-xs font-semibold">
                     Country <span className="text-rose-500">*</span>
                   </Label>
-                  <Input
+                  <Select
                     id="con_country"
                     required
-                    placeholder="e.g., Saudi Arabia, Kuwait, UAE"
                     value={formData.country}
                     onChange={(e) => setFormData({ ...formData, country: e.target.value })}
-                  />
+                    className="h-10 text-xs font-medium"
+                  >
+                    {registeredCountries.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </Select>
                 </div>
 
                 <div className="space-y-1">
@@ -760,12 +675,11 @@ export default function ContractorsPage() {
 
               <div className="space-y-1">
                 <Label htmlFor="con_email" className="text-xs font-semibold">
-                  Portal Login Email / Account <span className="text-rose-500">*</span>
+                  Contact Email
                 </Label>
                 <Input
                   id="con_email"
                   type="email"
-                  required
                   placeholder="contact@agency.sa"
                   value={formData.email}
                   onChange={(e) => setFormData({ ...formData, email: e.target.value })}
@@ -838,12 +752,24 @@ export default function ContractorsPage() {
                   <Label htmlFor="edit_country" className="text-xs font-semibold">
                     Country <span className="text-rose-500">*</span>
                   </Label>
-                  <Input
+                  <Select
                     id="edit_country"
                     required
                     value={editFormData.country}
                     onChange={(e) => setEditFormData({ ...editFormData, country: e.target.value })}
-                  />
+                    className="h-10 text-xs font-medium"
+                  >
+                    {Array.from(
+                      new Set([
+                        ...registeredCountries,
+                        ...(editFormData.country && editFormData.country.trim() ? [editFormData.country.trim()] : []),
+                      ])
+                    ).map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </Select>
                 </div>
 
                 <div className="space-y-1">
@@ -880,6 +806,21 @@ export default function ContractorsPage() {
                     onChange={(e) => setEditFormData({ ...editFormData, whatsapp: e.target.value })}
                   />
                 </div>
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor="edit_email" className="text-xs font-semibold">
+                  Agency Contact Email
+                </Label>
+                <Input
+                  id="edit_email"
+                  type="email"
+                  value={editFormData.email}
+                  onChange={(e) => setEditFormData({ ...editFormData, email: e.target.value })}
+                  placeholder="e.g. agency@example.com"
+                  className="font-mono text-xs"
+                />
+                <p className="text-[10px] text-slate-400">Agency contact email address.</p>
               </div>
 
               <div className="space-y-1">
@@ -931,223 +872,6 @@ export default function ContractorsPage() {
                 </Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
-
-      {/* ------------------------------------------------------------- */}
-      {/* Modal 3: Credentials & Password Management Modal               */}
-      {/* ------------------------------------------------------------- */}
-      {credentialsContractor && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-[#26262d] bg-white dark:bg-[#16161b] p-6 shadow-xl space-y-4">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-[#222227]">
-              <div className="flex items-center gap-2">
-                <div className="h-8 w-8 rounded-lg bg-amber-50 dark:bg-amber-950/50 flex items-center justify-center text-amber-600 dark:text-amber-400">
-                  <KeyRound className="h-4 w-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Agent Portal Credentials
-                  </h3>
-                  <p className="text-[11px] text-slate-500">
-                    {credentialsContractor.contractor_name || credentialsContractor.name}
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setCredentialsContractor(null)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 p-1"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3.5 text-xs">
-              <div className="rounded-lg border border-slate-200 dark:border-[#24242e] bg-slate-50/70 dark:bg-[#131317] p-3 space-y-2 font-mono">
-                <div>
-                  <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Login Portal URL</span>
-                  <span className="text-slate-800 dark:text-zinc-200 text-xs break-all">
-                    {typeof window !== "undefined" ? `${window.location.origin}/login` : "/login"}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Username / Account</span>
-                  <span className="text-emerald-700 dark:text-emerald-400 font-bold text-xs">
-                    {credentialsContractor.user || credentialsContractor.user_email || credentialsContractor.email || "No Linked User"}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Current Password</span>
-                  {isLoadingAgentPassword ? (
-                    <span className="text-xs text-slate-400 flex items-center gap-1 font-sans">
-                      <Loader2 className="h-3 w-3 animate-spin" /> Fetching password...
-                    </span>
-                  ) : currentAgentPassword ? (
-                    <div className="flex items-center justify-between">
-                      <span className="text-amber-800 dark:text-amber-300 font-bold text-xs select-all">
-                        {currentAgentPassword}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(currentAgentPassword);
-                          toast.success("Password copied!");
-                        }}
-                        className="text-[10px] font-sans text-slate-500 hover:text-slate-800 dark:hover:text-zinc-200 cursor-pointer flex items-center gap-0.5"
-                      >
-                        <Copy className="h-2.5 w-2.5" /> Copy
-                      </button>
-                    </div>
-                  ) : (
-                    <span className="text-[11px] text-slate-400 font-sans italic">
-                      Not yet recorded — set a password below to store it
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <form
-                autoComplete="off"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const targetUser = credentialsContractor.user || credentialsContractor.user_email || credentialsContractor.email;
-                  if (!targetUser || !agentNewPassword.trim() || resetAgentPasswordMutation.isPending) return;
-                  if (agentNewPassword !== confirmAgentPassword) {
-                    toast.error("Passwords do not match", {
-                      description: "Please ensure the password and confirm password fields match exactly.",
-                    });
-                    return;
-                  }
-                  resetAgentPasswordMutation.mutate({
-                    userEmail: targetUser,
-                    newPassword: agentNewPassword,
-                  });
-                }}
-                className="space-y-3"
-              >
-                <div className="flex items-center justify-between">
-                  <Label htmlFor="agent_new_pwd" className="text-xs font-semibold">
-                    Set Portal Login Password
-                  </Label>
-                  <button
-                    type="button"
-                    onClick={handleGenerateRandomPassword}
-                    className="text-[11px] text-amber-600 hover:text-amber-700 font-medium cursor-pointer"
-                  >
-                    Generate Random
-                  </button>
-                </div>
-
-                <div className="relative">
-                  <Input
-                    id="agent_new_pwd"
-                    name="agent_portal_new_pwd"
-                    type={showAgentPassword ? "text" : "password"}
-                    autoComplete="new-password"
-                    data-lpignore="true"
-                    placeholder="Enter or generate password"
-                    value={agentNewPassword}
-                    onChange={(e) => setAgentNewPassword(e.target.value)}
-                    className="pr-8 font-mono text-xs"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowAgentPassword(!showAgentPassword)}
-                    className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    {showAgentPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-
-                <div className="space-y-1">
-                  <Label htmlFor="agent_confirm_pwd" className="text-xs font-semibold">
-                    Confirm Password
-                  </Label>
-                  <div className="relative">
-                    <Input
-                      id="agent_confirm_pwd"
-                      name="agent_portal_confirm_pwd"
-                      type={showAgentPassword ? "text" : "password"}
-                      autoComplete="new-password"
-                      data-lpignore="true"
-                      placeholder="Re-enter password to confirm"
-                      value={confirmAgentPassword}
-                      onChange={(e) => setConfirmAgentPassword(e.target.value)}
-                      className={cn(
-                        "pr-8 font-mono text-xs",
-                        agentNewPassword && confirmAgentPassword && agentNewPassword !== confirmAgentPassword && "border-rose-500 focus-visible:ring-rose-500"
-                      )}
-                    />
-                  </div>
-                  {agentNewPassword && confirmAgentPassword && agentNewPassword !== confirmAgentPassword && (
-                    <p className="text-[11px] text-rose-500 flex items-center gap-1 mt-1">
-                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                      Passwords do not match
-                    </p>
-                  )}
-                </div>
-
-                <p className="text-[11px] text-slate-400">
-                  Password is visible above so you can easily review and share it with the foreign agency representative.
-                </p>
-
-                <div className="flex items-center gap-2 pt-1">
-                  <Button
-                    type="submit"
-                    size="sm"
-                    disabled={
-                      !agentNewPassword.trim() ||
-                      !confirmAgentPassword.trim() ||
-                      agentNewPassword !== confirmAgentPassword ||
-                      !(credentialsContractor.user || credentialsContractor.user_email || credentialsContractor.email) ||
-                      resetAgentPasswordMutation.isPending
-                    }
-                    className="bg-amber-600 hover:bg-amber-700 text-white font-semibold text-xs"
-                  >
-                    {resetAgentPasswordMutation.isPending ? (
-                      <>
-                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                        Updating Password...
-                      </>
-                    ) : (
-                      "Update Password"
-                    )}
-                  </Button>
-
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={handleCopyCredentials}
-                    className="text-xs border-slate-300 dark:border-[#2a2a32]"
-                  >
-                    {copiedCredentials ? (
-                      <>
-                        <Check className="mr-1.5 h-3.5 w-3.5 text-emerald-600" />
-                        Copied!
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="mr-1.5 h-3.5 w-3.5" />
-                        Copy Credentials
-                      </>
-                    )}
-                  </Button>
-                </div>
-              </form>
-
-              <div className="flex items-center justify-end pt-3 border-t border-slate-100 dark:border-[#222227]">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setCredentialsContractor(null)}
-                >
-                  Close
-                </Button>
-              </div>
-            </div>
           </div>
         </div>
       )}

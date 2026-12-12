@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   Bell,
   BellOff,
@@ -17,7 +18,6 @@ import {
 } from "lucide-react";
 import { toast as sonnerToast } from "sonner";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
-import { isPureForeignAgency } from "@/lib/auth/permissions";
 import { Button } from "@/components/ui/button";
 import {
   Popover,
@@ -34,16 +34,25 @@ import {
 } from "@/components/ui/dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  getComplianceNotificationsV2,
-  getForeignAgencyNotificationsV2,
+  getLiveAlertsV2,
+  setAlertStateV2,
   getPushSubscriptionStatusV2,
   subscribeToPushV2,
   unsubscribeFromPushV2,
   sendTestPushV2,
   getVapidPublicKeyV2,
   regenerateVapidKeysV2,
-  V2AppNotification,
+  V2LiveAlertItem,
 } from "@/lib/api/v2/notifications";
+import {
+  classifyNotificationPriority,
+  getAlertStableKey,
+  isAlertUnread,
+  resolveNotificationTarget,
+  sanitizeNotificationText,
+  selectLiveAlertsToToast,
+  sortLiveAlertsByPriority,
+} from "@/lib/notifications/presentation";
 import {
   testStorageConnectionV2,
   V2StorageConnectionStatus,
@@ -61,37 +70,10 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array {
   return outputArray;
 }
 
-const notifiedAlertIds = new Set<string>();
-
-function getPersistedNotifiedIds(userKey: string): Set<string> {
-  if (typeof window === "undefined") return notifiedAlertIds;
-  try {
-    const raw = localStorage.getItem(`watchdogs_notified_${userKey}`) || localStorage.getItem("watchdogs_notified_all") || "[]";
-    const arr = JSON.parse(raw);
-    if (Array.isArray(arr)) {
-      arr.forEach((id: string) => notifiedAlertIds.add(id));
-    }
-  } catch {
-    // fallback
-  }
-  return notifiedAlertIds;
-}
-
-function persistNotifiedId(userKey: string, id: string) {
-  notifiedAlertIds.add(id);
-  if (typeof window === "undefined") return;
-  try {
-    const arr = Array.from(notifiedAlertIds).slice(-300);
-    localStorage.setItem(`watchdogs_notified_${userKey}`, JSON.stringify(arr));
-    localStorage.setItem("watchdogs_notified_all", JSON.stringify(arr));
-  } catch {
-    // ignore
-  }
-}
-
 export function PushNotificationToggle() {
+  const router = useRouter();
   const queryClient = useQueryClient();
-  const { user, roles, authUser, agencyContext } = useAuth();
+  const { user, roles, authUser } = useAuth();
   const [isPushEnabled, setIsPushEnabled] = React.useState<boolean>(false);
   const [isSupported, setIsSupported] = React.useState<boolean>(true);
   const [isLoading, setIsLoading] = React.useState<boolean>(false);
@@ -99,11 +81,6 @@ export function PushNotificationToggle() {
   const [isPopoverOpen, setIsPopoverOpen] = React.useState<boolean>(false);
   const [modalAction, setModalAction] = React.useState<"enable" | "disable">("enable");
   const [toastFeedback, setToastFeedback] = React.useState<{ text: string; type: "success" | "error" } | null>(null);
-
-  // Foreign Agency Isolation Check
-  const isForeignAgency = React.useMemo(() => {
-    return isPureForeignAgency(authUser);
-  }, [authUser]);
 
   // Admin Diagnostics States
   const [isRegenVapidModalOpen, setIsRegenVapidModalOpen] = React.useState<boolean>(false);
@@ -123,16 +100,24 @@ export function PushNotificationToggle() {
     });
   }, [authUser, roles]);
 
-  // Fetch in-app notifications (isolated for foreign agencies vs internal staff)
-  const effectiveContractor = agencyContext?.contractor?.name || authUser?.contractor || "";
-  const { data: notifications = [], refetch: refetchNotifications } = useQuery<V2AppNotification[]>({
-    queryKey: ["notifications", isForeignAgency ? "agency" : "internal", user, effectiveContractor],
-    queryFn: () => (isForeignAgency ? getForeignAgencyNotificationsV2(effectiveContractor) : getComplianceNotificationsV2(authUser)),
+  // Fetch authoritative server-backed live alerts for internal staff (every 30s)
+  const { data: liveAlertsData } = useQuery({
+    queryKey: ["v2_live_alerts"],
+    queryFn: getLiveAlertsV2,
     enabled: Boolean(user),
-    staleTime: 5 * 60 * 1000, // 5 minutes cache - prevents constant refetches
-    refetchOnWindowFocus: false,
-    refetchInterval: false, // Do NOT poll 4 heavy list endpoints every 30 seconds
+    refetchInterval: 30000,
   });
+
+  const sortedLiveAlerts = React.useMemo<V2LiveAlertItem[]>(() => {
+    return sortLiveAlertsByPriority(liveAlertsData?.alerts || []);
+  }, [liveAlertsData?.alerts]);
+
+  const unreadAlertsCount = React.useMemo<number>(() => {
+    if (typeof liveAlertsData?.unread_count === "number") {
+      return liveAlertsData.unread_count;
+    }
+    return sortedLiveAlerts.filter((a) => isAlertUnread(a)).length;
+  }, [liveAlertsData?.unread_count, sortedLiveAlerts]);
 
   // Fetch authoritative backend subscription status
   const { data: serverPushStatus } = useQuery({
@@ -163,25 +148,23 @@ export function PushNotificationToggle() {
         const storedPref = localStorage.getItem("push_notifications_enabled");
         const permission = Notification.permission;
 
-        if (permission === "granted" && storedPref !== "false") {
+        if (typeof serverPushStatus?.subscribed === "boolean") {
+          setIsPushEnabled(serverPushStatus.subscribed);
+          return;
+        }
+
+        if (permission === "granted" && storedPref === "true") {
           const reg = await navigator.serviceWorker.getRegistration("/sw.js");
           if (reg) {
             const sub = await reg.pushManager.getSubscription();
             if (sub) {
               setIsPushEnabled(true);
-              localStorage.setItem("push_notifications_enabled", "true");
               return;
             }
           }
         }
 
-        if (storedPref === "true" && permission === "granted") {
-          setIsPushEnabled(true);
-        } else if (serverPushStatus && typeof serverPushStatus.subscribed === "boolean") {
-          setIsPushEnabled(serverPushStatus.subscribed);
-        } else {
-          setIsPushEnabled(false);
-        }
+        setIsPushEnabled(false);
       } catch (err) {
         console.warn("Failed to check push subscription status:", err);
       }
@@ -218,90 +201,56 @@ export function PushNotificationToggle() {
     }
   }, [user, isSupported, isPushEnabled]);
 
-  // Real-time Watchdog Alert Dispatcher: Pushes native device notifications & alerts ONLY for genuinely new, unseen watchdogs
+  // Server-backed Live Alert Toast Dispatcher (deduped across 30s polls, refreshes & tabs; zero fabricated notifications)
   React.useEffect(() => {
-    if (!notifications || notifications.length === 0) return;
-    if (typeof window === "undefined") return;
+    if (!user) return;
+    if (!sortedLiveAlerts || sortedLiveAlerts.length === 0) return;
 
-    const userKey = (user || "anon").toLowerCase();
-    const seenSet = getPersistedNotifiedIds(userKey);
+    const { toShow, overflowCount } = selectLiveAlertsToToast(sortedLiveAlerts, user, 2);
+    if (toShow.length === 0) return;
 
-    const unnotifiedWatchdogs = notifications.filter(
-      (n) =>
-        (n.id.includes("watchdog") || n.id.includes("expiry") || n.id.includes("reminder") || n.severity === "urgent") &&
-        !seenSet.has(n.id)
-    );
+    toShow.forEach((alert) => {
+      const priority = classifyNotificationPriority(alert);
+      const target = resolveNotificationTarget(alert, { isAgency: false });
+      const title = sanitizeNotificationText(alert.title || "Operational Alert", "Operational Alert");
+      const rawBody = sanitizeNotificationText(alert.body || alert.description || "");
+      const candidateTag =
+        alert.applicant_name && !title.includes(alert.applicant_name) && !rawBody.includes(alert.applicant_name)
+          ? `${alert.applicant_name}${alert.passport_number ? ` (${alert.passport_number})` : ""}`
+          : "";
+      const description = [candidateTag, rawBody].filter(Boolean).join(" — ");
 
-    if (unnotifiedWatchdogs.length === 0) return;
+      const toastOptions = {
+        id: `live-alert-${getAlertStableKey(alert)}`,
+        description: description || undefined,
+        action: {
+          label: target.label,
+          onClick: () => {
+            router.push(target.href);
+          },
+        },
+        duration: priority.rank <= 2 ? 10000 : 7500,
+      };
 
-    // Limit individual toast notifications to max 2 at a time so user is never spammed with repetitive popups
-    const toastsToShow = unnotifiedWatchdogs.slice(0, 2);
-    const remainingCount = unnotifiedWatchdogs.length - toastsToShow.length;
-
-    toastsToShow.forEach((n) => {
-      persistNotifiedId(userKey, n.id);
-
-      // 1. Browser Native Push Notification (if permission granted)
-      if ("Notification" in window && Notification.permission === "granted") {
-        try {
-          new Notification(n.title, {
-            body: n.description,
-            icon: "/favicon.ico",
-            tag: n.id,
-          });
-        } catch {
-          navigator.serviceWorker?.ready.then((reg) => {
-            reg.showNotification(n.title, {
-              body: n.description,
-              icon: "/favicon.ico",
-              tag: n.id,
-            });
-          }).catch(() => {});
-        }
-      }
-
-      // 2. High-priority UI sonner toast
-      if (n.severity === "urgent") {
-        sonnerToast.error(n.title, {
-          description: n.description,
-          action: n.action_url
-            ? {
-                label: n.action_label || "View",
-                onClick: () => {
-                  window.location.href = n.action_url!;
-                },
-              }
-            : undefined,
-          duration: 8000,
-        });
-      } else if (n.severity === "warning") {
-        sonnerToast.warning(n.title, {
-          description: n.description,
-          action: n.action_url
-            ? {
-                label: n.action_label || "View",
-                onClick: () => {
-                  window.location.href = n.action_url!;
-                },
-              }
-            : undefined,
-          duration: 6000,
-        });
+      if (priority.toastVariant === "error") {
+        sonnerToast.error(title, toastOptions);
+      } else {
+        sonnerToast.warning(title, toastOptions);
       }
     });
 
-    if (remainingCount > 0) {
-      // Mark all remaining unnotified items as seen so they do not pop up again in future polling intervals
-      unnotifiedWatchdogs.slice(2).forEach((n) => {
-        persistNotifiedId(userKey, n.id);
-      });
-
-      sonnerToast.warning(`${remainingCount} operational alert${remainingCount === 1 ? "" : "s"}`, {
-        description: `You have ${remainingCount} additional pending watchdog notifications. Click the bell icon to review them.`,
-        duration: 5000,
+    if (overflowCount > 0) {
+      sonnerToast.warning(`${overflowCount} more urgent alert${overflowCount === 1 ? "" : "s"}`, {
+        id: `live-alerts-overflow-${user.toLowerCase()}`,
+        description: "Open the notification center to review all pending alerts.",
+        action: {
+          label: "Open Center",
+          onClick: () => router.push("/notifications?tab=attention"),
+        },
+        duration: 6000,
       });
     }
-  }, [notifications, user]);
+  }, [router, sortedLiveAlerts, user]);
 
   const showFeedback = (text: string, type: "success" | "error" = "success") => {
     const cleanText = type === "error" ? formatCleanErrorMessage(text) : text;
@@ -426,8 +375,8 @@ export function PushNotificationToggle() {
         showFeedback(`Test alert refused: ${res.error}`, "error");
         sonnerToast.error("Test alert refused", { description: res.error });
       } else {
-        showFeedback("Test alert dispatched from backend server!", "success");
-        sonnerToast.success("Test alert sent", { description: "Backend server successfully dispatched a push alert." });
+        showFeedback("Test alert sent!", "success");
+        sonnerToast.success("Test alert sent", { description: "A test push alert has been dispatched." });
       }
     } catch (err: any) {
       showFeedback(err?.message || "Test alert failed", "error");
@@ -443,12 +392,13 @@ export function PushNotificationToggle() {
     try {
       await regenerateVapidKeysV2();
       sonnerToast.success("Notification Keys Reset", {
-        description: "Fresh security key created on server. Existing connections reset.",
+        description: "New security keys were created. Existing connections have been reset.",
       });
       setIsPushEnabled(false);
       localStorage.removeItem("push_notifications_enabled");
       setIsRegenVapidModalOpen(false);
-      queryClient.invalidateQueries({ queryKey: ["notifications"] });
+      queryClient.invalidateQueries({ queryKey: ["v2_live_alerts"] });
+      queryClient.invalidateQueries({ queryKey: ["push_subscription_status"] });
       showFeedback("Notification keys reset. Please turn alerts back on.", "success");
     } catch (err: any) {
       sonnerToast.error("Reset Failed", {
@@ -541,9 +491,9 @@ export function PushNotificationToggle() {
               )}
 
               {/* In-App Unread Counter Badge */}
-              {notifications.length > 0 && (
+              {unreadAlertsCount > 0 && (
                 <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-600 text-[9px] font-bold text-white shadow-xs">
-                  {notifications.length > 9 ? "9+" : notifications.length}
+                  {unreadAlertsCount > 9 ? "9+" : unreadAlertsCount}
                 </span>
               )}
             </button>
@@ -562,29 +512,19 @@ export function PushNotificationToggle() {
           <div className="flex items-center justify-between border-b border-slate-100 dark:border-[#222227] px-4 py-3 bg-slate-50/80 dark:bg-[#16161b]">
             <div className="flex items-center gap-2">
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white">
-                {isForeignAgency ? "Agency Alerts" : "Notifications"}
+                Notifications
               </h4>
               <span className="rounded-full bg-slate-200 dark:bg-[#252530] px-2 py-0.2 text-[10px] font-bold text-slate-700 dark:text-zinc-300">
-                {notifications.length}
+                {unreadAlertsCount}
               </span>
             </div>
-            {isForeignAgency ? (
-              <Link
-                href="/agent/wakala"
-                onClick={() => setIsPopoverOpen(false)}
-                className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
-              >
-                View Wakala
-              </Link>
-            ) : (
-              <Link
-                href="/notifications"
-                onClick={() => setIsPopoverOpen(false)}
-                className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
-              >
-                View all
-              </Link>
-            )}
+            <Link
+              href="/notifications"
+              onClick={() => setIsPopoverOpen(false)}
+              className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+            >
+              View all
+            </Link>
           </div>
 
           {/* 2. Desktop Push Notification Status Sub-Bar */}
@@ -631,60 +571,71 @@ export function PushNotificationToggle() {
 
           {/* 3. Notification List */}
           <div className="divide-y divide-slate-100 dark:divide-[#222227] text-xs max-h-72 overflow-y-auto">
-            {notifications.length === 0 ? (
+            {sortedLiveAlerts.length === 0 ? (
               <div className="p-5 text-center text-xs text-slate-400 dark:text-zinc-500">
                 No active operational alerts. Everything is up to date.
               </div>
             ) : (
-              notifications.slice(0, 5).map((n) => (
-                <Link
-                  key={n.id}
-                  href={n.action_url || "#"}
-                  onClick={() => setIsPopoverOpen(false)}
-                  className="block p-3 hover:bg-slate-50 dark:hover:bg-[#18181f] transition"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="font-semibold text-slate-900 dark:text-zinc-100 truncate">
-                      {n.title}
-                    </p>
-                    <span
-                      className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
-                        n.severity === "urgent"
-                          ? "bg-rose-100 text-rose-700 dark:bg-rose-950/40 dark:text-rose-400"
-                          : n.severity === "warning"
-                          ? "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400"
-                          : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400"
-                      }`}
-                    >
-                      {n.timestamp}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 line-clamp-2">
-                    {n.description}
-                  </p>
-                </Link>
-              ))
+              sortedLiveAlerts.slice(0, 5).map((alert, idx) => {
+                const key = getAlertStableKey(alert);
+                const priority = classifyNotificationPriority(alert);
+                const target = resolveNotificationTarget(alert, { isAgency: false });
+                const title = sanitizeNotificationText(alert.title, "Operational Alert");
+                const body = sanitizeNotificationText(alert.body || alert.description || "");
+                const badgeClass =
+                  priority.rank <= 2
+                    ? "bg-rose-100 text-rose-700 dark:bg-rose-950/40 dark:text-rose-400"
+                    : priority.rank <= 4
+                    ? "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400"
+                    : "bg-slate-100 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300";
+
+                return (
+                  <Link
+                    key={key || idx}
+                    href={target.href}
+                    onClick={() => {
+                      setIsPopoverOpen(false);
+                      if (key && isAlertUnread(alert)) {
+                        setAlertStateV2(key, "Read")
+                          .then(() => queryClient.invalidateQueries({ queryKey: ["v2_live_alerts"] }))
+                          .catch(() => {});
+                      }
+                    }}
+                    className="block p-3 hover:bg-slate-50 dark:hover:bg-[#18181f] transition"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                        {title}
+                      </p>
+                      <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${badgeClass}`}>
+                        {priority.label}
+                      </span>
+                    </div>
+                    {body && (
+                      <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 line-clamp-2">
+                        {body}
+                      </p>
+                    )}
+                    <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono mt-1">
+                      <span>{alert.applicant_name ? `${alert.applicant_name}${alert.passport_number ? ` (${alert.passport_number})` : ""}` : target.label}</span>
+                      <span>{alert.created_at || alert.creation || ""}</span>
+                    </div>
+                  </Link>
+                );
+              })
             )}
           </div>
 
           {/* 4. Footer */}
           <div className="border-t border-slate-100 dark:border-[#222227] p-2.5 bg-slate-50/50 dark:bg-[#15151a] flex items-center justify-between">
-            {!isForeignAgency ? (
-              <Link
-                href="/notifications"
-                onClick={() => setIsPopoverOpen(false)}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:text-emerald-700 dark:hover:text-emerald-400 transition"
-              >
-                <span>Notification Center</span>
-                <ExternalLink className="h-3 w-3" />
-              </Link>
-            ) : (
-              <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
-                Foreign Agency Portal
-              </span>
-            )}
-
-
+            <Link
+              href="/notifications"
+              onClick={() => setIsPopoverOpen(false)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:text-emerald-700 dark:hover:text-emerald-400 transition"
+            >
+              <span>Notification Center</span>
+              <ExternalLink className="h-3 w-3" />
+            </Link>
           </div>
         </PopoverContent>
       </Popover>

@@ -47,7 +47,7 @@ export function TourSectionIntroModal({
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onExit()}>
-      <DialogContent className="max-w-xl p-0 overflow-hidden border-slate-200 dark:border-[#26262e] bg-white dark:bg-[#111116] shadow-2xl">
+      <DialogContent hideCloseButton className="max-w-xl p-0 overflow-hidden border-slate-200 dark:border-[#26262e] bg-white dark:bg-[#111116] shadow-2xl">
         <DialogHeader className="p-6 pb-4 border-b border-slate-100 dark:border-[#1e1e26] bg-slate-50/50 dark:bg-[#14141a]">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">

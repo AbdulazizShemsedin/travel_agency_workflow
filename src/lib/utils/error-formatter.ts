@@ -136,6 +136,16 @@ const FIELD_NAME_MAP: Record<string, string> = {
   destination_airport: "destination airport",
   destination_city: "destination city",
 
+  // Milestone & Timeline Dates
+  registered_on: "registration date",
+  cv_generated_on: "CV generated date",
+  selected_on: "selection date",
+  processing_on: "clearance processing date",
+  processing_started_on: "clearance processing date",
+  stamped_on: "visa stamped date",
+  ticketed_on: "ticketed date",
+  departed_on: "departure date",
+
   // Financial Batches
   advance_amount: "advance amount",
   requested_advance_amount: "requested advance amount",
@@ -509,13 +519,18 @@ export function formatCleanErrorMessage(rawError: unknown): string {
     return `'${val}' is not a valid choice. Please select from the list.`;
   }
 
+  // 6.5 Server Method / Whitelist Availability
+  if (/is not whitelisted|not whitelisted|Failed to get method|has no attribute/i.test(text)) {
+    return "This action is not available right now. Please contact your administrator.";
+  }
+
   // 7. Permission & Authorization Errors
   if (
-    /Not permitted|Permission denied|Insufficient permissions|User does not have role|not authorized|403 Forbidden|Forbidden|PermissionError/i.test(
+    /Not permitted|Permission denied|Insufficient permissions|User does not have role|not authorized|403 Forbidden|Forbidden|PermissionError|read-only access/i.test(
       text
     )
   ) {
-    return "You do not have permission to do this. Please contact your administrator.";
+    return "You have read-only access here, or do not have permission to perform this action. Please contact your administrator.";
   }
 
   // 8. Session Expiration & Authentication
@@ -530,12 +545,12 @@ export function formatCleanErrorMessage(rawError: unknown): string {
     )
   ) {
     if (/Application not found/i.test(text)) {
-      return "Cannot connect to backend server: Application not found at configured host. Please verify the backend service is deployed and running.";
+      return "The service is temporarily unavailable. Please try again in a few moments.";
     }
-    return "Cannot connect to server. Please check your internet connection and try again.";
+    return "Unable to connect. Please check your internet connection and try again.";
   }
   if (/Unexpected token < in JSON|Server returned non-JSON response|Internal Server Error|500 Internal/i.test(text)) {
-    return "The server is temporarily busy or updating. Please try again in a few moments.";
+    return "The service is temporarily busy. Please try again in a few moments.";
   }
 
   // 10. HTTP Status Code Fallbacks
@@ -551,9 +566,24 @@ export function formatCleanErrorMessage(rawError: unknown): string {
   if (/Document has been modified after you have opened it|TimestampMismatchError/i.test(text)) {
     return "This record or session was updated concurrently. Please refresh the page or try signing in again.";
   }
-  if (/HTTP 417|status code 417/i.test(text)) {
+  // 10b. Past Record & Milestone Date Exceptions
+  if (/Unknown dates?:\s*([a-z0-9_,\s]+)/i.test(text) || /unsupported date field/i.test(text)) {
+    return "We couldn't save this record because one of its date fields is not supported by the system. Please review your milestone dates or contact the administrator.";
+  }
+  if (/Missing required date/i.test(text)) {
+    return "Please provide the required date before submitting.";
+  }
+  if (/Invalid date format/i.test(text) || /Enter a valid date/i.test(text)) {
+    return "Please enter a valid date in YYYY-MM-DD format.";
+  }
+  if (/Historical timeline dates must be non-decreasing/i.test(text)) {
+    return text;
+  }
+
+  if (/^(?:HTTP\s*417|status code 417)\.?$/i.test(text.trim())) {
     return "Please check the entered information and try again.";
   }
+  text = text.replace(/^(?:HTTP\s*417|status code 417):?\s*/i, "");
   if (/HTTP 422|status code 422/i.test(text)) {
     return "Please check the entered information and try again.";
   }
@@ -561,7 +591,7 @@ export function formatCleanErrorMessage(rawError: unknown): string {
     return "Too many requests. Please wait a moment and try again.";
   }
   if (/HTTP 5\d\d|status code 5\d\d/i.test(text)) {
-    return "The server could not complete this request right now. Please try again in a moment.";
+    return "Something went wrong while completing this action. Please try again in a moment.";
   }
 
   // 11. Duplicate Entry & Applicant Unique ID Collisions
@@ -604,6 +634,9 @@ export function formatCleanErrorMessage(rawError: unknown): string {
       return `This ${friendlyField} ('${fieldValue}') is already used by applicant ${appName}. Please check the number.`;
     }
 
+    if (/past[_\s-]?record/i.test(text)) {
+      return "A past record for this applicant or passport number may already exist. Please check the existing records in the History tab.";
+    }
     if (/passport/i.test(text)) {
       return "An applicant with this passport number is already registered.";
     }
@@ -737,3 +770,6 @@ export function formatCleanErrorMessage(rawError: unknown): string {
 
   return text;
 }
+
+export const formatApiError = formatCleanErrorMessage;
+

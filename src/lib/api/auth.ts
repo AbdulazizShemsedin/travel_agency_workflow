@@ -6,9 +6,9 @@ export interface AuthUser {
   email: string;
   full_name?: string;
   roles: string[];
+  read_only_roles?: string[];
   enabled?: boolean;
   is_internal_staff?: boolean;
-  contractor?: any | null;
 }
 
 export async function loginUser(
@@ -44,7 +44,9 @@ export async function getLoggedUser(): Promise<string | null> {
   }
 }
 
-export async function fetchCurrentUserContext(): Promise<AuthUser | null> {
+export async function fetchCurrentUserContext(options?: {
+  throwOnUnexpectedError?: boolean;
+}): Promise<AuthUser | null> {
   try {
     const user = await getCurrentUserV2();
     if (!user || !user.user || user.user === "Guest") {
@@ -52,61 +54,12 @@ export async function fetchCurrentUserContext(): Promise<AuthUser | null> {
     }
 
     const rawRoles = Array.isArray(user.roles) ? user.roles : [];
-    const isForeignAgency = rawRoles.some((r) => {
-      const norm = (typeof r === "string" ? r : "").toLowerCase().trim();
-      return norm === "foreign agency";
-    });
-    const internalStaffRoles = [
-      "system manager",
-      "administrator",
-      "admin",
-      "manager",
-      "registrar",
-      "clearance officer",
-      "finance manager",
-      "complaint manager",
-      "ticketer",
-      "communication manager",
-      "contract parser",
-      "saudi lmis",
-      "saudi taeshir",
-      "saudi embassy",
-      "kuwait lmis",
-      "kuwait telesign",
-      "kuwait embassy",
-    ];
-
-    const usernameLower = (user.user || "").toLowerCase().trim();
-    const hasInternalStaffRole =
-      usernameLower === "administrator" ||
-      rawRoles.some((r) => {
-        const norm = (typeof r === "string" ? r : "").toLowerCase().trim();
-        return internalStaffRoles.includes(norm);
-      });
-
-    const isInternalStaff =
-      hasInternalStaffRole ||
-      (typeof user.is_internal_staff === "boolean"
-        ? user.is_internal_staff
-        : !isForeignAgency);
-
-    // Use server-provided contractor context directly from auth_api.get_current_user
-    const serverContractor = user.contractor;
-    let contractorObj: any = null;
-    if (serverContractor) {
-      contractorObj = typeof serverContractor === "object"
-        ? serverContractor
-        : { name: serverContractor, contractor_name: serverContractor };
-    } else if (isForeignAgency && !hasInternalStaffRole) {
-      contractorObj = { name: user.user, contractor_name: user.full_name || user.user };
-    }
-
     return {
       email: user.user,
       full_name: user.full_name || user.user,
       roles: rawRoles,
-      is_internal_staff: isInternalStaff,
-      contractor: contractorObj,
+      read_only_roles: Array.isArray(user.read_only_roles) ? user.read_only_roles : [],
+      is_internal_staff: true,
       enabled: true,
     };
   } catch (err) {
@@ -114,6 +67,9 @@ export async function fetchCurrentUserContext(): Promise<AuthUser | null> {
     // Only log unexpected errors.
     if (!(err instanceof ApiV2Error && err.statusCode === 401)) {
       console.warn("[Auth] fetchCurrentUserContext error:", err);
+      if (options?.throwOnUnexpectedError) {
+        throw err;
+      }
     }
     return null;
   }

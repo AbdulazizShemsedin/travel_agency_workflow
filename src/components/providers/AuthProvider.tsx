@@ -2,18 +2,20 @@
 
 import * as React from "react";
 import { useRouter, usePathname } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import { loginUser, logoutUser, getLoggedUser, fetchCurrentUserContext, AuthUser } from "@/lib/api/auth";
+import { ApiV2Error } from "@/lib/api/v2/client";
 import { hasRole, hasAnyRole, hasAllRoles, can, PermissionAction, ROUTE_PERMISSION_MAP } from "@/lib/auth/permissions";
 import { isDemoMode } from "@/lib/config/env";
 import { DEMO_USERS, DemoUserProfile } from "@/lib/demo/users";
-import { AgencyContextResponse } from "@/types/applicant";
 import { toast } from "sonner";
+import { resetSessionToastDeduplication, unsubscribeBrowserPushSafely } from "@/lib/notifications/presentation";
 
 interface AuthContextType {
   user: string | null;
   authUser: AuthUser | null;
   roles: string[];
-  agencyContext: AgencyContextResponse | null;
+  read_only_roles: string[];
   isLoading: boolean;
   login: (email: string, pass: string) => Promise<AuthUser | null>;
   logout: () => Promise<void>;
@@ -22,6 +24,7 @@ interface AuthContextType {
   hasAnyRole: (roles: string[]) => boolean;
   hasAllRoles: (roles: string[]) => boolean;
   can: (action: PermissionAction) => boolean;
+  isReadOnly: (role?: string) => boolean;
   demoUserKey?: string;
   switchDemoUser?: (userKey: string) => void;
 }
@@ -30,7 +33,7 @@ const AuthContext = React.createContext<AuthContextType>({
   user: null,
   authUser: null,
   roles: [],
-  agencyContext: null,
+  read_only_roles: [],
   isLoading: true,
   login: async () => null,
   logout: async () => {},
@@ -39,12 +42,13 @@ const AuthContext = React.createContext<AuthContextType>({
   hasAnyRole: () => false,
   hasAllRoles: () => false,
   can: () => false,
+  isReadOnly: () => false,
 });
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const queryClient = useQueryClient();
   const [user, setUser] = React.useState<string | null>(null);
   const [authUser, setAuthUser] = React.useState<AuthUser | null>(null);
-  const [agencyContext, setAgencyContext] = React.useState<AgencyContextResponse | null>(null);
   const [isLoading, setIsLoading] = React.useState<boolean>(true);
   const [demoUserKey, setDemoUserKey] = React.useState<string>("admin");
   const router = useRouter();
@@ -58,24 +62,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       email: profile.email,
       full_name: profile.full_name,
       roles: profile.roles,
-      is_internal_staff: !profile.roles.includes("Foreign Agency"),
-      contractor: profile.roles.includes("Foreign Agency") ? "CON-001" : undefined,
+      is_internal_staff: true,
     });
-    if (profile.roles.includes("Foreign Agency")) {
-      setAgencyContext({
-        user: profile.email,
-        full_name: profile.full_name,
-        roles: profile.roles,
-        is_internal_staff: false,
-        contractor: {
-          name: "CON-001",
-          company_name: profile.full_name,
-          country: profile.email.includes("kuwait") ? "Kuwait" : "Saudi Arabia",
-        },
-      });
-    } else {
-      setAgencyContext(null);
-    }
   }, []);
 
   const loadUserContext = React.useCallback(async () => {
@@ -84,23 +72,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (fullContext && fullContext.email && fullContext.email !== "Guest") {
         setUser(fullContext.email);
         setAuthUser(fullContext);
-        if (fullContext.contractor) {
-          setAgencyContext({
-            user: fullContext.email,
-            full_name: fullContext.full_name || fullContext.email,
-            roles: fullContext.roles,
-            is_internal_staff: fullContext.is_internal_staff ?? false,
-            contractor: fullContext.contractor,
-          });
-        } else {
-          setAgencyContext(null);
-        }
       } else if (isDemoMode()) {
         switchDemoUser("admin");
       } else {
         setUser(null);
         setAuthUser(null);
-        setAgencyContext(null);
       }
       return fullContext;
     } catch {
@@ -109,7 +85,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else {
         setUser(null);
         setAuthUser(null);
-        setAgencyContext(null);
       }
       return null;
     } finally {
@@ -124,44 +99,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = async (email: string, pass: string) => {
     setIsLoading(true);
     try {
+      // Clear any previous session's cached queries before authenticating a different account
+      queryClient.clear();
       await loginUser(email, pass);
       // Retry fetching user context up to 3 times
       let userContext: AuthUser | null = null;
       for (let i = 0; i < 3; i++) {
-        userContext = await fetchCurrentUserContext();
+        userContext = await fetchCurrentUserContext({ throwOnUnexpectedError: true });
         if (userContext) break;
         await new Promise((r) => setTimeout(r, 500));
       }
       if (!userContext) {
-        // Fallback minimal info assuming login succeeded
-        userContext = {
-          email,
-          full_name: email,
-          roles: [],
-          is_internal_staff: true,
-          contractor: null,
-          enabled: true,
-        } as AuthUser;
+        throw new ApiV2Error(
+          "Sign-in was acknowledged, but your session could not be verified. Please ensure cookies are enabled and try again.",
+          401,
+          "SessionError"
+        );
       }
       setUser(userContext.email);
       setAuthUser(userContext);
-      if (userContext.contractor) {
-        setAgencyContext({
-          user: userContext.email,
-          full_name: userContext.full_name || userContext.email,
-          roles: userContext.roles,
-          is_internal_staff: userContext.is_internal_staff ?? false,
-          contractor: userContext.contractor,
-        });
-      } else {
-        setAgencyContext(null);
-      }
-      // Redirect based on role
-      if (userContext.roles?.includes("Foreign Agency") && !userContext.is_internal_staff) {
-        router.push("/agent");
-      } else {
-        router.push("/dashboard");
-      }
+      router.replace("/dashboard");
       return userContext;
     } finally {
       setIsLoading(false);
@@ -172,11 +129,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!authUser && pathname !== "/login" && !pathname.startsWith("/login")) {
         router.push("/login");
       } else if (authUser && (pathname === "/login" || pathname?.startsWith("/login"))) {
-        if (authUser.roles?.includes("Foreign Agency") && !authUser.is_internal_staff) {
-          router.push("/agent");
-        } else {
-          router.push("/dashboard");
-        }
+        router.replace("/dashboard");
       }
     }
   }, [isLoading, authUser, pathname, router]);
@@ -184,8 +137,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // RBAC Route Guard: block access to pages the user's role doesn't permit
   React.useEffect(() => {
     if (isLoading || !authUser || !pathname) return;
-    // Skip login, agent portal, and settings routes (always accessible)
-    if (pathname === "/login" || pathname.startsWith("/login") || pathname.startsWith("/agent") || pathname === "/settings") return;
+    // Skip login and settings routes (always accessible)
+    if (pathname === "/login" || pathname.startsWith("/login") || pathname === "/settings") return;
 
     // Find the matching route permission
     // Check exact match first, then prefix match for dynamic routes like /applicants/[id]
@@ -214,11 +167,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = async () => {
     setIsLoading(true);
+    const currentUserKey = user;
     try {
+      await Promise.race([
+        unsubscribeBrowserPushSafely(),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
+      resetSessionToastDeduplication(currentUserKey || undefined);
       await logoutUser();
       setUser(null);
       setAuthUser(null);
-      setAgencyContext(null);
+      queryClient.clear();
       router.push("/login");
     } finally {
       setIsLoading(false);
@@ -233,6 +192,47 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const userHasAnyRole = React.useCallback((r: string[]) => hasAnyRole(authUser, r), [authUser]);
   const userHasAllRoles = React.useCallback((r: string[]) => hasAllRoles(authUser, r), [authUser]);
   const userCan = React.useCallback((action: PermissionAction) => can(authUser, action), [authUser]);
+  const userIsReadOnly = React.useCallback(
+    (role?: string) => {
+      if (!authUser) return false;
+      const emailLower = (authUser.email || "").toLowerCase().trim();
+      if (emailLower === "administrator") return false;
+      const normRoles = (authUser.roles || []).map((r) => (typeof r === "string" ? r : "").toLowerCase().trim());
+      // Admin, Administrator, System Manager hold universal administrative write capabilities
+      if (normRoles.some((r) => r === "admin" || r === "system manager" || r === "administrator")) {
+        return false;
+      }
+
+      const readOnlySet = new Set(
+        (authUser.read_only_roles || []).map((r) => r.toLowerCase().trim())
+      );
+      (authUser.roles || []).forEach((r) => {
+        const s = String(r).toLowerCase().trim();
+        if (s.endsWith(" (view)")) {
+          readOnlySet.add(s.replace(" (view)", "").trim());
+        }
+      });
+
+      if (role) {
+        const target = role.toLowerCase().trim().replace(" (view)", "");
+        if (target === "admin" || target === "manager" || target === "system manager" || target === "administrator") {
+          return false;
+        }
+        return readOnlySet.has(target);
+      }
+
+      // If no specific role was queried, return true ONLY if all assigned business roles are read-only
+      const businessRoles = normRoles.filter(
+        (r) => r !== "admin" && r !== "system manager" && r !== "administrator"
+      );
+      if (businessRoles.length === 0) return false;
+      return businessRoles.every((r) => {
+        const base = r.replace(" (view)", "").trim();
+        return readOnlySet.has(base) || r.endsWith(" (view)");
+      });
+    },
+    [authUser]
+  );
 
   // Prevent protected pages from mounting and triggering unauthenticated API cascades during initialization
   if (isLoading && pathname !== "/login" && !pathname?.startsWith("/login")) {
@@ -252,7 +252,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         authUser,
         roles: authUser?.roles || EMPTY_ROLES,
-        agencyContext,
+        read_only_roles: authUser?.read_only_roles || EMPTY_ROLES,
         isLoading,
         login,
         logout,
@@ -261,6 +261,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         hasAnyRole: userHasAnyRole,
         hasAllRoles: userHasAllRoles,
         can: userCan,
+        isReadOnly: userIsReadOnly,
         demoUserKey,
         switchDemoUser,
       }}

@@ -4,8 +4,8 @@
  * Endpoints:
  * - POST /api/method/login
  * - POST /api/method/logout
- * - POST /api/method/agency_tracking.auth_api.get_current_user
- * - POST /api/method/agency_tracking.auth_api.get_csrf_token
+ * - POST /api/method/agency_tracking.api.auth.read?op=get_current_user
+ * - POST /api/method/agency_tracking.api.auth.read?op=get_csrf_token
  */
 
 import { requestV2, setCachedCsrfToken, clearCsrfToken, getCachedOrFetchCsrfToken } from "./client";
@@ -21,7 +21,7 @@ export interface V2CurrentUserResponse {
   user: string;
   full_name: string;
   roles: string[];
-  contractor?: string | null;
+  read_only_roles?: string[];
   is_internal_staff?: boolean;
 }
 
@@ -37,6 +37,7 @@ export async function loginV2(usr: string, pwd: string): Promise<V2LoginResponse
     });
   } catch (err: any) {
     const isTimestampMismatch =
+      err?.statusCode === 417 ||
       err?.status === 417 ||
       String(err?.message || "").includes("Document has been modified") ||
       err?.excType === "TimestampMismatchError";
@@ -89,7 +90,7 @@ export async function logoutV2(): Promise<void> {
  */
 export async function getCurrentUserV2(): Promise<V2AuthUser | null> {
   const data = await requestV2<V2CurrentUserResponse | null>(
-    "/api/method/agency_tracking.auth_api.get_current_user",
+    "/api/method/agency_tracking.api.auth.read?op=get_current_user",
     { method: "GET" }
   );
 
@@ -113,9 +114,44 @@ export async function getCurrentUserV2(): Promise<V2AuthUser | null> {
     user: data.user,
     full_name: data.full_name || data.user,
     roles: normalizedRoles,
-    contractor: data.contractor || null,
-    is_internal_staff: typeof data.is_internal_staff === "boolean" ? data.is_internal_staff : undefined,
+    read_only_roles: Array.isArray(data.read_only_roles) ? data.read_only_roles : [],
+    is_internal_staff: typeof data.is_internal_staff === "boolean" ? data.is_internal_staff : true,
   };
+}
+
+export interface V2AssignableRole {
+  role: string;
+  can_be_read_only: boolean;
+}
+
+/**
+ * Returns assignable app-specific roles with access mode capabilities.
+ * Authoritative Backend Endpoint: auth_api.get_assignable_roles(with_access=1)
+ */
+export async function getAssignableRolesWithAccessV2(): Promise<V2AssignableRole[]> {
+  const result = await requestV2<any>(
+    "/api/method/agency_tracking.api.auth.read?op=get_assignable_roles",
+    {
+      method: "POST",
+      body: { with_access: 1 },
+    }
+  );
+  const payload = (result && "message" in result && (result as any).message) ? (result as any).message : result;
+  if (Array.isArray(payload)) {
+    return payload.map((item: any) => {
+      if (typeof item === "string") {
+        return {
+          role: item,
+          can_be_read_only: !["Manager", "Admin", "Administrator", "System Manager"].includes(item),
+        };
+      }
+      return {
+        role: item.role || item.name || String(item),
+        can_be_read_only: Boolean(item.can_be_read_only),
+      };
+    });
+  }
+  return [];
 }
 
 /**
@@ -125,7 +161,7 @@ export async function getCurrentUserV2(): Promise<V2AuthUser | null> {
  */
 export async function getAssignableRolesV2(): Promise<string[]> {
   const result = await requestV2<string[] | { message: string[] }>(
-    "/api/method/agency_tracking.auth_api.get_assignable_roles",
+    "/api/method/agency_tracking.api.auth.read?op=get_assignable_roles",
     { method: "POST" }
   );
 

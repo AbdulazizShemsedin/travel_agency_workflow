@@ -24,6 +24,7 @@ export interface V2EmployeeRecord {
   user_type: string;
   creation: string;
   roles: string[];
+  read_only_roles?: string[];
 }
 
 export interface CreateEmployeePayload {
@@ -43,6 +44,7 @@ export interface UpdateEmployeeRolesPayload {
 
 export interface UpdateEmployeeInfoPayload {
   email: string;
+  new_email?: string;
   first_name: string;
   last_name?: string | null;
   phone?: string | null;
@@ -79,7 +81,7 @@ function normalizeAndDeduplicateRoles(rawRoles: unknown[]): string[] {
 
 export async function listEmployeeRosterV2(): Promise<V2EmployeeRecord[]> {
   const res = await requestV2<{ message?: any[] } | any[]>(
-    "/api/method/agency_tracking.employee_api.list_employee_roster",
+    "/api/method/agency_tracking.api.employee.read?op=list_employee_roster",
     { method: "POST" }
   );
   const list = Array.isArray(res) ? res : Array.isArray((res as any)?.message) ? (res as any).message : [];
@@ -95,6 +97,7 @@ export async function listEmployeeRosterV2(): Promise<V2EmployeeRecord[]> {
     user_type: "System User",
     creation: u.creation || "",
     roles: normalizeAndDeduplicateRoles(u.roles),
+    read_only_roles: Array.isArray(u.read_only_roles) ? u.read_only_roles : [],
   }));
 }
 
@@ -164,59 +167,30 @@ function resolveFrappeUserDocName(userIdentifier: string): string {
 
 /**
  * Retrieves the recorded password for a user from their User profile if available.
+ * Note: Go backend has no bio field and never stores a readable password. Always returns null.
  */
-export async function getUserPasswordV2(userEmail: string): Promise<string | null> {
-  try {
-    const docName = resolveFrappeUserDocName(userEmail);
-    const res = await requestV2<any>("/api/method/frappe.client.get_value", {
-      method: "POST",
-      body: {
-        doctype: "User",
-        filters: { name: docName },
-        fieldname: ["name", "bio"],
-      },
-    });
-    const bio = res?.bio || res?.message?.bio;
-    if (typeof bio === "string" && bio.startsWith("pwd:")) {
-      return bio.slice(4);
-    }
-    return null;
-  } catch (err) {
-    console.warn("[getUserPasswordV2] Could not fetch user password:", err);
-    return null;
-  }
+export async function getUserPasswordV2(_userEmail: string): Promise<string | null> {
+  return null;
 }
 
 /**
- * Saves/records the plain password into the User profile (bio field) so administrators
- * can view and communicate credentials to staff or foreign agents.
+ * Saves/records the plain password into the User profile.
+ * Note: Go backend has no bio field and never stores a readable password. No-op.
  */
-export async function saveUserPasswordRecordV2(userEmail: string, password: string): Promise<void> {
-  try {
-    const docName = resolveFrappeUserDocName(userEmail);
-    await requestV2("/api/method/frappe.client.set_value", {
-      method: "POST",
-      body: {
-        doctype: "User",
-        name: docName,
-        fieldname: { bio: `pwd:${password}` },
-      },
-    });
-  } catch (err) {
-    console.warn("[saveUserPasswordRecordV2] Could not save password record:", err);
-  }
+export async function saveUserPasswordRecordV2(_userEmail: string, _password: string): Promise<void> {
+  // No-op per Go backend specification
 }
 
 /**
  * Resets employee login password.
- * Uses agency_tracking.employee_api.reset_employee_password and persists the password record.
+ * Uses authoritative agency_tracking.api.employee.write?op=reset_employee_password.
  */
 export async function resetEmployeePasswordV2(
   userEmail: string,
   newPassword: string
 ): Promise<void> {
-  await resetEmployeePasswordApiV2(userEmail, newPassword);
-  await saveUserPasswordRecordV2(userEmail, newPassword);
+  const normalizedEmail = (userEmail || "").trim().toLowerCase();
+  await resetEmployeePasswordApiV2(normalizedEmail, newPassword);
 }
 
 /**
@@ -239,26 +213,46 @@ export async function deleteEmployeeV2(userEmail: string): Promise<DeleteEmploye
 }
 
 /**
- * Updates an employee's personal profile information (name, phone) on the User record.
- * Uses native frappe.client.set_value RPC per AGENTS.md Rule 7.
+ * Updates an employee's personal profile information (email, name, phone) via authoritative update_employee_info RPC.
+ * Go backend: POST /api/method/agency_tracking.api.employee.write?op=update_employee_info
  */
 export async function updateEmployeeInfoV2(
   payload: UpdateEmployeeInfoPayload
-): Promise<void> {
-  const email = payload.email.trim().toLowerCase();
-  await requestV2("/api/method/frappe.client.set_value", {
-    method: "POST",
-    body: {
-      doctype: "User",
-      name: email,
-      fieldname: {
-        first_name: payload.first_name.trim(),
-        last_name: (payload.last_name || "").trim(),
-        phone: (payload.phone || "").trim(),
-        mobile_no: (payload.mobile_no || payload.phone || "").trim(),
-      },
-    },
-  });
+): Promise<{ email: string; first_name?: string; last_name?: string; full_name?: string; phone?: string; mobile_no?: string }> {
+  const body: Record<string, any> = {
+    email: payload.email.trim().toLowerCase(),
+    first_name: payload.first_name.trim(),
+  };
+  if (payload.new_email) {
+    body.new_email = payload.new_email.trim().toLowerCase();
+  }
+  if (payload.last_name !== undefined) {
+    body.last_name = payload.last_name != null ? payload.last_name.trim() : "";
+  }
+  if (payload.phone !== undefined) {
+    body.phone = payload.phone != null ? payload.phone.trim() : "";
+  }
+  if (payload.mobile_no !== undefined) {
+    body.mobile_no = payload.mobile_no != null ? payload.mobile_no.trim() : "";
+  }
+
+  const res = await requestV2<any>(
+    "/api/method/agency_tracking.api.employee.write?op=update_employee_info",
+    {
+      method: "POST",
+      body,
+    }
+  );
+
+  const finalEmail = body.new_email || body.email;
+  return {
+    email: res?.email || finalEmail,
+    first_name: res?.first_name || body.first_name,
+    last_name: res?.last_name || body.last_name,
+    full_name: res?.full_name,
+    phone: res?.phone || body.phone,
+    mobile_no: res?.mobile_no || body.mobile_no,
+  };
 }
 
 /**
@@ -287,7 +281,7 @@ export interface EmployeeApiRecord {
  */
 export async function listEmployeesApiV2(): Promise<EmployeeApiRecord[]> {
   const result = await requestV2<EmployeeApiRecord[] | { employees?: EmployeeApiRecord[] }>(
-    "/api/method/agency_tracking.employee_api.list_employees",
+    "/api/method/agency_tracking.api.employee.read?op=list_employees",
     { method: "POST" }
   );
   if (Array.isArray(result)) return result;
@@ -308,7 +302,7 @@ export async function createEmployeeApiV2(payload: {
   send_welcome_email?: boolean;
 }): Promise<EmployeeApiRecord> {
   const result = await requestV2<EmployeeApiRecord>(
-    "/api/method/agency_tracking.employee_api.create_employee",
+    "/api/method/agency_tracking.api.employee.write?op=create_employee",
     {
       method: "POST",
       body: {
@@ -318,7 +312,7 @@ export async function createEmployeeApiV2(payload: {
         ...(payload.phone?.trim() ? { phone: payload.phone.trim() } : {}),
         ...(payload.password?.trim() ? { password: payload.password.trim() } : {}),
         roles: payload.roles,
-        send_welcome_email: payload.send_welcome_email ?? false,
+        // No welcome email: the backend never sends one (it creates the user with it off).
       },
     }
   );
@@ -337,7 +331,7 @@ export async function updateEmployeeRolesApiV2(
 ): Promise<string[]> {
   const normalizedRoles = normalizeAndDeduplicateRoles(roles);
   const result = await requestV2<any>(
-    "/api/method/agency_tracking.employee_api.update_employee_roles",
+    "/api/method/agency_tracking.api.employee.write?op=update_employee_roles",
     {
       method: "POST",
       body: { email, roles: normalizedRoles },
@@ -348,17 +342,21 @@ export async function updateEmployeeRolesApiV2(
 }
 
 /**
- * Resets an employee's password via employee_api.reset_employee_password.
+ * Resets an employee's password via authoritative employee_api.reset_employee_password RPC.
+ * Go backend: POST /api/method/agency_tracking.api.employee.write?op=reset_employee_password
+ * Requires a password of at least 8 characters.
  */
 export async function resetEmployeePasswordApiV2(
   email: string,
   newPassword: string
 ): Promise<void> {
+  const normalizedEmail = (email || "").trim().toLowerCase();
   await requestV2(
-    "/api/method/agency_tracking.employee_api.reset_employee_password",
+    "/api/method/agency_tracking.api.employee.write?op=reset_employee_password",
     {
       method: "POST",
-      body: { email, new_password: newPassword },
+      // Send the exact entered password without silently trimming/altering characters.
+      body: { email: normalizedEmail, new_password: newPassword },
     }
   );
 }
@@ -371,7 +369,7 @@ export async function toggleEmployeeStatusApiV2(
   enabled: boolean
 ): Promise<{ status: string; enabled: boolean }> {
   return requestV2(
-    "/api/method/agency_tracking.employee_api.toggle_employee_status",
+    "/api/method/agency_tracking.api.employee.write?op=toggle_employee_status",
     {
       method: "POST",
       body: { email, enabled },
@@ -393,7 +391,7 @@ export interface DeleteEmployeeResult {
  */
 export async function deleteEmployeeApiV2(email: string): Promise<DeleteEmployeeResult> {
   const res = await requestV2<DeleteEmployeeResult>(
-    "/api/method/agency_tracking.employee_api.delete_employee",
+    "/api/method/agency_tracking.api.employee.write?op=delete_employee",
     { method: "POST", body: { email } }
   );
   return (res as any)?.message || res;

@@ -1,6 +1,6 @@
 /**
- * Demo Contractors Fixture (V2 Foreign Agencies)
- * Follows V2 Contractor contract: name, contractor_name, country, user_email, user_first_name, contact_person, phone, email, active_status
+ * Demo Contractors Fixture (V2 Partner Agencies)
+ * Follows V2 Contractor schema: name, contractor_name, country, contact_person, phone, whatsapp, email, active_status
  */
 
 import { V2ContractorRecord } from "@/lib/api/v2/contractors";
@@ -11,9 +11,7 @@ export const DEMO_CONTRACTORS: V2ContractorRecord[] = [
     contractor_name: "Tihamat Asir Recruitment company",
     company_name: "Tihamat Asir Recruitment company",
     country: "Saudi Arabia",
-    user_email: "am25521@hotmail.com",
-    user_first_name: "Abdullah Al-Bariqi",
-    contact_person: "Tihamat Asir Recruitment Office",
+    contact_person: "Abdullah Al-Bariqi",
     phone: "+966502936544",
     whatsapp: "+966502936544",
     email: "am25521@hotmail.com",
@@ -29,8 +27,6 @@ export const DEMO_CONTRACTORS: V2ContractorRecord[] = [
     contractor_name: "Gulf Horizon Recruitment Bureau",
     company_name: "Gulf Horizon Recruitment Bureau",
     country: "Kuwait",
-    user_email: "operations@gulfhorizon-kw.com",
-    user_first_name: "Bader Al-Sabah",
     contact_person: "Bader Al-Sabah",
     phone: "+965 99 887 766",
     whatsapp: "+965 99 887 766",
@@ -46,8 +42,6 @@ export const DEMO_CONTRACTORS: V2ContractorRecord[] = [
     contractor_name: "Al-Ahly Recruitment Group KSA",
     company_name: "Al-Ahly Recruitment Group KSA",
     country: "Saudi Arabia",
-    user_email: "contact@alahly-recruitment.sa",
-    user_first_name: "Fahad Al-Harbi",
     contact_person: "Fahad Al-Harbi",
     phone: "+966 55 432 1098",
     whatsapp: "+966 55 432 1098",
@@ -63,8 +57,6 @@ export const DEMO_CONTRACTORS: V2ContractorRecord[] = [
     contractor_name: "Jeddah Domestic Services Agency",
     company_name: "Jeddah Domestic Services Agency",
     country: "Saudi Arabia",
-    user_email: "info@jeddahservices.sa",
-    user_first_name: "Khalid Al-Zahrani",
     contact_person: "Khalid Al-Zahrani",
     phone: "+966 54 987 6543",
     whatsapp: "+966 54 987 6543",

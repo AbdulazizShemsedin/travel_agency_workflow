@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../../src/background/collectorWorker.ts"],
+  "sourcesContent": ["/**\n * Ethio-LMIS Contracts Collector \u2014 Service Worker\n * Keeps extension badge clean; does not run background scraping or candidate autofill.\n */\n\nconst chromeExt = (globalThis as any).chrome;\n\nchromeExt?.runtime?.onInstalled?.addListener(() => {\n  try {\n    chromeExt?.action?.setBadgeText?.({ text: \"\" });\n  } catch {\n    // Ignore badge init errors in headless contexts\n  }\n});\n"],
+  "mappings": ";AAKA,IAAM,YAAa,WAAmB;AAEtC,WAAW,SAAS,aAAa,YAAY,MAAM;AACjD,MAAI;AACF,eAAW,QAAQ,eAAe,EAAE,MAAM,GAAG,CAAC;AAAA,EAChD,QAAQ;AAAA,EAER;AACF,CAAC;",
+  "names": []
+}

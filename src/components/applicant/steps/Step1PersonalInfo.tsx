@@ -2,12 +2,14 @@
 
 import * as React from "react";
 import { UseFormReturn } from "react-hook-form";
-import { Camera, DollarSign, Image as ImageIcon, Loader2, ScanLine, CheckCircle2, FileText, UploadCloud, ShieldCheck, AlertTriangle, Globe2, Trash2, ClipboardPaste } from "lucide-react";
+import { Camera, DollarSign, Image as ImageIcon, Loader2, ScanLine, CheckCircle2, FileText, UploadCloud, ShieldCheck, AlertTriangle, Globe2, Trash2, ClipboardPaste, Building2 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { BaseApplicantFormValues, GENDER_OPTIONS, RELIGION_OPTIONS, MARITAL_STATUS_OPTIONS, DESTINATION_COUNTRY_OPTIONS } from "@/lib/validations/applicant.schema";
 import { uploadFileV2, parsePassportFileV2 } from "@/lib/api/v2";
 import { listApplicantsV2, checkApplicantUniquenessV2 } from "@/lib/api/v2/applicants";
+import { listContractorsV2 } from "@/lib/api/v2/contractors";
 import { parseMRZText } from "@/lib/utils/mrzScanner";
-import { PLACE_OF_BIRTH_OPTIONS } from "@/components/agent/CandidateFilters";
+import { PLACE_OF_BIRTH_OPTIONS } from "@/lib/applicant/otherFields";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -58,6 +60,23 @@ export function Step1PersonalInfo({ form, locked = false, editingApplicantName }
   const [customOtherCountry, setCustomOtherCountry] = React.useState<string>(
     !isKnownPredefinedCountry && currentDestCountry !== "Other" ? currentDestCountry : ""
   );
+
+  const isMuayena = watch("entry_track") === "Muayena" || watch("applicant_type") === "Muayena";
+  const { data: contractors = [] } = useQuery({
+    queryKey: ["foreign-contractors-registered", currentDestCountry],
+    queryFn: () => listContractorsV2(currentDestCountry ? { country: currentDestCountry } : undefined),
+    staleTime: 60_000,
+  });
+
+  const prevDestCountryRef = React.useRef(currentDestCountry);
+  React.useEffect(() => {
+    if (prevDestCountryRef.current && prevDestCountryRef.current !== currentDestCountry) {
+      if (isMuayena && !locked) {
+        setValue("muayena_agency", "", { shouldDirty: true, shouldValidate: true });
+      }
+    }
+    prevDestCountryRef.current = currentDestCountry;
+  }, [currentDestCountry, isMuayena, locked, setValue]);
 
   // Live duplicate-passport + immediate validation
   const [passportConflict, setPassportConflict] = React.useState<string | null>(null);
@@ -235,7 +254,10 @@ export function Step1PersonalInfo({ form, locked = false, editingApplicantName }
     }
     const placeOfBirth = d.place_of_birth || d.birth_place;
     if (placeOfBirth) {
-      setValue("place_of_birth", String(placeOfBirth).toUpperCase().trim(), { shouldDirty: true, shouldValidate: true, shouldTouch: true });
+      const currentPob = getValues("place_of_birth");
+      if (!currentPob || !currentPob.trim()) {
+        setValue("place_of_birth", String(placeOfBirth).toUpperCase().trim(), { shouldDirty: true, shouldValidate: true, shouldTouch: true });
+      }
     }
 
     setOcrSuccessData({
@@ -278,12 +300,12 @@ export function Step1PersonalInfo({ form, locked = false, editingApplicantName }
       try {
         const uploadRes = await uploadFileV2(file, true);
         if (isOcrCancelledRef.current) return;
-        const fileUrl = uploadRes?.file_url || "";
-        if (fileUrl) {
-          uploadedUrl = fileUrl;
-          setValue("passport_scan", fileUrl, { shouldDirty: true, shouldValidate: true });
-          setValue("passport_copy" as any, fileUrl, { shouldDirty: true, shouldValidate: true });
-          setValue("passport_image" as any, fileUrl, { shouldDirty: true, shouldValidate: true });
+        const fileIdOrUrl = uploadRes?.id || uploadRes?.file_id || uploadRes?.file_url || "";
+        if (fileIdOrUrl) {
+          uploadedUrl = fileIdOrUrl;
+          setValue("passport_scan", fileIdOrUrl, { shouldDirty: true, shouldValidate: true });
+          setValue("passport_copy" as any, fileIdOrUrl, { shouldDirty: true, shouldValidate: true });
+          setValue("passport_image" as any, fileIdOrUrl, { shouldDirty: true, shouldValidate: true });
         }
       } catch (e) {
         console.warn("File upload notice:", e);
@@ -390,11 +412,11 @@ export function Step1PersonalInfo({ form, locked = false, editingApplicantName }
 
       try {
         const res = await uploadFileV2(file, true);
-        const fileUrl = res?.file_url || "";
-        if (fileUrl) {
-          setValue("profile_photo_url", fileUrl, { shouldDirty: true, shouldValidate: true });
-          setValue("photo_passport", fileUrl, { shouldDirty: true, shouldValidate: true });
-          setValue("photograph" as any, fileUrl, { shouldDirty: true, shouldValidate: true });
+        const fileIdOrUrl = res?.id || res?.file_id || res?.file_url || "";
+        if (fileIdOrUrl) {
+          setValue("profile_photo_url", fileIdOrUrl, { shouldDirty: true, shouldValidate: true });
+          setValue("photo_passport", fileIdOrUrl, { shouldDirty: true, shouldValidate: true });
+          setValue("photograph" as any, fileIdOrUrl, { shouldDirty: true, shouldValidate: true });
           toast.success("Portrait photo uploaded successfully!");
         } else {
           toast.error("We couldn't save the portrait photo. Please try uploading again.");
@@ -416,17 +438,17 @@ export function Step1PersonalInfo({ form, locked = false, editingApplicantName }
 
       try {
         const res = await uploadFileV2(file, true);
-        const fileUrl = res?.file_url || "";
-        if (fileUrl) {
-          setValue("photo_full_body", fileUrl, { shouldDirty: true, shouldValidate: true });
+        const fileIdOrUrl = res?.id || res?.file_id || res?.file_url || "";
+        if (fileIdOrUrl) {
+          setValue("photo_full_body", fileIdOrUrl, { shouldDirty: true, shouldValidate: true });
           if (!getValues("photograph")) {
-            setValue("photograph" as any, fileUrl, { shouldDirty: true, shouldValidate: true });
+            setValue("photograph" as any, fileIdOrUrl, { shouldDirty: true, shouldValidate: true });
           }
           if (!getValues("photo_passport")) {
-            setValue("photo_passport" as any, fileUrl, { shouldDirty: true, shouldValidate: true });
+            setValue("photo_passport" as any, fileIdOrUrl, { shouldDirty: true, shouldValidate: true });
           }
           if (!getValues("profile_photo_url")) {
-            setValue("profile_photo_url" as any, fileUrl, { shouldDirty: true, shouldValidate: true });
+            setValue("profile_photo_url" as any, fileIdOrUrl, { shouldDirty: true, shouldValidate: true });
           }
           toast.success("Full body photo uploaded successfully!");
         } else {
@@ -851,7 +873,7 @@ export function Step1PersonalInfo({ form, locked = false, editingApplicantName }
           <CardContent className="space-y-5">
             {/* Corridor & Deployment Type Configuration Card */}
             <div className="rounded-xl border border-slate-200 dark:border-[#26262d] bg-slate-50/70 dark:bg-[#16161b] p-4 space-y-4">
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className={cn("grid grid-cols-1 gap-4", isMuayena ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
                 {/* 1. Target Destination Country */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
@@ -959,6 +981,7 @@ export function Step1PersonalInfo({ form, locked = false, editingApplicantName }
                       onClick={() => {
                         setValue("applicant_type", "Standard", { shouldDirty: true, shouldValidate: true });
                         setValue("entry_track" as any, "Standard", { shouldDirty: true, shouldValidate: true });
+                        setValue("muayena_agency", "", { shouldDirty: true, shouldValidate: true });
                         if (watch("contact_person_name") === "Muayena") {
                           setValue("contact_person_name", "", { shouldDirty: true });
                           setValue("emergency_relationship", "", { shouldDirty: true });
@@ -996,6 +1019,37 @@ export function Step1PersonalInfo({ form, locked = false, editingApplicantName }
                     </button>
                   </div>
                 </div>
+
+                {/* 3. Muayena Foreign Agency Picker (Shown only for Muayena Track) */}
+                {isMuayena && (
+                  <div className="space-y-1.5 flex flex-col justify-between" id="field-muayena_agency">
+                    <div>
+                      <Label htmlFor="muayena_agency" className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <Building2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                        Muayena Foreign Agency <span className="text-rose-500">*</span>
+                      </Label>
+                      <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                        Select destination partner agency in {currentDestCountry}.
+                      </p>
+                    </div>
+                    <Select
+                      id="muayena_agency"
+                      {...register("muayena_agency")}
+                      disabled={locked}
+                      error={Boolean(errors.muayena_agency)}
+                    >
+                      <option value="">Select Agency ({currentDestCountry})...</option>
+                      {contractors.map((c) => (
+                        <option key={c.name} value={c.name}>
+                          {c.company_name || c.name} {c.country ? `(${c.country})` : ""}
+                        </option>
+                      ))}
+                    </Select>
+                    {errors.muayena_agency && (
+                      <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">{errors.muayena_agency.message}</p>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1143,26 +1197,22 @@ export function Step1PersonalInfo({ form, locked = false, editingApplicantName }
                     </Label>
                     <span className="text-[10px] text-slate-400 font-normal">Optional / Auto-extracted</span>
                   </div>
-                  <select
+                  <Input
                     id="place_of_birth"
+                    list="pob_options_list_1"
+                    placeholder="e.g. ADDIS ABABA, LOMA, ANGECHA"
                     {...register("place_of_birth")}
                     disabled={locked}
                     className={cn(
-                      "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
+                      "w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs uppercase text-slate-900 dark:text-zinc-200",
                       errors.place_of_birth ? "border-rose-500 ring-1 ring-rose-500" : ""
                     )}
-                  >
-                    <option value="">Select Place of Birth...</option>
+                  />
+                  <datalist id="pob_options_list_1">
                     {PLACE_OF_BIRTH_OPTIONS.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
+                      <option key={opt} value={opt} />
                     ))}
-                    {watchPlaceOfBirth &&
-                      !PLACE_OF_BIRTH_OPTIONS.includes(watchPlaceOfBirth.toUpperCase().trim() as any) && (
-                        <option value={watchPlaceOfBirth}>{watchPlaceOfBirth}</option>
-                      )}
-                  </select>
+                  </datalist>
                   {errors.place_of_birth && (
                     <p className="text-xs text-rose-600 dark:text-rose-400 mt-1 font-medium">{errors.place_of_birth.message}</p>
                   )}
@@ -1283,7 +1333,7 @@ export function Step1PersonalInfo({ form, locked = false, editingApplicantName }
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div className="space-y-1.5">
                 <Label htmlFor="phone_number" className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
-                  Phone Number <span className="text-rose-500">*</span>
+                  Phone Number <span className="text-slate-400 dark:text-zinc-500 font-normal text-[11px] ml-1">(Optional)</span>
                 </Label>
                 <Input
                   id="phone_number"
@@ -1361,28 +1411,27 @@ export function Step1PersonalInfo({ form, locked = false, editingApplicantName }
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="place_of_birth" className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
-                    Place of Birth <span className="text-rose-500">*</span>
-                  </Label>
-                  <select
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="place_of_birth" className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
+                      Place of Birth
+                    </Label>
+                    <span className="text-[10px] text-slate-400 font-normal">Optional / Auto-extracted</span>
+                  </div>
+                  <Input
                     id="place_of_birth"
+                    list="pob_options_list_2"
+                    placeholder="e.g. ADDIS ABABA, LOMA, ANGECHA"
                     {...register("place_of_birth")}
                     className={cn(
-                      "select-styled w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs text-slate-900 dark:text-zinc-200",
+                      "w-full h-9 rounded-md border border-slate-300 dark:border-[#2b2b35] bg-white dark:bg-[#121215] px-3 py-1 text-xs uppercase text-slate-900 dark:text-zinc-200",
                       errors.place_of_birth ? "border-rose-500 ring-1 ring-rose-500" : ""
                     )}
-                  >
-                    <option value="">Select Place of Birth...</option>
+                  />
+                  <datalist id="pob_options_list_2">
                     {PLACE_OF_BIRTH_OPTIONS.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
+                      <option key={opt} value={opt} />
                     ))}
-                    {watchPlaceOfBirth &&
-                      !PLACE_OF_BIRTH_OPTIONS.includes(watchPlaceOfBirth.toUpperCase().trim() as any) && (
-                        <option value={watchPlaceOfBirth}>{watchPlaceOfBirth}</option>
-                      )}
-                  </select>
+                  </datalist>
                   {errors.place_of_birth && (
                     <p className="text-xs text-rose-600 dark:text-rose-400 mt-1 font-medium">{errors.place_of_birth.message}</p>
                   )}

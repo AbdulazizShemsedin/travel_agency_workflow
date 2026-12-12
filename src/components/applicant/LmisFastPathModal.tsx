@@ -51,20 +51,10 @@ export function LmisFastPathModal({
   onSuccess,
 }: LmisFastPathModalProps) {
   const queryClient = useQueryClient();
-  const { roles } = useAuth();
-  const userRoles = Array.isArray(roles) ? roles.map(String) : [];
+  const { can } = useAuth();
 
-  // Authorized roles per backend contract: Saudi LMIS, Kuwait LMIS, Manager, Admin
-  const isAuthorized = userRoles.some((r) =>
-    [
-      "Saudi LMIS",
-      "Kuwait LMIS",
-      "Manager",
-      "Admin",
-      "Administrator",
-      "System Manager",
-    ].includes(r)
-  );
+  // Authorized roles per backend contract: Saudi LMIS, Kuwait LMIS, Manager, Admin (write only)
+  const isAuthorized = can("editLms");
 
   const getCleanLaborId = (val?: string) => (val && !val.toUpperCase().startsWith("APP-") ? val : "");
   const [nationalId, setNationalId] = React.useState(initialValues?.national_id || "");

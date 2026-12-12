@@ -38,7 +38,7 @@ export function TourIntroModal({
 }: TourIntroModalProps) {
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onExit()}>
-      <DialogContent className="max-w-2xl max-h-[90vh] p-0 flex flex-col overflow-hidden border-slate-200 dark:border-[#26262e] bg-white dark:bg-[#111116] shadow-2xl">
+      <DialogContent hideCloseButton className="max-w-2xl max-h-[90vh] p-0 flex flex-col overflow-hidden border-slate-200 dark:border-[#26262e] bg-white dark:bg-[#111116] shadow-2xl">
         {/* Header Banner */}
         <div className="p-6 bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-900 dark:from-emerald-950 dark:via-emerald-900 dark:to-slate-950 text-white border-b border-emerald-800/60">
           <div className="flex items-center justify-between">

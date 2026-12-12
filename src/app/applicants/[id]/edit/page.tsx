@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, ArrowLeft, Loader2, AlertTriangle } from "lucide-react";
-import { getApplicantV2, listPlacementsV2, listMyClearanceStepsV2, V2ApplicantDetails } from "@/lib/api/v2";
+import { getApplicantV2, listPlacementsForApplicantV2, listMyClearanceStepsV2, V2ApplicantDetails } from "@/lib/api/v2";
 import { ApplicantRegistrationForm } from "@/components/applicant/ApplicantRegistrationForm";
 import { Button } from "@/components/ui/button";
 
@@ -31,7 +31,7 @@ export default function EditApplicantPage() {
 
   const { data: placements = [] } = useQuery({
     queryKey: ["placements", applicantId],
-    queryFn: () => listPlacementsV2([{ applicant: applicantId }]),
+    queryFn: () => listPlacementsForApplicantV2(applicantId),
     enabled: !!applicantId,
   });
 
@@ -77,24 +77,6 @@ export default function EditApplicantPage() {
       sponsor_email: (applicant as any).sponsor_email || (activePlacement as any)?.employer_email || (activePlacement as any)?.sponsor_email || "",
       agent: (applicant as any).agent || activePlacement?.saudi_agency_name || (activePlacement as any)?.kuwait_agency_name || "",
       contract_number: (applicant as any).contract_number || activePlacement?.contract_number || "",
-      video_url:
-        applicant?.video_url ||
-        (applicant as any)?.intro_video ||
-        (applicant as any)?.video ||
-        (activePlacement as any)?.video_url ||
-        "",
-      intro_video:
-        applicant?.video_url ||
-        (applicant as any)?.intro_video ||
-        (applicant as any)?.video ||
-        (activePlacement as any)?.video_url ||
-        "",
-      video:
-        applicant?.video_url ||
-        (applicant as any)?.intro_video ||
-        (applicant as any)?.video ||
-        (activePlacement as any)?.video_url ||
-        "",
       active_placement: activePlacement,
     };
   }, [applicant, activePlacement, taeshirInjazId]);

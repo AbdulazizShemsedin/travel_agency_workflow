@@ -607,7 +607,7 @@ export function OperationalTable<T extends Record<string, any> = any>({
       {/* ------------------------------------------------------------- */}
       {/* Compact Excel-Like Table Body with TanStack Table Rendering   */}
       {/* ------------------------------------------------------------- */}
-      <div className="relative flex-1 min-h-0 w-full max-w-full overflow-x-auto overflow-y-auto lg:overflow-hidden touch-pan-x">
+      <div className="relative flex-1 min-h-0 w-full max-w-full overflow-x-auto overflow-y-auto touch-pan-x">
         <table className="w-full min-w-0 text-left text-xs border-collapse border border-slate-300 dark:border-[#272730] lg:table-fixed">
           {/* Sticky Header */}
           <thead className="sticky top-0 z-30 text-[10px] xl:text-[11px] font-bold text-slate-700 dark:text-zinc-300 uppercase tracking-wider bg-slate-100 dark:bg-[#181820] border-b border-slate-300 dark:border-[#272730] leading-snug">
@@ -741,6 +741,8 @@ export function OperationalTable<T extends Record<string, any> = any>({
                   <tr
                     key={row.id}
                     onClick={() => onRowClick?.(row.original)}
+                    data-candidate-id={(row.original as any)?.applicantId || (row.original as any)?.applicant_id || (row.original as any)?.name}
+                    data-tour="followup-candidate-row"
                     className={cn(
                       "group transition-colors duration-100 hover:bg-emerald-50/60 dark:hover:bg-[#1a2e26]/30",
                       onRowClick ? "cursor-pointer" : "cursor-default",
@@ -809,12 +811,12 @@ export function OperationalTable<T extends Record<string, any> = any>({
             of <strong className="text-slate-800 dark:text-white">{totalEntries}</strong> entries
           </span>
 
-          {/* Direct Clickable Page Size Buttons (10, 15, 25, 50) */}
+          {/* Direct Clickable Page Size Buttons (10, 15, 25, 50, 100) */}
           <div className="flex items-center gap-1">
             <span className="text-xs text-slate-500 dark:text-zinc-400 font-medium mr-1">
               Show:
             </span>
-            {[10, 15, 25, 50].map((size) => {
+            {[10, 15, 25, 50, 100].map((size) => {
               const isCurrent = table.getState().pagination.pageSize === size;
               return (
                 <button

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useQueryClient, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -35,6 +36,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
@@ -48,6 +50,17 @@ import { cn } from "@/lib/utils";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { hasAnyV2Role } from "@/lib/auth/v2Roles";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
+import {
+  canUserOperateClearanceStep,
+  checkClearanceOperationGate,
+  checkConfirmDepartureGate,
+  checkRescheduleGate,
+  isClearanceStepComplete,
+  isClearanceStepTerminal,
+  isKuwaitCountry,
+  isMedical2ExemptForGender,
+} from "@/lib/workflow/prerequisites";
+import { resolveSelectedMedicalEligibility } from "@/lib/api/v2/medical";
 import {
   completeClearanceStepV2,
   startClearanceStepV2,
@@ -66,25 +79,40 @@ import {
   setStepRemarksV2,
   undoForfeitInjazV2,
   forfeitInjazAndRestartV2,
+  unwrapClearanceStepPayload,
   LMIS_WORKING_STATUSES,
+  LMIS_SELECTABLE_WORKING_STATUSES,
   LMIS_REJECTION_REASONS,
   listMyClearanceStepsV2,
 } from "@/lib/api/v2/clearance";
-import { updateApplicantForLmisV2, updateApplicantV2 } from "@/lib/api/v2/applicants";
+import { applyPoliceAsharaUpdateToRows } from "@/lib/api/v2/operational";
+import {
+  updateApplicantForLmisV2,
+  updateApplicantV2,
+  toClientCocStatus,
+  toBackendCocStatus,
+  CLIENT_COC_STATUS_OPTIONS,
+} from "@/lib/api/v2/applicants";
 import {
   recordPredepartureMedicalResultV2,
   recordTicketDetailsV2,
   recordRescheduleV2,
   advancePlacementV2,
+  advancePlacementToProcessingWithMedicalSyncV2,
+  advancePlacementToDepartedV2,
+  getPlacementV2,
   uploadPlacementVisaV2,
   updatePlacementParsedFieldsV2,
+  updatePlacementForLmisV2,
   setTicketingRemarksV2,
   recordFlightOutcomeV2,
 } from "@/lib/api/v2/placements";
 import { renderCvPdfV2 } from "@/lib/api/v2/cv";
+import { getFileDownloadUrl } from "@/lib/api/v2/documents";
 import { sendApplicantToExtension } from "@/lib/extensionBridge";
 import { downloadInjazDocumentPDF, InjazCandidateData } from "@/lib/pdf/injazDocumentGenerator";
 import { UndoLastStepButton } from "@/components/ui/UndoLastStepButton";
+import { MusanedCaseFieldsCard } from "@/components/applicant/MusanedCaseFieldsCard";
 
 interface ApplicantFollowUpWorkspaceProps {
   isOpen?: boolean;
@@ -97,7 +125,7 @@ interface ApplicantFollowUpWorkspaceProps {
 
 const TAESHIR_STATUS_OPTIONS = ["INFORMED", "RECEIVED", "READY TO EMBASSY"] as const;
 const INJAZ_PAYMENT_OPTIONS = ["Unpaid", "Printed", "Paid"] as const;
-const COC_STATUS_OPTIONS = ["Not Started", "In Training", "Certified", "Exempt"] as const;
+const COC_STATUS_OPTIONS = CLIENT_COC_STATUS_OPTIONS;
 const DEPARTURE_OUTCOMES = ["Departed", "Local return", "International return"] as const;
 
 export function ApplicantFollowUpWorkspace({
@@ -109,7 +137,13 @@ export function ApplicantFollowUpWorkspace({
   isFullPage = false,
 }: ApplicantFollowUpWorkspaceProps) {
   const queryClient = useQueryClient();
-  const { authUser, roles } = useAuth();
+  const { authUser, roles: allRoles, isReadOnly } = useAuth();
+  // Only roles held with write access decide what this screen lets the user change. A role held
+  // view-only still shows its data, but its buttons stay disabled (the backend refuses them anyway).
+  const roles = React.useMemo(
+    () => (allRoles || []).filter((r) => !isReadOnly(String(r))),
+    [allRoles, isReadOnly]
+  );
 
   // Local state copy of current applicant row for instant feedback
   const [currentRow, setCurrentRow] = React.useState<WorkspaceApplicantRow | null>(row);
@@ -129,107 +163,38 @@ export function ApplicantFollowUpWorkspace({
     enabled: Boolean(activePlacementIdentifier),
   });
 
+  // The server's row is the truth. Every change here reloads it, so a newer row replaces the local
+  // copy whole: an undo or another user's change (a stage going back, a cleared field) shows at once.
   React.useEffect(() => {
-    if (!row) return;
-    setCurrentRow((prev) => {
-      if (!prev) return row;
-      const isSameApplicant =
-        (row.applicantId && prev.applicantId === row.applicantId) ||
-        (row.name && prev.name === row.name) ||
-        (row.passportNumber && prev.passportNumber === row.passportNumber);
-      if (!isSameApplicant) return row;
+    if (row) {
+      setCurrentRow((prev) => {
+        if (!prev) return row;
+        // Preserve locally saved police ashara values if incoming row came unhydrated or defaulted to Pending
+        const asharaStatus =
+          row.policeAsharaStatus && row.policeAsharaStatus !== "Pending"
+            ? row.policeAsharaStatus
+            : prev.policeAsharaStatus && prev.policeAsharaStatus !== "Pending"
+            ? prev.policeAsharaStatus
+            : row.policeAsharaStatus;
+        const asharaApptDate = row.policeAsharaAppointmentDate || prev.policeAsharaAppointmentDate;
+        const asharaRemark = row.policeAsharaRemark || prev.policeAsharaRemark;
 
-      // Helper to preserve populated local field value if server row has undefined/blank
-      const resolveFollowUpField = (serverVal: any, localVal: any) => {
-        if (serverVal !== undefined && serverVal !== null && serverVal !== "" && serverVal !== "—") {
-          return serverVal;
-        }
-        return localVal !== undefined && localVal !== null && localVal !== "—" ? localVal : serverVal;
-      };
-
-      // Intelligently preserve locally modified statuses if refreshed row is stale
-      const localInjazPaid = (prev.injazPayment || "").toLowerCase() === "paid";
-      const serverInjazPaid = (row.injazPayment || "").toLowerCase() === "paid";
-      const resolvedInjazPayment = (localInjazPaid && !serverInjazPaid) ? prev.injazPayment : (row.injazPayment || prev.injazPayment);
-
-      const localTeshir = prev.teshirStatus;
-      const serverTeshir = row.teshirStatus;
-      const isServerTeshirValid = serverTeshir && serverTeshir !== "—" && serverTeshir !== "Pending" && serverTeshir !== "In Progress";
-      const resolvedTeshirStatus = isServerTeshirValid ? serverTeshir : (localTeshir || serverTeshir);
-
-      const localLmisIssued = (prev.lmisStatus || "").toUpperCase() === "ISSUED" || prev.lms?.status === "Issued" || prev.lms?.status === "Complete" || prev.lms?.status === "Completed";
-      const serverLmisIssued = (row.lmisStatus || "").toUpperCase() === "ISSUED" || row.lms?.status === "Issued" || row.lms?.status === "Complete" || row.lms?.status === "Completed";
-      const resolvedLmisStatus = (localLmisIssued && !serverLmisIssued) ? prev.lmisStatus : (row.lmisStatus || prev.lmisStatus);
-
-      const localEmbassyStamped =
-        (prev.embassyStatus || "").toLowerCase() === "stamped" ||
-        (prev.embassy?.status || "").toLowerCase() === "stamped" ||
-        (prev.embassy?.status || "").toLowerCase() === "approved" ||
-        (prev.embassy?.status || "").toLowerCase() === "complete" ||
-        (prev.embassy?.status || "").toLowerCase() === "completed";
-      const serverEmbassyStamped =
-        (row.embassyStatus || "").toLowerCase() === "stamped" ||
-        (row.embassy?.status || "").toLowerCase() === "stamped" ||
-        (row.embassy?.status || "").toLowerCase() === "approved" ||
-        (row.embassy?.status || "").toLowerCase() === "complete" ||
-        (row.embassy?.status || "").toLowerCase() === "completed";
-      const resolvedEmbassyStatus =
-        (localEmbassyStamped && !serverEmbassyStamped)
-          ? (prev.embassyStatus || "Stamped")
-          : (row.embassyStatus || prev.embassyStatus);
-
-      const localDeparted =
-        prev.departureStatus === "Departed" ||
-        prev.departureStatus === "Local return" ||
-        prev.departureStatus === "International return" ||
-        (prev.placementStatus || "").toLowerCase() === "departed";
-      const serverDeparted =
-        row.departureStatus === "Departed" ||
-        row.departureStatus === "Local return" ||
-        row.departureStatus === "International return" ||
-        (row.placementStatus || "").toLowerCase() === "departed";
-      const resolvedDepartureStatus =
-        (localDeparted && !serverDeparted)
-          ? prev.departureStatus
-          : (row.departureStatus || prev.departureStatus);
-
-      const localMedical2 = prev.medical2Status === "FIT" || prev.medical2Status === "UNFIT";
-      const serverMedical2 = row.medical2Status === "FIT" || row.medical2Status === "UNFIT";
-      const resolvedMedical2Status =
-        (localMedical2 && !serverMedical2)
-          ? prev.medical2Status
-          : (row.medical2Status || prev.medical2Status);
-
-      return {
-        ...row,
-        lmisStatus: resolvedLmisStatus,
-        injazPayment: resolvedInjazPayment,
-        teshirStatus: resolvedTeshirStatus,
-        embassyStatus: resolvedEmbassyStatus,
-        departureStatus: resolvedDepartureStatus,
-        medical2Status: resolvedMedical2Status,
-        submissionDate: resolveFollowUpField(row.submissionDate, prev.submissionDate),
-        visaDeadline: resolveFollowUpField(row.visaDeadline, prev.visaDeadline),
-        visaIssueDate: resolveFollowUpField(row.visaIssueDate, prev.visaIssueDate),
-        visaNumber: resolveFollowUpField(row.visaNumber, prev.visaNumber),
-        embassyRemarks: resolveFollowUpField(row.embassyRemarks, prev.embassyRemarks),
-        lmisRemark: resolveFollowUpField(row.lmisRemark, prev.lmisRemark),
-        teshirRemark: resolveFollowUpField(row.teshirRemark, prev.teshirRemark),
-        ticketRemark: resolveFollowUpField(row.ticketRemark, prev.ticketRemark),
-        laborId: resolveFollowUpField(row.laborId, prev.laborId),
-        injazApplicationId: resolveFollowUpField(row.injazApplicationId, prev.injazApplicationId),
-        appointmentDate: resolveFollowUpField(row.appointmentDate, prev.appointmentDate),
-        ticketNumber: resolveFollowUpField(row.ticketNumber, prev.ticketNumber),
-        flightDate: resolveFollowUpField(row.flightDate, prev.flightDate),
-        flightTime: resolveFollowUpField(row.flightTime, prev.flightTime),
-        plc: row.plc || prev.plc,
-        embassy: (localEmbassyStamped && !serverEmbassyStamped)
-          ? (prev.embassy ? { ...prev.embassy, status: "Stamped" } : ({ status: "Stamped" } as any))
-          : (row.embassy || prev.embassy),
-        lms: row.lms || prev.lms,
-        injaz: row.injaz || prev.injaz,
-      };
-    });
+        return {
+          ...row,
+          policeAsharaStatus: asharaStatus,
+          policeAsharaAppointmentDate: asharaApptDate,
+          policeAsharaRemark: asharaRemark,
+          lms: row.lms
+            ? {
+                ...row.lms,
+                police_ashara_status: asharaStatus,
+                police_ashara_appointment_date: asharaApptDate,
+                police_ashara_remark: asharaRemark,
+              }
+            : row.lms,
+        };
+      });
+    }
   }, [row]);
 
   // Handle ESC key to close
@@ -261,10 +226,10 @@ export function ApplicantFollowUpWorkspace({
       ? {
           user: authUser.email,
           full_name: authUser.full_name || authUser.email,
-          roles: Array.isArray(authUser.roles) ? authUser.roles : [],
+          roles,
         }
       : null;
-  }, [authUser]);
+  }, [authUser, roles]);
 
   const isAdmin = React.useMemo(() => {
     const emailOrName = (authUser?.email || authUser?.full_name || "").toLowerCase().trim();
@@ -293,13 +258,38 @@ export function ApplicantFollowUpWorkspace({
   const isFollowUpOperator =
     isAdmin ||
     hasAnyV2Role(authUserV2, ["Manager", "Clearance Officer", "Placement Officer", "Agency Coordinator"]) ||
-    hasRoleKeyword(["manager", "clearance", "placement", "follow-up", "followup", "coordinator", "officer"]);
+    hasRoleKeyword(["manager", "clearance", "placement", "follow-up", "followup", "coordinator"]);
 
-  const canEditLmis = isFollowUpOperator || hasAnyV2Role(authUserV2, ["Saudi LMIS", "Kuwait LMIS"]) || hasRoleKeyword(["lms", "lmis"]);
-  const canEditTaeshir = isFollowUpOperator || hasAnyV2Role(authUserV2, ["Saudi Taeshir", "Kuwait Telesign"]) || hasRoleKeyword(["taeshir", "teshir", "injaz", "telesign"]);
-  const canEditEmbassy = isFollowUpOperator || hasAnyV2Role(authUserV2, ["Saudi Embassy", "Kuwait Embassy"]) || hasRoleKeyword(["embassy"]);
-  const canEditDeparture = isFollowUpOperator || hasAnyV2Role(authUserV2, ["Ticketer"]) || hasRoleKeyword(["ticket", "ticketer"]);
-  const canEditMedical = isFollowUpOperator || hasRoleKeyword(["medical"]) || canEditDeparture;
+  const countryForPermissions =
+    currentRow?.destinationCountry ||
+    (currentRow?.plc as any)?.destination_country ||
+    currentRow?.applicant?.destination_country ||
+    "";
+  const isKuwaitForPerm = isKuwaitCountry(countryForPermissions);
+
+  const canEditLmis =
+    isFollowUpOperator ||
+    canUserOperateClearanceStep(
+      authUser,
+      isKuwaitForPerm ? "Kuwait LMIS" : "LMIS Clearance",
+      countryForPermissions
+    ).allowed;
+  const canEditTaeshir =
+    isFollowUpOperator ||
+    canUserOperateClearanceStep(
+      authUser,
+      isKuwaitForPerm ? "Telesign" : "Taeshir",
+      countryForPermissions
+    ).allowed;
+  const canEditEmbassy =
+    isFollowUpOperator ||
+    canUserOperateClearanceStep(
+      authUser,
+      isKuwaitForPerm ? "Kuwait Embassy" : "Embassy",
+      countryForPermissions
+    ).allowed;
+  const canEditDeparture = isAdmin || hasAnyV2Role(authUserV2, ["Ticketer"]) || hasRoleKeyword(["ticket", "ticketer"]);
+  const canEditMedical = isAdmin || hasAnyV2Role(authUserV2, ["Manager", "Contract Parser", "Ticketer", "Medical Officer"]) || hasRoleKeyword(["medical"]);
 
   // Candidate stage resolution for follow-up gating
   const currentStageName = React.useMemo(() => {
@@ -322,6 +312,15 @@ export function ApplicantFollowUpWorkspace({
       currentRow?.applicant?.status ||
       ""
     ).trim();
+
+    if (rawStage === "Cancelled" || String(currentRow?.plc?.status || "").trim() === "Cancelled") {
+      return false;
+    }
+
+    const medEligibility = resolveSelectedMedicalEligibility(currentRow?.applicant, currentRow?.plc);
+    if ((currentRow?.applicant || currentRow?.plc) && !medEligibility.isEligible) {
+      return false;
+    }
 
     // Check placement status
     const plcStatus = String(currentRow?.plc?.status || currentRow?.placementStatus || "").trim();
@@ -360,10 +359,6 @@ export function ApplicantFollowUpWorkspace({
   const [isTaeshirRescheduleOpen, setIsTaeshirRescheduleOpen] = React.useState(false);
   const [newTaeshirDate, setNewTaeshirDate] = React.useState("");
   const [taeshirRescheduleReason, setTaeshirRescheduleReason] = React.useState("");
-
-  // Finish Stage Modal states
-  const [isLmisFinishOpen, setIsLmisFinishOpen] = React.useState(false);
-  const [isFinishingLmis, setIsFinishingLmis] = React.useState(false);
 
   const [isTeshirFinishOpen, setIsTeshirFinishOpen] = React.useState(false);
   const [isFinishingTeshir, setIsFinishingTeshir] = React.useState(false);
@@ -419,7 +414,6 @@ export function ApplicantFollowUpWorkspace({
   const [ticketRemarkVal, setTicketRemarkVal] = React.useState("");
 
   // Editable LMIS Issue Date
-  const [lmisIssueDate, setLmisIssueDate] = React.useState("");
 
   // Editable Labor ID
   const [laborIdVal, setLaborIdVal] = React.useState("");
@@ -428,12 +422,37 @@ export function ApplicantFollowUpWorkspace({
   const [teshirInjazIdVal, setTeshirInjazIdVal] = React.useState("");
   const [teshirApptDateVal, setTeshirApptDateVal] = React.useState("");
   const [telesignRefNoVal, setTelesignRefNoVal] = React.useState("");
+  const [telesignStatusVal, setTelesignStatusVal] = React.useState("Pending");
+  const [telesignDateStartedVal, setTelesignDateStartedVal] = React.useState("");
+  const [telesignDateCompletedVal, setTelesignDateCompletedVal] = React.useState("");
+
+  // Kuwait Placement LMIS direct editable fields
+  const [employerCity, setEmployerCity] = React.useState("");
+  const [employerHouseNo, setEmployerHouseNo] = React.useState("");
+  const [employerPhone, setEmployerPhone] = React.useState("");
+  const [employerAltPhone, setEmployerAltPhone] = React.useState("");
+  const [contractStartDate, setContractStartDate] = React.useState("");
+  const [contractEndDate, setContractEndDate] = React.useState("");
+  const [isPlacementLmisOpen, setIsPlacementLmisOpen] = React.useState(false);
+  const [isSavingPlacementLmis, setIsSavingPlacementLmis] = React.useState(false);
 
   // Embassy direct editable fields
   const [embassyVisaNumberVal, setEmbassyVisaNumberVal] = React.useState("");
   const [embassySubmissionDateVal, setEmbassySubmissionDateVal] = React.useState("");
   const [embassyVisaIssueDateVal, setEmbassyVisaIssueDateVal] = React.useState("");
   const [embassyVisaExpiryDateVal, setEmbassyVisaExpiryDateVal] = React.useState("");
+  const [isAdvancingToProcessing, setIsAdvancingToProcessing] = React.useState(false);
+
+  // Kuwait Embassy eVisa direct fields
+  const [visaTypeVal, setVisaTypeVal] = React.useState("");
+  const [visaRefNoVal, setVisaRefNoVal] = React.useState("");
+  const [sponsorNameVal, setSponsorNameVal] = React.useState("");
+  const [sponsorCivilIdVal, setSponsorCivilIdVal] = React.useState("");
+  const [kuwaitAgencyNameVal, setKuwaitAgencyNameVal] = React.useState("");
+  const [kuwaitAgencyLicenseVal, setKuwaitAgencyLicenseVal] = React.useState("");
+
+  // CV Download state
+  const [isDownloadingCv, setIsDownloadingCv] = React.useState(false);
 
   // Ticket & Departure direct editable fields
   const [ticketNumberVal, setTicketNumberVal] = React.useState("");
@@ -490,25 +509,42 @@ export function ApplicantFollowUpWorkspace({
       syncStr(currentRow.teshirRemark || currentRow.injaz?.remarks, teshirRemarkVal, setTeshirRemarkVal);
       syncStr(currentRow.embassyRemarks || currentRow.embassy?.remarks, embassyRemarkVal, setEmbassyRemarkVal);
       syncStr(currentRow.ticketRemark || (currentRow.plc as any)?.remarks, ticketRemarkVal, setTicketRemarkVal);
-      syncDate(currentRow.issueDate || currentRow.lms?.date_completed, lmisIssueDate, setLmisIssueDate);
       syncStr(currentRow.laborId || (currentRow.applicant as any)?.labor_id, laborIdVal, setLaborIdVal);
 
       // Te'shir direct fields
       syncStr(currentRow.injazApplicationId || currentRow.injaz?.injaz_application_id, teshirInjazIdVal, setTeshirInjazIdVal);
       syncStr(currentRow.injazApplicationId || currentRow.injaz?.injaz_application_id || (currentRow.injaz as any)?.reference_number, telesignRefNoVal, setTelesignRefNoVal);
       syncDate(currentRow.appointmentDate || currentRow.teshirAppointmentDate || currentRow.injaz?.appointment_date, teshirApptDateVal, setTeshirApptDateVal);
+      syncDate(currentRow.injaz?.date_started, telesignDateStartedVal, setTelesignDateStartedVal);
+      syncDate(currentRow.injaz?.date_completed, telesignDateCompletedVal, setTelesignDateCompletedVal);
+      syncStr(currentRow.teshirStatus || currentRow.injaz?.status, telesignStatusVal, setTelesignStatusVal);
+
+      // Kuwait LMIS Placement fields
+      syncStr((currentRow.plc as any)?.employer_city, employerCity, setEmployerCity);
+      syncStr((currentRow.plc as any)?.employer_house_number, employerHouseNo, setEmployerHouseNo);
+      syncStr((currentRow.plc as any)?.employer_phone, employerPhone, setEmployerPhone);
+      syncStr((currentRow.plc as any)?.employer_alt_phone, employerAltPhone, setEmployerAltPhone);
+      syncDate((currentRow.plc as any)?.contract_start_date, contractStartDate, setContractStartDate);
+      syncDate((currentRow.plc as any)?.contract_end_date, contractEndDate, setContractEndDate);
 
       // Kuwait LMIS Police Ashara sub-check fields
-      syncStr(currentRow.lms?.police_ashara_status, policeAsharaStatus, setPoliceAsharaStatus);
-      syncDate(currentRow.lms?.police_ashara_appointment_date, policeAsharaApptDate, setPoliceAsharaApptDate);
-      syncStr(currentRow.lms?.police_ashara_amount ? String(currentRow.lms.police_ashara_amount) : "", policeAsharaAmount, setPoliceAsharaAmount);
-      syncStr(currentRow.lms?.police_ashara_remark, policeAsharaRemark, setPoliceAsharaRemark);
+      syncStr(currentRow.lms?.police_ashara_status || currentRow.policeAsharaStatus, policeAsharaStatus, setPoliceAsharaStatus);
+      syncDate(currentRow.lms?.police_ashara_appointment_date || currentRow.policeAsharaAppointmentDate, policeAsharaApptDate, setPoliceAsharaApptDate);
+      syncStr(currentRow.lms?.police_ashara_remark || currentRow.policeAsharaRemark, policeAsharaRemark, setPoliceAsharaRemark);
 
       // Embassy direct fields
       syncStr(currentRow.visaNumber || currentRow.embassy?.visa_number || (currentRow.plc as any)?.visa_number, embassyVisaNumberVal, setEmbassyVisaNumberVal);
       syncDate(currentRow.submissionDate || (currentRow.embassy as any)?.date_submitted || (currentRow.embassy as any)?.submission_date || currentRow.embassy?.date_started, embassySubmissionDateVal, setEmbassySubmissionDateVal);
       syncDate(currentRow.visaIssueDate || (currentRow.plc as any)?.visa_issue_date || currentRow.embassy?.visa_issue_date, embassyVisaIssueDateVal, setEmbassyVisaIssueDateVal);
       syncDate(currentRow.visaDeadline || (currentRow.plc as any)?.visa_expiry_date || (currentRow.plc as any)?.visa_deadline || currentRow.embassy?.visa_valid_until || (currentRow.embassy as any)?.visa_expiry_date, embassyVisaExpiryDateVal, setEmbassyVisaExpiryDateVal);
+
+      // Kuwait Embassy eVisa direct fields
+      syncStr((currentRow.plc as any)?.visa_type || (currentRow.embassy as any)?.visa_type, visaTypeVal, setVisaTypeVal);
+      syncStr((currentRow.plc as any)?.visa_reference_number || (currentRow.embassy as any)?.visa_reference_number, visaRefNoVal, setVisaRefNoVal);
+      syncStr((currentRow.plc as any)?.sponsor_name || (currentRow.embassy as any)?.sponsor_name || (currentRow.plc as any)?.employer_name, sponsorNameVal, setSponsorNameVal);
+      syncStr((currentRow.plc as any)?.sponsor_civil_id || (currentRow.embassy as any)?.sponsor_civil_id || (currentRow.plc as any)?.employer_national_id, sponsorCivilIdVal, setSponsorCivilIdVal);
+      syncStr((currentRow.plc as any)?.kuwait_agency_name || (currentRow.embassy as any)?.kuwait_agency_name, kuwaitAgencyNameVal, setKuwaitAgencyNameVal);
+      syncStr((currentRow.plc as any)?.kuwait_agency_license || (currentRow.embassy as any)?.kuwait_agency_license, kuwaitAgencyLicenseVal, setKuwaitAgencyLicenseVal);
 
       // Ticket direct fields
       syncStr(currentRow.ticketNumber || (currentRow.plc as any)?.ticket_number, ticketNumberVal, setTicketNumberVal);
@@ -526,6 +562,8 @@ export function ApplicantFollowUpWorkspace({
         queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] }),
         queryClient.invalidateQueries({ queryKey: ["v2_clearance_queue"] }),
         queryClient.invalidateQueries({ queryKey: ["applicants"] }),
+        queryClient.invalidateQueries({ queryKey: ["applicant"] }),
+        queryClient.invalidateQueries({ queryKey: ["placements"] }),
         queryClient.invalidateQueries({ queryKey: ["placement_clearance_steps"] }),
       ]);
       onRefresh?.();
@@ -556,8 +594,9 @@ export function ApplicantFollowUpWorkspace({
   };
 
   const handleDownloadCvPdf = async () => {
-    if (!currentRow?.applicantId) return;
+    if (!currentRow?.applicantId || isDownloadingCv) return;
     try {
+      setIsDownloadingCv(true);
       toast.info("Downloading candidate CV PDF...");
       const blob = await renderCvPdfV2(currentRow.applicantId);
       const url = window.URL.createObjectURL(blob);
@@ -571,6 +610,8 @@ export function ApplicantFollowUpWorkspace({
       toast.success("Candidate CV downloaded successfully!");
     } catch {
       window.open(`/applicants/${currentRow.applicantId}/cv`, "_blank");
+    } finally {
+      setIsDownloadingCv(false);
     }
   };
 
@@ -593,7 +634,11 @@ export function ApplicantFollowUpWorkspace({
   if ((!isOpen && !isFullPage) || !currentRow) return null;
 
   const placementName = currentRow.placementName || currentRow.placementId || activePlacementIdentifier;
-  const destinationCountry = currentRow.destinationCountry || "Saudi Arabia";
+  const destinationCountry =
+    currentRow.destinationCountry ||
+    currentRow.applicant?.destination_country ||
+    (currentRow.plc as any)?.destination_country ||
+    "Saudi Arabia";
   const isKuwait = destinationCountry.toLowerCase().includes("kuwait");
 
   // Robust step identifiers resolved from row or placementSteps
@@ -650,25 +695,22 @@ export function ApplicantFollowUpWorkspace({
   // The system only deems a stage/card task truly finished AFTER the user officially
   // confirms it via the Finish Stage action/modal, NEVER merely from a dropdown status change.
   const isLmisConfirmedFinished =
-    currentRow.lms?.status === "Complete" ||
-    currentRow.lms?.status === "Completed" ||
+    isClearanceStepComplete(currentRow.lms, "LMIS Clearance", currentRow.destinationCountry) ||
     Boolean(currentRow.lms?.date_completed);
 
   const isTeshirConfirmedFinished =
-    currentRow.injaz?.status === "Complete" ||
-    currentRow.injaz?.status === "Completed" ||
+    isClearanceStepComplete(currentRow.injaz, "Taeshir", currentRow.destinationCountry) ||
     Boolean(currentRow.injaz?.date_completed);
 
   const isEmbassyConfirmedFinished =
-    currentRow.embassy?.status === "Complete" ||
-    currentRow.embassy?.status === "Completed" ||
+    isClearanceStepComplete(currentRow.embassy, "Embassy", currentRow.destinationCountry) ||
     Boolean(currentRow.embassy?.date_completed) ||
     ["stamped", "ticketed", "departed"].includes(
       String(currentRow.placementStatus || currentRow.stageStatus || "").toLowerCase()
     );
 
   const isDepartureConfirmedFinished =
-    ["departed"].includes(String(currentRow.placementStatus || "").toLowerCase()) ||
+    ["departed"].includes(String(currentRow.placementStatus || currentRow.stageStatus || "").toLowerCase()) ||
     (currentRow.plc as any)?.status === "Departed";
 
   // Semantic aliases
@@ -676,24 +718,26 @@ export function ApplicantFollowUpWorkspace({
   const isTeshirCompleted = isTeshirConfirmedFinished;
   const isEmbassyStamped = isEmbassyConfirmedFinished;
   const isDepartureComplete = isDepartureConfirmedFinished;
+  const isPlacementDeparted = isDepartureConfirmedFinished;
 
-  const normalizedInjazPayment = React.useMemo(() => {
+  // Plain values, not hooks: this runs after the early return above, where a hook would change React's hook order.
+  const normalizedInjazPayment = (() => {
     const p = String(currentRow?.injazPayment || currentRow?.injaz?.injaz_payment_status || currentRow?.injaz?.payment_status || "").trim().toLowerCase();
     if (p === "paid") return "Paid";
     if (p === "printed") return "Printed";
     return "Unpaid";
-  }, [currentRow?.injazPayment, currentRow?.injaz]);
+  })();
 
   const isInjazPaid = normalizedInjazPayment === "Paid";
 
-  const normalizedTeshirStatus = React.useMemo(() => {
+  const normalizedTeshirStatus = (() => {
     if (isTeshirConfirmedFinished) return "Completed";
-    const st = String(currentRow?.teshirStatus || (currentRow?.injaz as any)?.taeshir_status || "").trim().toUpperCase();
-    if (st === "RECEIVED") return "RECEIVED";
-    if (st === "READY TO EMBASSY") return "READY TO EMBASSY";
+    // The step's own Tesheer status first; a new step has none (the backend sets no default).
+    const st = String((currentRow?.injaz as any)?.taeshir_status || currentRow?.teshirStatus || "").trim().toUpperCase();
+    if (st === "INFORMED" || st === "RECEIVED" || st === "READY TO EMBASSY") return st;
     if (st === "COMPLETED" || st === "COMPLETE" || st === "ISSUED" || st === "APPROVED") return "Completed";
-    return "INFORMED";
-  }, [isTeshirConfirmedFinished, currentRow?.teshirStatus, currentRow?.injaz]);
+    return "";
+  })();
 
   // Check if pipeline has advanced past embassy / ticketing
   const isPlacementAdvanced = ["Stamped", "Ticketed", "Departed"].includes(
@@ -708,22 +752,64 @@ export function ApplicantFollowUpWorkspace({
   ).trim();
   const isSaudiCorridor = !country || country.toLowerCase().includes("saudi");
 
-  // Te'shir is satisfied if not on Saudi corridor, OR if officially completed, ready to embassy, received, etc.
-  const isTeShirSatisfied =
-    !isSaudiCorridor ||
-    isTeshirConfirmedFinished ||
-    normalizedTeshirStatus === "READY TO EMBASSY" ||
-    normalizedTeshirStatus === "RECEIVED";
+  // Te'shir/Telesign is satisfied only when officially Complete (step-specific completion).
+  const isTeShirSatisfied = isTeshirConfirmedFinished;
 
   // Check if embassy stage has already started, been submitted, stamped, or progressed
   const isEmbassyStartedOrDone =
     Boolean(currentRow.embassyStatus && currentRow.embassyStatus !== "Pending" && currentRow.embassyStatus !== "—") ||
     Boolean(currentRow.embassy?.status && currentRow.embassy.status !== "Pending");
 
+  const cardAllSteps = [currentRow.lms, currentRow.injaz, currentRow.embassy].filter(Boolean) as any[];
+  const lmisGateResult = checkClearanceOperationGate({
+    action: "update",
+    stepType: isSaudiCorridor ? "LMIS Clearance" : "Kuwait LMIS",
+    destinationCountry: country,
+    placement: currentRow.plc,
+    applicant: currentRow.applicant,
+    step: currentRow.lms,
+    allSteps: cardAllSteps,
+    authUser,
+  });
+  const taeshirStartGateResult = checkClearanceOperationGate({
+    action: "start",
+    stepType: isSaudiCorridor ? "Taeshir" : "Telesign",
+    destinationCountry: country,
+    placement: currentRow.plc,
+    applicant: currentRow.applicant,
+    step: currentRow.injaz,
+    allSteps: cardAllSteps,
+    authUser,
+  });
+  const taeshirCompleteGateResult = checkClearanceOperationGate({
+    action: "complete",
+    stepType: isSaudiCorridor ? "Taeshir" : "Telesign",
+    destinationCountry: country,
+    placement: currentRow.plc,
+    applicant: currentRow.applicant,
+    step: currentRow.injaz,
+    allSteps: cardAllSteps,
+    injazPaymentStatus: normalizedInjazPayment,
+    authUser,
+  });
+  const embassyGateResult = checkClearanceOperationGate({
+    action: "submit",
+    stepType: isSaudiCorridor ? "Embassy" : "Kuwait Embassy",
+    destinationCountry: country,
+    placement: currentRow.plc,
+    applicant: currentRow.applicant,
+    step: currentRow.embassy,
+    allSteps: cardAllSteps,
+    wakalaStatus: currentRow.wakalaStatus || (currentRow.embassy as any)?.wakala_status,
+    authUser,
+  });
+
   // Stage accessibility rules:
-  // Embassy requires LMIS to be confirmed finished and Te'shir to be satisfied (for Saudi)
+  // Saudi: LMIS || Taeshir run IN PARALLEL; Embassy waits for BOTH mandatory steps (LMIS Issued & Taeshir Complete).
+  // Kuwait: Kuwait LMIS -> Telesign -> Kuwait Embassy.
   const isEmbassyAccessible = isPlacementAdvanced || isEmbassyStartedOrDone || (isLmisConfirmedFinished && isTeShirSatisfied);
   const isEmbassyLocked = !isEmbassyAccessible;
+  const isClearanceMedBlocked = !resolveSelectedMedicalEligibility(currentRow.applicant, currentRow.plc).isEligible;
 
   // Flight Ticket & Departure requires Embassy to be Stamped
   const isTicketAccessible = isEmbassyConfirmedFinished || ["ticketed", "departed"].includes(
@@ -898,6 +984,124 @@ export function ApplicantFollowUpWorkspace({
     }
   };
 
+  const handleSaveTelesignStatus = async (newStatus: string) => {
+    if (!injazStepName || !canEditTaeshir) return;
+    try {
+      setSavingField((prev) => ({ ...prev, telesignStatus: true }));
+      if (newStatus === "Complete" || newStatus === "Completed") {
+        await completeClearanceStepV2(
+          injazStepName,
+          telesignRefNoVal.trim() || undefined,
+          undefined,
+          telesignDateCompletedVal || undefined
+        );
+      } else if (newStatus === "In Progress") {
+        const currentStepStatus = currentRow?.injaz?.status || currentRow?.teshirStatus;
+        if (currentStepStatus === "Complete" || currentStepStatus === "Completed") {
+          await reopenClearanceStepV2(injazStepName, "Reopened to In Progress");
+        } else {
+          await startClearanceStepV2(injazStepName);
+        }
+      } else if (newStatus === "Pending") {
+        const currentStepStatus = currentRow?.injaz?.status || currentRow?.teshirStatus;
+        if (currentStepStatus === "Complete" || currentStepStatus === "Completed") {
+          await reopenClearanceStepV2(injazStepName, "Reopened to Pending");
+        }
+      }
+      setTelesignStatusVal(newStatus);
+      setCurrentRow((prev) =>
+        prev
+          ? {
+              ...prev,
+              teshirStatus: newStatus,
+              injaz: prev.injaz ? { ...prev.injaz, status: newStatus } : prev.injaz,
+            }
+          : null
+      );
+      triggerSavedFeedback("telesignStatus");
+      toast.success(`Telesign status updated to ${newStatus}`);
+      refreshAll();
+    } catch (err) {
+      toast.error(formatCleanErrorMessage(err));
+    } finally {
+      setSavingField((prev) => ({ ...prev, telesignStatus: false }));
+    }
+  };
+
+  const handleSaveTelesignDateStarted = async (dateVal: string) => {
+    if (!injazStepName || !canEditTaeshir) return;
+    const currentVal = (currentRow?.injaz?.date_started || "").split(" ")[0];
+    if (dateVal === currentVal && savedField.telesignDateStarted) return;
+    try {
+      setSavingField((prev) => ({ ...prev, telesignDateStarted: true }));
+      const currentStepStatus = currentRow?.injaz?.status || currentRow?.teshirStatus;
+      if (currentStepStatus === "Pending") {
+        await startClearanceStepV2(injazStepName);
+      }
+      setTelesignDateStartedVal(dateVal);
+      setCurrentRow((prev) =>
+        prev
+          ? {
+              ...prev,
+              teshirStatus: currentStepStatus === "Pending" ? "In Progress" : prev.teshirStatus,
+              injaz: prev.injaz
+                ? {
+                    ...prev.injaz,
+                    date_started: dateVal,
+                    status: currentStepStatus === "Pending" ? "In Progress" : prev.injaz.status,
+                  }
+                : prev.injaz,
+            }
+          : null
+      );
+      triggerSavedFeedback("telesignDateStarted");
+      toast.success("Date started saved");
+      refreshAll();
+    } catch (err) {
+      toast.error(formatCleanErrorMessage(err));
+    } finally {
+      setSavingField((prev) => ({ ...prev, telesignDateStarted: false }));
+    }
+  };
+
+  const handleSaveTelesignDateCompleted = async (dateVal: string) => {
+    if (!injazStepName || !canEditTaeshir) return;
+    const currentVal = (currentRow?.injaz?.date_completed || "").split(" ")[0];
+    if (dateVal === currentVal && savedField.telesignDateCompleted) return;
+    try {
+      setSavingField((prev) => ({ ...prev, telesignDateCompleted: true }));
+      await completeClearanceStepV2(
+        injazStepName,
+        telesignRefNoVal.trim() || undefined,
+        undefined,
+        dateVal || undefined
+      );
+      setTelesignDateCompletedVal(dateVal);
+      setCurrentRow((prev) =>
+        prev
+          ? {
+              ...prev,
+              teshirStatus: "Complete",
+              injaz: prev.injaz
+                ? {
+                    ...prev.injaz,
+                    date_completed: dateVal,
+                    status: "Complete",
+                  }
+                : prev.injaz,
+            }
+          : null
+      );
+      triggerSavedFeedback("telesignDateCompleted");
+      toast.success("Date completed saved");
+      refreshAll();
+    } catch (err) {
+      toast.error(formatCleanErrorMessage(err));
+    } finally {
+      setSavingField((prev) => ({ ...prev, telesignDateCompleted: false }));
+    }
+  };
+
   const handleStartTelesign = async () => {
     if (!injazStepName || !canEditTaeshir) return;
     try {
@@ -917,36 +1121,193 @@ export function ApplicantFollowUpWorkspace({
     }
   };
 
+  const handleSavePoliceAsharaInline = async (
+    field: "status" | "date" | "remark",
+    value: string
+  ) => {
+    if (!lmsStepName) {
+      toast.error("Kuwait LMIS clearance step record not found.");
+      return;
+    }
+    const targetStatus = field === "status" ? value : (policeAsharaStatus || currentRow?.policeAsharaStatus || "Pending");
+    const targetDate = field === "date" ? value : (policeAsharaApptDate || currentRow?.policeAsharaAppointmentDate || "");
+    const targetRemark = field === "remark" ? value : (policeAsharaRemark || currentRow?.policeAsharaRemark || "");
+
+    if (targetStatus === "Failed" && !targetRemark.trim()) {
+      toast.error("A remark is required when Police Ashara status is Failed.");
+      return;
+    }
+
+    const fieldKey = field === "status" ? "policeAsharaStatus" : field === "date" ? "policeAsharaApptDate" : "policeAsharaRemark";
+
+    try {
+      setSavingField((prev) => ({ ...prev, [fieldKey]: true }));
+      const res = await recordPoliceAsharaV2(lmsStepName, {
+        police_ashara_status: targetStatus,
+        police_ashara_appointment_date: targetDate || undefined,
+        police_ashara_remark: targetRemark.trim() || undefined,
+      });
+      const updatedStep = unwrapClearanceStepPayload(res);
+      const finalStatus = updatedStep?.police_ashara_status || targetStatus;
+      const finalDate = updatedStep?.police_ashara_appointment_date || targetDate || undefined;
+      const finalRemark = updatedStep?.police_ashara_remark || targetRemark.trim() || undefined;
+
+      setSavedField((prev) => ({ ...prev, [fieldKey]: true }));
+      setTimeout(() => setSavedField((prev) => ({ ...prev, [fieldKey]: false })), 2000);
+
+      if (field === "status") setPoliceAsharaStatus(finalStatus);
+      if (field === "date") setPoliceAsharaApptDate(finalDate || "");
+      if (field === "remark") setPoliceAsharaRemark(finalRemark || "");
+
+      setCurrentRow((prev) =>
+        applyPoliceAsharaUpdateToRows(prev ? [prev] : undefined, {
+          applicantId: prev?.applicantId,
+          stepName: lmsStepName,
+          policeAsharaStatus: finalStatus,
+          policeAsharaAppointmentDate: finalDate,
+          policeAsharaRemark: finalRemark,
+          updatedStep,
+        })?.[0] || null
+      );
+      queryClient.setQueriesData<WorkspaceApplicantRow[]>(
+        { queryKey: ["operational_workspace_v2"] },
+        (oldRows) =>
+          applyPoliceAsharaUpdateToRows(oldRows, {
+            applicantId: currentRow?.applicantId,
+            stepName: lmsStepName,
+            policeAsharaStatus: finalStatus,
+            policeAsharaAppointmentDate: finalDate,
+            policeAsharaRemark: finalRemark,
+            updatedStep,
+          })
+      );
+      await refreshAll();
+    } catch (err) {
+      toast.error(formatCleanErrorMessage(err));
+    } finally {
+      setSavingField((prev) => ({ ...prev, [fieldKey]: false }));
+    }
+  };
+
   const handleSavePoliceAshara = async () => {
     if (!lmsStepName) {
       toast.error("Kuwait LMIS clearance step record not found.");
       return;
     }
+    if (policeAsharaStatus === "Failed" && !policeAsharaRemark.trim()) {
+      toast.error("A remark is required when Police Ashara status is Failed.");
+      return;
+    }
     try {
       setIsSavingPoliceAshara(true);
-      await recordPoliceAsharaV2(lmsStepName, {
+      const res = await recordPoliceAsharaV2(lmsStepName, {
         police_ashara_status: policeAsharaStatus || "Pending",
         police_ashara_appointment_date: policeAsharaApptDate || undefined,
-        police_ashara_amount: policeAsharaAmount ? Number(policeAsharaAmount) : undefined,
-        police_ashara_remark: policeAsharaRemark || undefined,
+        police_ashara_remark: policeAsharaRemark.trim() || undefined,
       });
+      const updatedStep = unwrapClearanceStepPayload(res);
+      const finalStatus = updatedStep?.police_ashara_status || policeAsharaStatus || "Pending";
+      const finalDate = updatedStep?.police_ashara_appointment_date || policeAsharaApptDate || undefined;
+      const finalRemark = updatedStep?.police_ashara_remark || policeAsharaRemark.trim() || undefined;
+
       toast.success("Kuwait Police Ashara details recorded successfully");
       setIsPoliceAsharaOpen(false);
+      setCurrentRow((prev) =>
+        applyPoliceAsharaUpdateToRows(prev ? [prev] : undefined, {
+          applicantId: prev?.applicantId,
+          stepName: lmsStepName,
+          policeAsharaStatus: finalStatus,
+          policeAsharaAppointmentDate: finalDate,
+          policeAsharaRemark: finalRemark,
+          updatedStep,
+        })?.[0] || null
+      );
+      queryClient.setQueriesData<WorkspaceApplicantRow[]>(
+        { queryKey: ["operational_workspace_v2"] },
+        (oldRows) =>
+          applyPoliceAsharaUpdateToRows(oldRows, {
+            applicantId: currentRow?.applicantId,
+            stepName: lmsStepName,
+            policeAsharaStatus: finalStatus,
+            policeAsharaAppointmentDate: finalDate,
+            policeAsharaRemark: finalRemark,
+            updatedStep,
+          })
+      );
+      await refreshAll();
+    } catch (err) {
+      toast.error(formatCleanErrorMessage(err));
+    } finally {
+      setIsSavingPoliceAshara(false);
+    }
+  };
+
+  const handleSavePlacementLmis = async () => {
+    if (!placementName) {
+      toast.error("Placement record not found.");
+      return;
+    }
+    if (contractStartDate && contractEndDate && contractEndDate < contractStartDate) {
+      toast.error("Contract end date cannot be earlier than start date.");
+      return;
+    }
+    try {
+      setIsSavingPlacementLmis(true);
+      await updatePlacementForLmisV2(placementName, {
+        employer_city: employerCity.trim() || undefined,
+        employer_house_number: employerHouseNo.trim() || undefined,
+        employer_phone: employerPhone.trim() || undefined,
+        employer_alt_phone: employerAltPhone.trim() || undefined,
+        contract_start_date: contractStartDate || undefined,
+        contract_end_date: contractEndDate || undefined,
+      });
+      toast.success("Placement LMIS contract details updated successfully");
+      setIsPlacementLmisOpen(false);
       setCurrentRow((prev) => prev ? {
         ...prev,
-        lms: prev.lms ? {
-          ...prev.lms,
-          police_ashara_status: policeAsharaStatus || "Pending",
-          police_ashara_appointment_date: policeAsharaApptDate || undefined,
-          police_ashara_amount: policeAsharaAmount ? Number(policeAsharaAmount) : undefined,
-          police_ashara_remark: policeAsharaRemark || undefined,
-        } : prev.lms,
+        plc: prev.plc ? {
+          ...prev.plc,
+          employer_city: employerCity.trim() || undefined,
+          employer_house_number: employerHouseNo.trim() || undefined,
+          employer_phone: employerPhone.trim() || undefined,
+          employer_alt_phone: employerAltPhone.trim() || undefined,
+          contract_start_date: contractStartDate || undefined,
+          contract_end_date: contractEndDate || undefined,
+        } : prev.plc,
       } : null);
       refreshAll();
     } catch (err) {
       toast.error(formatCleanErrorMessage(err));
     } finally {
-      setIsSavingPoliceAshara(false);
+      setIsSavingPlacementLmis(false);
+    }
+  };
+
+  const handleSaveKuwaitEvisaField = async (fieldKey: string, value: string) => {
+    if (!placementName || !canEditEmbassy) return;
+    const val = value.trim();
+    const currentVal = String((currentRow?.plc as any)?.[fieldKey] || "").trim();
+    if (val === currentVal) return;
+    if (!val && !currentVal) return;
+    try {
+      setSavingField((prev) => ({ ...prev, [fieldKey]: true }));
+      await updatePlacementParsedFieldsV2(placementName, {
+        [fieldKey]: val,
+      });
+      setCurrentRow((prev) => prev ? {
+        ...prev,
+        plc: prev.plc ? {
+          ...prev.plc,
+          [fieldKey]: val,
+        } : { [fieldKey]: val },
+      } : null);
+      triggerSavedFeedback(fieldKey);
+      toast.success("eVisa field saved");
+      refreshAll();
+    } catch (err) {
+      toast.error(formatCleanErrorMessage(err));
+    } finally {
+      setSavingField((prev) => ({ ...prev, [fieldKey]: false }));
     }
   };
 
@@ -1013,8 +1374,9 @@ export function ApplicantFollowUpWorkspace({
   const handleSaveEmbassyVisaNumber = async () => {
     if (!placementName || !canEditEmbassy) return;
     const val = embassyVisaNumberVal.trim();
-    const currentVal = (currentRow?.visaNumber || "").trim();
-    if (val === currentVal && savedField.embassyVisaNumber) return;
+    const currentVal = (currentRow?.visaNumber || (currentRow?.plc as any)?.visa_number || "").trim();
+    if (val === currentVal) return;
+    if (!val && !currentVal) return;
     try {
       setSavingField((prev) => ({ ...prev, embassyVisaNumber: true }));
       await updatePlacementParsedFieldsV2(placementName, {
@@ -1040,8 +1402,9 @@ export function ApplicantFollowUpWorkspace({
   const handleSaveEmbassyVisaIssueDate = async () => {
     if (!placementName || !canEditEmbassy) return;
     const val = embassyVisaIssueDateVal.trim();
-    const currentVal = (currentRow?.visaIssueDate || "").trim();
-    if (val === currentVal && savedField.embassyVisaIssueDate) return;
+    const currentVal = (currentRow?.visaIssueDate || (currentRow?.plc as any)?.visa_issue_date || "").trim();
+    if (val === currentVal) return;
+    if (!val && !currentVal) return;
     try {
       setSavingField((prev) => ({ ...prev, embassyVisaIssueDate: true }));
       await updatePlacementParsedFieldsV2(placementName, {
@@ -1068,7 +1431,8 @@ export function ApplicantFollowUpWorkspace({
     if (!placementName || !canEditEmbassy) return;
     const val = embassyVisaExpiryDateVal.trim();
     const currentVal = (currentRow?.visaDeadline || (currentRow?.plc as any)?.visa_deadline || (currentRow?.plc as any)?.visa_expiry_date || "").trim();
-    if (val === currentVal && savedField.embassyVisaExpiryDate) return;
+    if (val === currentVal) return;
+    if (!val && !currentVal) return;
     try {
       setSavingField((prev) => ({ ...prev, embassyVisaExpiryDate: true }));
       await updatePlacementParsedFieldsV2(placementName, {
@@ -1082,7 +1446,7 @@ export function ApplicantFollowUpWorkspace({
         plc: prev.plc ? { ...prev.plc, visa_deadline: val, visa_expiry_date: val } : { visa_deadline: val, visa_expiry_date: val } 
       } : null);
       triggerSavedFeedback("embassyVisaExpiryDate");
-      toast.success("Visa valid until date saved");
+      toast.success("Visa expiry date saved");
       refreshAll();
     } catch (err) {
       toast.error(formatCleanErrorMessage(err));
@@ -1126,9 +1490,11 @@ export function ApplicantFollowUpWorkspace({
         val,
         flightDateVal || new Date().toISOString().split("T")[0]
       );
+      let advancedToTicketed = false;
       if (val && (currentRow?.placementStatus === "Stamped" || currentRow?.plc?.status === "Stamped")) {
         try {
           await advancePlacementV2(placementName, "Ticketed");
+          advancedToTicketed = true;
         } catch (advErr) {
           console.warn("Auto-advance placement to Ticketed warning:", advErr);
         }
@@ -1136,9 +1502,9 @@ export function ApplicantFollowUpWorkspace({
       setCurrentRow((prev) => prev ? { 
         ...prev, 
         ticketNumber: val,
-        stageStatus: prev.placementStatus === "Stamped" ? "Ticketed" : prev.stageStatus,
-        placementStatus: prev.placementStatus === "Stamped" ? "Ticketed" : prev.placementStatus,
-        plc: prev.plc ? { ...prev.plc, ticket_number: val, status: prev.plc.status === "Stamped" ? "Ticketed" : prev.plc.status } : prev.plc 
+        stageStatus: advancedToTicketed ? "Ticketed" : prev.stageStatus,
+        placementStatus: advancedToTicketed ? "Ticketed" : prev.placementStatus,
+        plc: prev.plc ? { ...prev.plc, ticket_number: val, status: advancedToTicketed ? "Ticketed" : prev.plc.status } : prev.plc 
       } : null);
       triggerSavedFeedback("ticketNumber");
       toast.success("Ticket number recorded");
@@ -1148,6 +1514,154 @@ export function ApplicantFollowUpWorkspace({
     } finally {
       setSavingField((prev) => ({ ...prev, ticketNumber: false }));
     }
+  };
+
+  const persistDepartureOutcome = async (outcome: string) => {
+    if (!placementName) {
+      throw new Error("Candidate placement record not found.");
+    }
+    if (isTicketLocked) {
+      throw new Error("Embassy Status must be Stamped before Ticket & Departure can be updated.");
+    }
+    if (outcome === "Departed" && currentRow.medical2Status === "UNFIT") {
+      throw new Error("Cannot depart candidate: Medical 2 result is UNFIT.");
+    }
+
+    const rawTicket =
+      ticketNumberVal.trim() ||
+      (currentRow.ticketNumber && currentRow.ticketNumber !== "—" ? currentRow.ticketNumber.trim() : "") ||
+      String((currentRow.plc as any)?.ticket_number || "").trim();
+    const rawFlightDate =
+      flightDateVal.trim() ||
+      (currentRow.flightDate && currentRow.flightDate !== "—" ? currentRow.flightDate.trim() : "") ||
+      String((currentRow.plc as any)?.flight_date || "").split(" ")[0].trim();
+
+    const currentGender =
+      currentRow.gender ||
+      currentRow.applicant?.gender ||
+      (currentRow.plc as any)?.applicant_gender ||
+      (currentRow.plc as any)?.gender ||
+      "";
+    const isMed2Exempt = isMedical2ExemptForGender(currentGender);
+
+    if (outcome === "Departed") {
+      const depGate = checkConfirmDepartureGate({
+        placement: { ...(currentRow.plc || {}), status: currentRow.placementStatus || currentRow.plc?.status },
+        gender: currentGender,
+        ticketNumber: rawTicket,
+        flightDate: rawFlightDate,
+        medical2Status: currentRow.medical2Status,
+        authUser,
+      });
+      if (!depGate.allowed) {
+        throw new Error(depGate.reason || "Cannot confirm departure: prerequisites unmet.");
+      }
+      if (!rawTicket) {
+        throw new Error("Cannot advance to Ticketed: a valid ticket number is required.");
+      }
+      if (String(currentRow.medical2Status || "").toUpperCase().trim() === "UNFIT") {
+        throw new Error("Cannot confirm departure: pre-departure Medical 2 result is UNFIT.");
+      }
+      if (!isMed2Exempt && String(currentRow.medical2Status || "").toUpperCase().trim() !== "FIT") {
+        throw new Error("Cannot confirm departure: pre-departure Medical 2 must be FIT.");
+      }
+    }
+
+    const tktNum = rawTicket;
+    const fltDate = rawFlightDate || new Date().toISOString().split("T")[0];
+    const currentPlcStatus = String(currentRow.placementStatus || currentRow.plc?.status || "").trim();
+
+    let apiRes: any;
+    let resolvedMedical2 = currentRow.medical2Status;
+
+    if (outcome === "Departed") {
+      apiRes = await advancePlacementToDepartedV2({
+        placementName,
+        currentStatus: currentPlcStatus,
+        ticketNumber: rawTicket,
+        flightDate: rawFlightDate,
+        medical2Status: currentRow.medical2Status,
+        gender: currentGender,
+      });
+      resolvedMedical2 = isMed2Exempt
+        ? String((apiRes as any)?.medical_2_status || currentRow.medical2Status || "Not Required")
+        : String((apiRes as any)?.medical_2_status || "FIT");
+    } else {
+      let livePlc: any = null;
+      try {
+        livePlc = await getPlacementV2(placementName);
+      } catch {
+        livePlc = null;
+      }
+      const liveStatus = String(livePlc?.status || currentPlcStatus || "").trim();
+
+      if (liveStatus !== "Departed" && liveStatus !== "Cancelled") {
+        const serverTicket = String(livePlc?.ticket_number || (currentRow.plc as any)?.ticket_number || "").trim();
+        const serverFlightDate = String(livePlc?.flight_date || (currentRow.plc as any)?.flight_date || "").split(" ")[0].trim();
+        if (!serverTicket || tktNum !== serverTicket || (flightDateVal.trim() && fltDate !== serverFlightDate)) {
+          await recordTicketDetailsV2(placementName, tktNum, fltDate);
+        }
+      }
+
+      if (
+        outcome !== "International return" &&
+        liveStatus !== "Ticketed" &&
+        liveStatus !== "Departed" &&
+        liveStatus !== "Cancelled"
+      ) {
+        await advancePlacementV2(placementName, "Ticketed");
+      }
+
+      apiRes = await recordFlightOutcomeV2(placementName, outcome as any);
+    }
+
+    const confirmedPlc =
+      apiRes?.message && typeof apiRes.message === "object" ? apiRes.message : apiRes;
+    const confirmedStatus =
+      confirmedPlc?.status ||
+      (outcome === "Departed" ? "Departed" : currentPlcStatus || "Ticketed");
+
+    setSelectedFlightOutcome(outcome as any);
+
+    const mergeConfirmedRow = (target: WorkspaceApplicantRow): WorkspaceApplicantRow => {
+      const nextPlc = {
+        ...(target.plc || {}),
+        ...(confirmedPlc && typeof confirmedPlc === "object" ? confirmedPlc : {}),
+        status: confirmedStatus,
+        ...(outcome !== "Departed" ? { flight_outcome: outcome } : {}),
+      };
+      return {
+        ...target,
+        stageStatus: confirmedStatus === "Departed" ? "Departed" : target.stageStatus,
+        placementStatus: confirmedStatus,
+        departureStatus: outcome,
+        medical2Status:
+          confirmedPlc?.medical_2_status ||
+          (outcome === "Departed" ? resolvedMedical2 || "FIT" : target.medical2Status),
+        ticketNumber:
+          target.ticketNumber === "—"
+            ? confirmedPlc?.ticket_number || rawTicket || tktNum
+            : target.ticketNumber,
+        flightDate: target.flightDate || confirmedPlc?.flight_date?.split(" ")[0] || fltDate,
+        isDeparted: confirmedStatus === "Departed" || target.isDeparted,
+        plc: nextPlc as any,
+      };
+    };
+
+    setCurrentRow((prev) => (prev ? mergeConfirmedRow(prev) : null));
+    queryClient.setQueriesData<WorkspaceApplicantRow[]>(
+      { queryKey: ["operational_workspace_v2"] },
+      (oldRows) => {
+        if (!Array.isArray(oldRows)) return oldRows;
+        return oldRows.map((r) =>
+          r.applicantId === currentRow.applicantId ||
+          r.placementName === placementName ||
+          r.placementId === placementName
+            ? mergeConfirmedRow(r)
+            : r
+        );
+      }
+    );
   };
 
   return (
@@ -1182,7 +1696,7 @@ export function ApplicantFollowUpWorkspace({
           {/* ============================================================= */}
           {/* SECTION 4: APPLICANT HEADER                                   */}
           {/* ============================================================= */}
-          <div className="sticky top-0 z-20 bg-white dark:bg-[#121217] border-b border-slate-200 dark:border-[#202028] px-3.5 py-2 sm:px-4 sm:py-2.5 shadow-2xs">
+          <div data-tour="followup-header" className="sticky top-0 z-20 bg-white dark:bg-[#121217] border-b border-slate-200 dark:border-[#202028] px-3.5 py-2 sm:px-4 sm:py-2.5 shadow-2xs">
             {onClose && (
               <button
                 type="button"
@@ -1226,6 +1740,23 @@ export function ApplicantFollowUpWorkspace({
 
               {/* Right Stage & Navigation Controls */}
               <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isDownloadingCv}
+                  onClick={handleDownloadCvPdf}
+                  className="h-7 text-xs px-2.5 gap-1.5 border-slate-300 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 font-semibold cursor-pointer shadow-xs"
+                  title="Download Candidate CV PDF"
+                >
+                  {isDownloadingCv ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+                  ) : (
+                    <FileDown className="h-3.5 w-3.5 text-emerald-600" />
+                  )}
+                  <span>{isDownloadingCv ? "Downloading..." : "Download CV"}</span>
+                </Button>
+
                 <div className="flex items-center gap-1.5">
                   <span className="text-[10px] uppercase font-bold text-slate-400 hidden sm:inline">Overall:</span>
                   <Badge className="bg-emerald-600 text-white font-bold text-[11px] uppercase px-2 py-0.5 shadow-2xs">
@@ -1250,7 +1781,7 @@ export function ApplicantFollowUpWorkspace({
           {/* ============================================================= */}
           {/* FOUR-CARD 2x2 GRID WORKSPACE                                 */}
           {/* ============================================================= */}
-          <div className="p-2 sm:p-2.5 lg:p-3 flex-1 flex flex-col justify-between">
+          <div data-tour="followup-details-grid" className="p-2 sm:p-2.5 lg:p-3 flex-1 flex flex-col justify-between">
             {/* Warning banner when candidate has not reached Processing */}
             {!hasReachedProcessing && (
               <div className="mb-2.5 p-3 sm:p-3.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 shadow-xs flex items-start gap-3 animate-in fade-in duration-200">
@@ -1269,6 +1800,48 @@ export function ApplicantFollowUpWorkspace({
                   <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-300">
                     All operational cards (LMIS, Te&apos;shir, Embassy, and Ticket &amp; Departure) are disabled because this applicant has not reached the <strong>Processing</strong> stage. The applicant is currently in the <strong>{currentStageName}</strong> stage. Please proceed accordingly through earlier stages (Registration, CV Generation, Foreign Agency Selection, or Muayena Placement Contract Attachment) before updating follow-up clearance records.
                   </p>
+                  {currentStageName === "Selected" && placementName && (
+                    <div className="pt-2 flex items-center gap-2 flex-wrap">
+                      <Button
+                        size="sm"
+                        disabled={isAdvancingToProcessing || !isFollowUpOperator}
+                        onClick={async () => {
+                          try {
+                            setIsAdvancingToProcessing(true);
+                            await advancePlacementToProcessingWithMedicalSyncV2({
+                              placementName,
+                              applicant: currentRow.applicant,
+                              placement: currentRow.plc,
+                            });
+                            toast.success("Placement advanced to Processing successfully!");
+                            refreshAll();
+                          } catch (err: any) {
+                            toast.error("Advance to Processing Blocked", {
+                              description: formatCleanErrorMessage(err),
+                            });
+                          } finally {
+                            setIsAdvancingToProcessing(false);
+                          }
+                        }}
+                        className="h-7 text-xs bg-emerald-700 hover:bg-emerald-800 text-white font-semibold gap-1.5 cursor-pointer"
+                      >
+                        {isAdvancingToProcessing ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="h-3 w-3" />
+                        )}
+                        <span>Advance to Processing</span>
+                      </Button>
+                      {currentRow.applicantId && (
+                        <Link
+                          href={`/applicants/${encodeURIComponent(currentRow.applicantId)}/contractor-doc`}
+                          className="text-xs text-amber-900 dark:text-amber-200 underline font-medium hover:text-amber-950 dark:hover:text-amber-100"
+                        >
+                          Review / Attach Contract
+                        </Link>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -1283,7 +1856,8 @@ export function ApplicantFollowUpWorkspace({
               {/* ----------------------------------------------------------- */}
               {/* CARD 1: LMIS (Top-Left)                                     */}
               {/* ----------------------------------------------------------- */}
-              <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between">
+              <fieldset disabled={!canEditLmis} className="contents">
+              <div data-tour="followup-card-lmis" className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between">
                 <div>
                   {/* Card Header */}
                   <div className="px-3.5 py-1.5 sm:py-2 border-b border-slate-100 dark:border-[#202028] flex items-center justify-between">
@@ -1309,65 +1883,69 @@ export function ApplicantFollowUpWorkspace({
                   {/* Card Body - 2-Column Grid */}
                   <div className="p-2.5 sm:p-3 space-y-2">
                     <div className="grid grid-cols-2 gap-2 text-xs">
-                      {/* Field 1: COC Status */}
-                      <div className="space-y-0.5">
-                        <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
-                          COC Status
-                        </Label>
-                        {isKuwait ? (
-                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-medium text-slate-400 dark:text-zinc-500 text-xs">
-                            <span>— N/A (Kuwait)</span>
-                          </div>
-                        ) : canEditLmis && currentRow.applicantId ? (
-                          <select
-                            value={currentRow.cocStatus || "Not Started"}
-                            onChange={async (e) => {
-                              const val = e.target.value;
-                              try {
-                                await updateApplicantForLmisV2({
-                                  applicant_name: currentRow.applicantId!,
-                                  coc_status: val,
-                                });
-                                toast.success(`COC status updated to ${val}`);
-                                setCurrentRow((prev) => (prev ? { ...prev, cocStatus: val } : null));
-                                refreshAll();
-                              } catch (err) {
-                                toast.error(formatCleanErrorMessage(err));
-                              }
-                            }}
-                            className="w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md bg-white dark:bg-[#16161d] font-medium border-slate-200 dark:border-zinc-700"
-                          >
-                            {COC_STATUS_OPTIONS.map((opt) => (
-                              <option key={opt} value={opt}>
-                                {opt}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between font-semibold text-slate-800 dark:text-zinc-200">
-                            <span>{currentRow.cocStatus || "Not Started"}</span>
-                            {!canEditLmis && <Lock className="h-3 w-3 text-slate-400" />}
-                          </div>
-                        )}
-                      </div>
+                      {/* Field 1: COC Status (Saudi Only) */}
+                      {!isKuwait && (
+                        <div className="space-y-0.5">
+                          <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                            COC Status
+                          </Label>
+                          {canEditLmis && currentRow.applicantId ? (
+                            <Select
+                              value={toClientCocStatus(currentRow.cocStatus) || "No COC"}
+                              onChange={async (e) => {
+                                const val = e.target.value;
+                                try {
+                                  await updateApplicantForLmisV2({
+                                    applicant_name: currentRow.applicantId!,
+                                    coc_status: toBackendCocStatus(val),
+                                  });
+                                  toast.success(`COC status updated to ${val}`);
+                                  setCurrentRow((prev) => (prev ? { ...prev, cocStatus: val } : null));
+                                  refreshAll();
+                                } catch (err) {
+                                  toast.error(formatCleanErrorMessage(err));
+                                }
+                              }}
+                              className="h-7 sm:h-7.5 px-2 text-xs font-medium"
+                            >
+                              <option value="">Select COC Status (Optional)...</option>
+                              {CLIENT_COC_STATUS_OPTIONS.map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ))}
+                            </Select>
+                          ) : (
+                            <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between font-semibold text-slate-800 dark:text-zinc-200">
+                              <span>{toClientCocStatus(currentRow.cocStatus) || "No COC"}</span>
+                              {!canEditLmis && <Lock className="h-3 w-3 text-slate-400" />}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {/* Field 2: LMIS Status */}
                       <div className="space-y-0.5">
                         <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
                           LMIS Status
                         </Label>
-                        {canEditLmis ? (
-                          <select
+                        {canEditLmis && !isLmisComplete && currentRow.lmisStatus !== "ISSUED" ? (
+                          <Select
                             value={currentRow.lmisStatus || "IN PROGRESS"}
+                            disabled={!lmisGateResult.allowed}
                             onChange={async (e) => {
                               const val = e.target.value;
+                              if (!lmisGateResult.allowed) {
+                                toast.error(lmisGateResult.reason || "LMIS updates are currently blocked.");
+                                return;
+                              }
                               if (val === "REJECTED") {
                                 setSelectedLmisReasons([]);
                                 setIsLmisRejectOpen(true);
                                 return;
                               }
-                              if (val === "ISSUED") {
-                                setIsLmisFinishOpen(true);
+                              if (val === "ISSUED" || val === "Issued") {
+                                toast.error("Manual Issued transition is disabled. Use 'Import Issued Records from LMIS' above the Follow-up table.");
                                 return;
                               }
                               try {
@@ -1381,56 +1959,35 @@ export function ApplicantFollowUpWorkspace({
                                 toast.error(formatCleanErrorMessage(err));
                               }
                             }}
-                            className={cn(
-                              "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold",
-                              currentRow.lmisStatus === "ISSUED"
-                                ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500"
-                                : "bg-white dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
-                            )}
+                            className="h-7 sm:h-7.5 px-2 text-xs font-bold"
                           >
-                            {LMIS_WORKING_STATUSES.map((st) => (
+                            {LMIS_SELECTABLE_WORKING_STATUSES.map((st) => (
                               <option key={st} value={st}>
-                                {st === "ISSUED" ? "✓ ISSUED" : st}
+                                {st}
                               </option>
                             ))}
-                          </select>
+                          </Select>
                         ) : (
                           <div className={cn(
                             "h-7 sm:h-7.5 px-2 rounded-md border flex items-center justify-between font-semibold",
-                            currentRow.lmisStatus === "ISSUED"
+                            currentRow.lmisStatus === "ISSUED" || isLmisComplete
                               ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500 font-bold"
                               : "bg-slate-50 dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
                           )}>
-                            <span>{currentRow.lmisStatus === "ISSUED" ? "✓ ISSUED" : (currentRow.lmisStatus || "Pending")}</span>
-                            {!canEditLmis && <Lock className="h-3 w-3 text-slate-400" />}
+                            <span>{currentRow.lmisStatus === "ISSUED" || isLmisComplete ? "✓ ISSUED" : (currentRow.lmisStatus || "Pending")}</span>
+                            <Lock className="h-3 w-3 text-slate-400" />
                           </div>
                         )}
                       </div>
 
-                      {/* Field 3: LMIS Issue Date (Manually editable) */}
-                      <div className="space-y-0.5">
+                      {/* Field 3: LMIS Issue Date (set by the LMIS Contracts import) */}
+                      <div className="space-y-0.5" title="Set by the LMIS Contracts import">
                         <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
                           LMIS Issue Date
                         </Label>
-                        {canEditLmis ? (
-                          <Input
-                            type="date"
-                            value={lmisIssueDate}
-                            onChange={(e) => setLmisIssueDate(e.target.value)}
-                            onBlur={(e) => {
-                              const val = e.target.value;
-                              if (val && val !== (currentRow.issueDate || currentRow.lms?.date_completed)) {
-                                setCurrentRow((prev) => (prev ? { ...prev, issueDate: val } : null));
-                                toast.success("LMIS issue date updated");
-                              }
-                            }}
-                            className="h-7 sm:h-7.5 px-2 text-xs font-mono"
-                          />
-                        ) : (
-                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono text-slate-800 dark:text-zinc-200">
-                            {lmisIssueDate || currentRow.issueDate || currentRow.lms?.date_completed || "—"}
-                          </div>
-                        )}
+                        <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono text-slate-800 dark:text-zinc-200">
+                          {currentRow.issueDate || currentRow.lms?.date_completed || "—"}
+                        </div>
                       </div>
 
                       {/* Labor ID / Office Reference */}
@@ -1548,42 +2105,245 @@ export function ApplicantFollowUpWorkspace({
                         </div>
                       )}
 
-                      {/* Kuwait LMIS Police Ashara sub-check */}
+                      {/* Kuwait LMIS Police Ashara sub-check & Placement Details */}
                       {isKuwait && (
-                        <div className="col-span-2 p-2 rounded-lg border border-amber-200 dark:border-amber-900/40 bg-amber-50/50 dark:bg-amber-950/20 space-y-1.5">
-                          <div className="flex items-center justify-between">
-                            <span className="font-bold text-[11px] text-amber-900 dark:text-amber-300">
-                              Kuwait Police Ashara Sub-check
-                            </span>
-                            {canEditLmis && (
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                onClick={() => {
-                                  setPoliceAsharaStatus(currentRow.lms?.police_ashara_status || "Pending");
-                                  setPoliceAsharaApptDate(currentRow.lms?.police_ashara_appointment_date || "");
-                                  setPoliceAsharaAmount(currentRow.lms?.police_ashara_amount ? String(currentRow.lms.police_ashara_amount) : "");
-                                  setPoliceAsharaRemark(currentRow.lms?.police_ashara_remark || "");
-                                  setIsPoliceAsharaOpen(true);
-                                }}
-                                className="h-5 text-[10px] px-2 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950 font-semibold cursor-pointer"
-                              >
-                                Manage Police Ashara
-                              </Button>
-                            )}
-                          </div>
-                          <div className="grid grid-cols-2 gap-2 text-xs">
-                            <div>
-                              <span className="text-slate-400 block text-[9px]">Appt Date:</span>
-                              <span className="font-mono font-semibold text-[11px]">{currentRow.lms?.police_ashara_appointment_date || "—"}</span>
+                        <>
+                          {/* Placement LMIS Contract Fields */}
+                          <div className="col-span-2 p-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/40 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-[11px] text-slate-900 dark:text-zinc-100 flex items-center gap-1.5">
+                                <Building2 className="h-3.5 w-3.5 text-blue-600" />
+                                Kuwait Employer & Placement LMIS Details
+                              </span>
+                              {canEditLmis && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => {
+                                    setEmployerCity((currentRow.plc as any)?.employer_city || "");
+                                    setEmployerHouseNo((currentRow.plc as any)?.employer_house_number || "");
+                                    setEmployerPhone((currentRow.plc as any)?.employer_phone || "");
+                                    setEmployerAltPhone((currentRow.plc as any)?.employer_alt_phone || "");
+                                    setContractStartDate(((currentRow.plc as any)?.contract_start_date || "").split(" ")[0]);
+                                    setContractEndDate(((currentRow.plc as any)?.contract_end_date || "").split(" ")[0]);
+                                    setIsPlacementLmisOpen(true);
+                                  }}
+                                  className="h-5 text-[10px] px-2 border-blue-300 dark:border-blue-700 text-blue-800 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-950 font-semibold cursor-pointer"
+                                >
+                                  Edit Placement LMIS
+                                </Button>
+                              )}
                             </div>
-                            <div>
-                              <span className="text-slate-400 block text-[9px]">Status:</span>
-                              <span className="font-semibold text-[11px]">{currentRow.lms?.police_ashara_status || "Pending"}</span>
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                              <div>
+                                <span className="text-slate-400 block text-[9px]">Employer City:</span>
+                                <span className="font-semibold text-[11px] truncate block">{(currentRow.plc as any)?.employer_city || employerCity || "—"}</span>
+                              </div>
+                              <div>
+                                <span className="text-slate-400 block text-[9px]">House No:</span>
+                                <span className="font-semibold text-[11px] truncate block">{(currentRow.plc as any)?.employer_house_number || employerHouseNo || "—"}</span>
+                              </div>
+                              <div>
+                                <span className="text-slate-400 block text-[9px]">Employer Phone:</span>
+                                <span className="font-mono text-[11px] truncate block">{(currentRow.plc as any)?.employer_phone || employerPhone || "—"}</span>
+                              </div>
+                              <div>
+                                <span className="text-slate-400 block text-[9px]">Alt Phone:</span>
+                                <span className="font-mono text-[11px] truncate block">{(currentRow.plc as any)?.employer_alt_phone || employerAltPhone || "—"}</span>
+                              </div>
+                              <div>
+                                <span className="text-slate-400 block text-[9px]">Contract Start:</span>
+                                <span className="font-mono text-[11px] truncate block">{((currentRow.plc as any)?.contract_start_date || contractStartDate || "—").split(" ")[0]}</span>
+                              </div>
+                              <div>
+                                <span className="text-slate-400 block text-[9px]">Contract End:</span>
+                                <span className="font-mono text-[11px] truncate block">{((currentRow.plc as any)?.contract_end_date || contractEndDate || "—").split(" ")[0]}</span>
+                              </div>
                             </div>
                           </div>
-                        </div>
+
+                          {/* Bilateral Paper Contract Document Status */}
+                          <div className="col-span-2 p-2 rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#16161d] flex items-center justify-between flex-wrap gap-2">
+                            <div className="flex items-center gap-2">
+                              <FileText className="h-4 w-4 text-slate-500" />
+                              <div>
+                                <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-400 block">
+                                  Bilateral Paper Contract:
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  {Boolean((currentRow.plc as any)?.contract_file || (currentRow.plc as any)?.contract_file_url) ? (
+                                    <Badge variant="success" className="text-[10px] font-bold py-0 h-4">
+                                      Attached
+                                    </Badge>
+                                  ) : (
+                                    <Badge variant="warning" className="text-[10px] font-bold py-0 h-4">
+                                      Missing
+                                    </Badge>
+                                  )}
+                                  {((currentRow.plc as any)?.contract_file || (currentRow.plc as any)?.contract_file_url) && (
+                                    <a
+                                      href={getFileDownloadUrl((currentRow.plc as any)?.contract_file || (currentRow.plc as any)?.contract_file_url)}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="text-[10px] text-blue-600 dark:text-blue-400 hover:underline font-semibold"
+                                    >
+                                      View Contract
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+
+                            {/* Police Ashara Sub-check (Directly Editable Inline) */}
+                            <div className="col-span-2 p-2 rounded-lg border border-amber-200 dark:border-amber-900/40 bg-amber-50/50 dark:bg-amber-950/20 space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="font-bold text-[11px] text-amber-900 dark:text-amber-300">
+                                  Kuwait Police Ashara Sub-check
+                                </span>
+                                {!canEditLmis && <Lock className="h-3 w-3 text-slate-400" />}
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                                {/* Status */}
+                                <div className="space-y-0.5">
+                                  <div className="flex items-center justify-between">
+                                    <Label className="text-[10px] font-semibold text-amber-900 dark:text-amber-300">
+                                      Status
+                                    </Label>
+                                    {savingField.policeAsharaStatus && (
+                                      <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 animate-pulse">
+                                        <Loader2 className="h-2.5 w-2.5 animate-spin" /> Saving...
+                                      </span>
+                                    )}
+                                    {savedField.policeAsharaStatus && (
+                                      <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
+                                        <Check className="h-3 w-3" /> Saved
+                                      </span>
+                                    )}
+                                  </div>
+                                  {canEditLmis ? (
+                                    <Select
+                                      value={policeAsharaStatus || currentRow.policeAsharaStatus || "Pending"}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setPoliceAsharaStatus(val);
+                                        handleSavePoliceAsharaInline("status", val);
+                                      }}
+                                      disabled={savingField.policeAsharaStatus}
+                                      className={cn(
+                                        "h-7 sm:h-7.5 px-2 text-xs font-bold",
+                                        (policeAsharaStatus || currentRow.policeAsharaStatus) === "Completed"
+                                          ? "text-emerald-800 dark:text-emerald-300 border-emerald-500"
+                                          : (policeAsharaStatus || currentRow.policeAsharaStatus) === "Failed"
+                                          ? "text-rose-800 dark:text-rose-300 border-rose-500"
+                                          : (policeAsharaStatus || currentRow.policeAsharaStatus) === "Scheduled"
+                                          ? "text-blue-800 dark:text-blue-300 border-blue-500"
+                                          : "text-amber-800 dark:text-amber-300 border-amber-500"
+                                      )}
+                                    >
+                                      <option value="Pending">Pending</option>
+                                      <option value="Scheduled">Scheduled</option>
+                                      <option value="Completed">Completed</option>
+                                      <option value="Failed">Failed</option>
+                                    </Select>
+                                  ) : (
+                                    <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#16161d] flex items-center">
+                                      <Badge
+                                        variant={
+                                          (currentRow.lms?.police_ashara_status || currentRow.policeAsharaStatus) === "Completed"
+                                            ? "success"
+                                            : (currentRow.lms?.police_ashara_status || currentRow.policeAsharaStatus) === "Failed"
+                                            ? "destructive"
+                                            : (currentRow.lms?.police_ashara_status || currentRow.policeAsharaStatus) === "Scheduled"
+                                            ? "info"
+                                            : "warning"
+                                        }
+                                        className="text-[10px] font-bold py-0 h-4.5"
+                                      >
+                                        {currentRow.lms?.police_ashara_status || currentRow.policeAsharaStatus || "Pending"}
+                                      </Badge>
+                                    </div>
+                                  )}
+                                </div>
+
+                                {/* Appointment Date */}
+                                <div className="space-y-0.5">
+                                  <div className="flex items-center justify-between">
+                                    <Label className="text-[10px] font-semibold text-amber-900 dark:text-amber-300">
+                                      Appointment Date
+                                    </Label>
+                                    {savingField.policeAsharaApptDate && (
+                                      <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 animate-pulse">
+                                        <Loader2 className="h-2.5 w-2.5 animate-spin" /> Saving...
+                                      </span>
+                                    )}
+                                    {savedField.policeAsharaApptDate && (
+                                      <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
+                                        <Check className="h-3 w-3" /> Saved
+                                      </span>
+                                    )}
+                                  </div>
+                                  {canEditLmis ? (
+                                    <Input
+                                      type="date"
+                                      value={policeAsharaApptDate || ""}
+                                      onChange={(e) => setPoliceAsharaApptDate(e.target.value)}
+                                      onBlur={(e) => handleSavePoliceAsharaInline("date", e.target.value)}
+                                      disabled={savingField.policeAsharaApptDate}
+                                      className="h-7 sm:h-7.5 px-2 text-xs font-mono font-medium bg-white dark:bg-[#16161d]"
+                                    />
+                                  ) : (
+                                    <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#16161d] flex items-center font-mono text-xs">
+                                      {currentRow.lms?.police_ashara_appointment_date || currentRow.policeAsharaAppointmentDate || "—"}
+                                    </div>
+                                  )}
+                                </div>
+
+                                {/* Remark */}
+                                <div className="sm:col-span-2 space-y-0.5">
+                                  <div className="flex items-center justify-between">
+                                    <Label className="text-[10px] font-semibold text-amber-900 dark:text-amber-300">
+                                      Remark {policeAsharaStatus === "Failed" && <span className="text-rose-600 font-bold">*</span>}
+                                    </Label>
+                                    {savingField.policeAsharaRemark && (
+                                      <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 animate-pulse">
+                                        <Loader2 className="h-2.5 w-2.5 animate-spin" /> Saving...
+                                      </span>
+                                    )}
+                                    {savedField.policeAsharaRemark && (
+                                      <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
+                                        <Check className="h-3 w-3" /> Saved
+                                      </span>
+                                    )}
+                                  </div>
+                                  {canEditLmis ? (
+                                    <Input
+                                      type="text"
+                                      value={policeAsharaRemark || ""}
+                                      onChange={(e) => setPoliceAsharaRemark(e.target.value)}
+                                      onBlur={(e) => handleSavePoliceAsharaInline("remark", e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter") {
+                                          (e.target as HTMLInputElement).blur();
+                                        }
+                                      }}
+                                      disabled={savingField.policeAsharaRemark}
+                                      placeholder={policeAsharaStatus === "Failed" ? "Reason for failure is required..." : "Police station or biometric remarks..."}
+                                      className={cn(
+                                        "h-7 sm:h-7.5 px-2 text-xs bg-white dark:bg-[#16161d]",
+                                        policeAsharaStatus === "Failed" && !policeAsharaRemark.trim() && "border-rose-400"
+                                      )}
+                                    />
+                                  ) : (
+                                    <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#16161d] flex items-center text-xs italic text-slate-600 dark:text-zinc-400">
+                                      {currentRow.lms?.police_ashara_remark || currentRow.policeAsharaRemark || "—"}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                        </>
                       )}
                     </div>
                   </div>
@@ -1592,19 +2352,6 @@ export function ApplicantFollowUpWorkspace({
                 {/* Field 5: LMIS Actions */}
                 <div className="px-3 py-1 sm:py-1.5 border-t border-slate-100 dark:border-[#202028] bg-slate-50/50 dark:bg-[#16161c] flex items-center justify-between flex-wrap gap-1.5">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    {/* CV / Dossier PDF Download */}
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={handleDownloadCvPdf}
-                      className="h-6.5 sm:h-7 text-xs px-2 gap-1 border-slate-300 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 font-semibold"
-                      title="Download Candidate CV PDF"
-                    >
-                      <FileDown className="h-3 w-3 text-emerald-600" />
-                      <span>CV</span>
-                    </Button>
-
                     {/* Dispatch to Extension */}
                     <Button
                       type="button"
@@ -1622,22 +2369,6 @@ export function ApplicantFollowUpWorkspace({
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {canEditLmis && (
                       <>
-                        {/* Finish stage button */}
-                        <Button
-                          size="sm"
-                          onClick={() => setIsLmisFinishOpen(true)}
-                          disabled={isLmisComplete || isFinishingLmis}
-                          className={cn(
-                            "h-6.5 sm:h-7 px-2.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm",
-                            isLmisComplete ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
-                          )}
-                          title={isLmisComplete ? "LMIS stage already finished" : "Officially finish the LMIS stage"}
-                        >
-                          <CheckCircle2 className="h-3 w-3 mr-1" />
-                          <span>Finish stage</span>
-                        </Button>
-
-
                         {/* Reject button */}
                         {lmsStepName && (
                           <Button
@@ -1679,12 +2410,14 @@ export function ApplicantFollowUpWorkspace({
                   </div>
                 </div>
               </div>
+              </fieldset>
 
               {/* ----------------------------------------------------------- */}
               {/* CARD 2: TELESIGN (KUWAIT) OR TE'SHIR / INJAZ (SAUDI)        */}
               {/* ----------------------------------------------------------- */}
+              <fieldset disabled={!canEditTaeshir} className="contents">
               {isKuwait ? (
-                <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between">
+                <div data-tour="followup-card-mofa" className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between">
                   <div>
                     {/* Card Header */}
                     <div className="px-3.5 py-1.5 sm:py-2 border-b border-slate-100 dark:border-[#202028] flex items-center justify-between">
@@ -1696,9 +2429,9 @@ export function ApplicantFollowUpWorkspace({
                           TELESIGN (KUWAIT)
                         </h3>
                       </div>
-                      {(currentRow.teshirStatus === "Completed" || isTeshirCompleted || resolvedInjazStep?.status === "Complete") ? (
+                      {(currentRow.teshirStatus === "Completed" || currentRow.teshirStatus === "Complete" || isTeshirCompleted || resolvedInjazStep?.status === "Complete") ? (
                         <Badge variant="outline" className="text-[10px] font-bold border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-400 bg-white dark:bg-[#16161d] py-0 h-4.5 px-2">
-                          COMPLETED
+                          COMPLETE
                         </Badge>
                       ) : (
                         <Badge variant="outline" className="text-[10px] font-bold border-indigo-300 text-indigo-800 dark:text-indigo-300 bg-indigo-50/50 py-0 h-4.5 px-2">
@@ -1775,38 +2508,129 @@ export function ApplicantFollowUpWorkspace({
 
                         {/* Field 2: Telesign Status */}
                         <div className="space-y-0.5">
-                          <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
-                            Telesign Status
-                          </Label>
-                          <div className={cn(
-                            "h-7 sm:h-7.5 px-2 rounded-md border flex items-center justify-between font-semibold",
-                            (isTeshirCompleted || currentRow.teshirStatus === "Completed" || resolvedInjazStep?.status === "Complete")
-                              ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500 font-bold"
-                              : "bg-slate-50 dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
-                          )}>
-                            <span>{isTeshirCompleted ? "Complete" : (currentRow.teshirStatus || resolvedInjazStep?.status || "Pending")}</span>
-                            {!canEditTaeshir && <Lock className="h-3 w-3 text-slate-400" />}
+                          <div className="flex items-center justify-between">
+                            <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                              Telesign Status
+                            </Label>
+                            {savingField.telesignStatus && (
+                              <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 animate-pulse">
+                                <Loader2 className="h-2.5 w-2.5 animate-spin" /> Saving...
+                              </span>
+                            )}
+                            {savedField.telesignStatus && (
+                              <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
+                                <Check className="h-3 w-3" /> Saved
+                              </span>
+                            )}
                           </div>
+                          {canEditTaeshir ? (
+                            <Select
+                              value={
+                                isTeshirCompleted || telesignStatusVal === "Complete" || telesignStatusVal === "Completed"
+                                  ? "Complete"
+                                  : telesignStatusVal === "In Progress"
+                                  ? "In Progress"
+                                  : "Pending"
+                              }
+                              onChange={(e) => handleSaveTelesignStatus(e.target.value)}
+                              disabled={savingField.telesignStatus}
+                              className={cn(
+                                "h-7 sm:h-7.5 px-2 text-xs font-bold",
+                                savedField.telesignStatus && "border-emerald-500 ring-1 ring-emerald-500/20",
+                                (isTeshirCompleted || telesignStatusVal === "Complete" || telesignStatusVal === "Completed")
+                                  ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500"
+                                  : telesignStatusVal === "In Progress"
+                                  ? "bg-indigo-50 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-300 border-indigo-300"
+                                  : ""
+                              )}
+                            >
+                              <option value="Pending">Pending</option>
+                              <option value="In Progress">In Progress</option>
+                              <option value="Complete">Complete</option>
+                            </Select>
+                          ) : (
+                            <div className={cn(
+                              "h-7 sm:h-7.5 px-2 rounded-md border flex items-center justify-between font-semibold",
+                              (isTeshirCompleted || currentRow.teshirStatus === "Completed" || resolvedInjazStep?.status === "Complete")
+                                ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500 font-bold"
+                                : "bg-slate-50 dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
+                            )}>
+                              <span>{isTeshirCompleted ? "Complete" : (currentRow.teshirStatus || resolvedInjazStep?.status || "Pending")}</span>
+                              {!canEditTaeshir && <Lock className="h-3 w-3 text-slate-400" />}
+                            </div>
+                          )}
                         </div>
 
                         {/* Field 3: Date Started */}
                         <div className="space-y-0.5">
-                          <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
-                            Date Started
-                          </Label>
-                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono text-slate-800 dark:text-zinc-200">
-                            <span className="truncate">{resolvedInjazStep?.date_started || "—"}</span>
+                          <div className="flex items-center justify-between">
+                            <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                              Date Started
+                            </Label>
+                            {savingField.telesignDateStarted && (
+                              <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 animate-pulse">
+                                <Loader2 className="h-2.5 w-2.5 animate-spin" /> Saving...
+                              </span>
+                            )}
+                            {savedField.telesignDateStarted && (
+                              <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
+                                <Check className="h-3 w-3" /> Saved
+                              </span>
+                            )}
                           </div>
+                          {canEditTaeshir ? (
+                            <Input
+                              type="date"
+                              value={telesignDateStartedVal || ""}
+                              onChange={(e) => setTelesignDateStartedVal(e.target.value)}
+                              onBlur={(e) => handleSaveTelesignDateStarted(e.target.value)}
+                              disabled={savingField.telesignDateStarted}
+                              className={cn(
+                                "h-7 sm:h-7.5 px-2 text-xs font-mono font-medium",
+                                savedField.telesignDateStarted && "border-emerald-500 ring-1 ring-emerald-500/20"
+                              )}
+                            />
+                          ) : (
+                            <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono text-slate-800 dark:text-zinc-200">
+                              <span className="truncate">{resolvedInjazStep?.date_started || "—"}</span>
+                            </div>
+                          )}
                         </div>
 
                         {/* Field 4: Date Completed */}
                         <div className="space-y-0.5">
-                          <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
-                            Date Completed
-                          </Label>
-                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono text-slate-800 dark:text-zinc-200">
-                            <span className="truncate">{resolvedInjazStep?.date_completed || "—"}</span>
+                          <div className="flex items-center justify-between">
+                            <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                              Date Completed
+                            </Label>
+                            {savingField.telesignDateCompleted && (
+                              <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 animate-pulse">
+                                <Loader2 className="h-2.5 w-2.5 animate-spin" /> Saving...
+                              </span>
+                            )}
+                            {savedField.telesignDateCompleted && (
+                              <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
+                                <Check className="h-3 w-3" /> Saved
+                              </span>
+                            )}
                           </div>
+                          {canEditTaeshir ? (
+                            <Input
+                              type="date"
+                              value={telesignDateCompletedVal || ""}
+                              onChange={(e) => setTelesignDateCompletedVal(e.target.value)}
+                              onBlur={(e) => handleSaveTelesignDateCompleted(e.target.value)}
+                              disabled={savingField.telesignDateCompleted}
+                              className={cn(
+                                "h-7 sm:h-7.5 px-2 text-xs font-mono font-medium",
+                                savedField.telesignDateCompleted && "border-emerald-500 ring-1 ring-emerald-500/20"
+                              )}
+                            />
+                          ) : (
+                            <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono text-slate-800 dark:text-zinc-200">
+                              <span className="truncate">{resolvedInjazStep?.date_completed || "—"}</span>
+                            </div>
+                          )}
                         </div>
 
                         {/* Field 5: Telesign Remark (spans 2 columns) */}
@@ -1859,17 +2683,6 @@ export function ApplicantFollowUpWorkspace({
                   {/* Telesign Actions */}
                   <div className="px-3 py-1 sm:py-1.5 border-t border-slate-100 dark:border-[#202028] bg-slate-50/50 dark:bg-[#16161c] flex items-center justify-between flex-wrap gap-1.5">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={handleDownloadCvPdf}
-                        className="h-6.5 sm:h-7 text-xs px-2 gap-1 border-slate-300 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 font-semibold cursor-pointer"
-                        title="Download Candidate CV PDF"
-                      >
-                        <FileDown className="h-3 w-3 text-emerald-600" />
-                        <span>CV</span>
-                      </Button>
                       <Button
                         type="button"
                         variant="outline"
@@ -1936,7 +2749,7 @@ export function ApplicantFollowUpWorkspace({
                   </div>
                 </div>
               ) : (
-                <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between">
+                <div data-tour="followup-card-mofa" className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between">
                   <div>
                     {/* Card Header */}
                     <div className="px-3.5 py-1.5 sm:py-2 border-b border-slate-100 dark:border-[#202028] flex items-center justify-between">
@@ -2094,14 +2907,13 @@ export function ApplicantFollowUpWorkspace({
                             )}
                           </div>
                           {canEditTaeshir ? (
-                            <select
+                            <Select
                               value={normalizedTeshirStatus}
                               onChange={async (e) => {
                                 const val = e.target.value;
                                 try {
-                                  if (injazStepName && val !== "Completed") {
-                                    await setTaeshirStatusV2(injazStepName, val);
-                                  }
+                                  if (!injazStepName) return;
+                                  await setTaeshirStatusV2(injazStepName, val);
                                   toast.success(`Te'shir status updated to ${val}`);
                                   setCurrentRow((prev) => (prev ? { 
                                     ...prev, 
@@ -2115,18 +2927,20 @@ export function ApplicantFollowUpWorkspace({
                                 }
                               }}
                               className={cn(
-                                "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold transition-colors",
+                                "h-7 sm:h-7.5 px-2 text-xs font-bold",
                                 savedField.teshirStatus && "border-emerald-500 ring-1 ring-emerald-500/20",
                                 (isTeshirCompleted || normalizedTeshirStatus === "Completed")
                                   ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500"
-                                  : "bg-white dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
+                                  : ""
                               )}
                             >
+                              {/* The backend's Tesheer statuses. Completed is shown, not chosen: the stage is finished with "Te'shir Completed". */}
+                              <option value="" disabled>Not set</option>
                               <option value="INFORMED">INFORMED</option>
                               <option value="RECEIVED">RECEIVED</option>
                               <option value="READY TO EMBASSY">READY TO EMBASSY</option>
-                              <option value="Completed">Completed</option>
-                            </select>
+                              <option value="Completed" disabled>Completed</option>
+                            </Select>
                           ) : (
                             <div className={cn(
                               "h-7 sm:h-7.5 px-2 rounded-md border flex items-center justify-between font-semibold",
@@ -2134,7 +2948,7 @@ export function ApplicantFollowUpWorkspace({
                                 ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500 font-bold"
                                 : "bg-slate-50 dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
                             )}>
-                              <span>{normalizedTeshirStatus}</span>
+                              <span>{normalizedTeshirStatus || "Not set"}</span>
                               {!canEditTaeshir && <Lock className="h-3 w-3 text-slate-400" />}
                             </div>
                           )}
@@ -2153,7 +2967,7 @@ export function ApplicantFollowUpWorkspace({
                             )}
                           </div>
                           {canEditTaeshir ? (
-                            <select
+                            <Select
                               value={normalizedInjazPayment}
                               onChange={async (e) => {
                                 const val = e.target.value as "Paid" | "Unpaid" | "Printed";
@@ -2174,19 +2988,19 @@ export function ApplicantFollowUpWorkspace({
                                 }
                               }}
                               className={cn(
-                                "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold cursor-pointer transition-colors",
+                                "h-7 sm:h-7.5 px-2 text-xs font-bold",
                                 savedField.injazPayment && "border-emerald-500 ring-1 ring-emerald-500/20",
                                 isInjazPaid
-                                  ? "bg-white dark:bg-[#16161d] text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700"
+                                  ? "text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700"
                                   : normalizedInjazPayment === "Printed"
-                                  ? "bg-white dark:bg-[#16161d] text-blue-700 dark:text-blue-400 border-blue-300 dark:border-blue-700"
-                                  : "bg-white dark:bg-[#16161d] text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-700"
+                                  ? "text-blue-700 dark:text-blue-400 border-blue-300 dark:border-blue-700"
+                                  : "text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-700"
                               )}
                             >
                               <option value="Unpaid">Unpaid</option>
                               <option value="Printed">Printed</option>
                               <option value="Paid">Paid</option>
-                            </select>
+                            </Select>
                           ) : (
                             <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between">
                               <Badge
@@ -2205,27 +3019,33 @@ export function ApplicantFollowUpWorkspace({
                             Te&apos;shir Completed?
                           </Label>
                           {canEditTaeshir ? (
-                            <select
+                            <Select
                               value={isTeshirCompleted || normalizedTeshirStatus === "Completed" ? "Completed" : "In Progress"}
+                              disabled={isTeshirCompleted || !taeshirStartGateResult.allowed}
                               onChange={(e) => {
                                 const val = e.target.value;
-                                setCurrentRow((prev) => (prev ? { 
-                                  ...prev, 
-                                  teshirStatus: val,
-                                  injaz: prev.injaz ? { ...prev.injaz, taeshir_status: val } : prev.injaz
-                                } : null));
-                                toast.success(`Te'shir marked as ${val}`);
+                                if (val === "Completed") {
+                                  if (!taeshirCompleteGateResult.allowed) {
+                                    toast.error("Action Blocked", {
+                                      description: taeshirCompleteGateResult.reason,
+                                    });
+                                    return;
+                                  }
+                                  setIsTeshirFinishOpen(true);
+                                  return;
+                                }
+                                toast.info("Status remains In Progress until stage is officially completed.");
                               }}
                               className={cn(
-                                "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold cursor-pointer",
+                                "h-7 sm:h-7.5 px-2 text-xs font-bold",
                                 (isTeshirCompleted || normalizedTeshirStatus === "Completed")
-                                  ? "bg-white dark:bg-[#16161d] text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700"
-                                  : "bg-white dark:bg-[#16161d] text-amber-700 dark:text-amber-400 border-slate-200 dark:border-zinc-700"
+                                  ? "text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700"
+                                  : "text-amber-700 dark:text-amber-400"
                               )}
                             >
                               <option value="In Progress">In Progress</option>
                               <option value="Completed">Completed</option>
-                            </select>
+                            </Select>
                           ) : (
                             <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center">
                               <Badge
@@ -2325,20 +3145,32 @@ export function ApplicantFollowUpWorkspace({
                           {/* Finish stage button */}
                           <Button
                             size="sm"
-                            onClick={() => setIsTeshirFinishOpen(true)}
-                            disabled={isTeshirCompleted || isFinishingTeshir}
+                            onClick={() => {
+                              if (!taeshirCompleteGateResult.allowed) {
+                                toast.error("Cannot Finish Te'shir", { description: taeshirCompleteGateResult.reason });
+                                return;
+                              }
+                              setIsTeshirFinishOpen(true);
+                            }}
+                            disabled={isTeshirCompleted || isFinishingTeshir || !taeshirCompleteGateResult.allowed}
                             className={cn(
                               "h-6.5 sm:h-7 px-2.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm",
-                              isTeshirCompleted ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
+                              (isTeshirCompleted || !taeshirCompleteGateResult.allowed) ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
                             )}
-                            title={isTeshirCompleted ? "Te'shir stage already finished" : "Officially finish the Te'shir stage"}
+                            title={
+                              isTeshirCompleted
+                                ? "Te'shir stage already finished"
+                                : !taeshirCompleteGateResult.allowed
+                                ? taeshirCompleteGateResult.reason
+                                : "Officially finish the Te'shir stage"
+                            }
                           >
                             <CheckCircle2 className="h-3 w-3 mr-1" />
                             <span>Finish stage</span>
                           </Button>
 
-                          {/* Missed Appointment Button */}
-                          {injazStepName && (
+                          {/* Missed Appointment Button: not on a finished stage (the backend refuses it there) */}
+                          {injazStepName && !isTeshirCompleted && (
                             <Button
                               type="button"
                               variant="outline"
@@ -2416,11 +3248,13 @@ export function ApplicantFollowUpWorkspace({
                   </div>
                 </div>
               )}
+              </fieldset>
 
               {/* ----------------------------------------------------------- */}
               {/* CARD 3: EMBASSY / WAKALA (Bottom-Left)                      */}
               {/* ----------------------------------------------------------- */}
-              <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between overflow-hidden">
+              <fieldset disabled={!canEditEmbassy} className="contents">
+              <div data-tour="followup-card-embassy" className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between overflow-hidden">
                 <div>
                   {/* Card Header */}
                   <div className="px-3.5 py-1.5 sm:py-2 border-b border-slate-100 dark:border-[#202028] flex items-center justify-between">
@@ -2486,7 +3320,7 @@ export function ApplicantFollowUpWorkspace({
                                 }
                               }}
                               placeholder="e.g. 1300892341 (Press Enter to save)"
-                              disabled={savingField.embassyVisaNumber}
+                              disabled={savingField.embassyVisaNumber || isEmbassyLocked || isClearanceMedBlocked || isEmbassyStamped}
                               className={cn(
                                 "h-7 sm:h-7.5 px-2 text-xs font-mono font-bold transition-colors",
                                 savedField.embassyVisaNumber && "border-emerald-500 ring-1 ring-emerald-500/20 bg-emerald-50/20 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-100"
@@ -2505,63 +3339,147 @@ export function ApplicantFollowUpWorkspace({
                         )}
                       </div>
 
-                      {/* Field 2: Wakala Status Dropdown */}
-                      <div className="space-y-0.5">
-                        <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
-                          Wakala Status
-                        </Label>
-                        {isKuwait ? (
-                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-medium text-slate-400 dark:text-zinc-500 text-xs">
-                            <span>— N/A (Kuwait)</span>
-                          </div>
-                        ) : canEditEmbassy ? (
-                          <select
-                            value={
-                              currentRow.wakalaStatus?.toLowerCase() === "paid" ||
-                              currentRow.wakalaStatus?.toLowerCase() === "authorized"
-                                ? "Paid"
-                                : "Pending"
-                            }
-                            onChange={async (e) => {
-                              const val = e.target.value as "Paid" | "Pending";
-                              try {
-                                if (embassyStepName) {
-                                  await recordWakalaPaymentV2(embassyStepName, val);
-                                }
-                                toast.success(`Wakala status recorded as ${val}`);
-                                setCurrentRow((prev) => (prev ? { ...prev, wakalaStatus: val } : null));
-                                refreshAll();
-                              } catch (err) {
-                                toast.error(formatCleanErrorMessage(err));
-                              }
-                            }}
-                            className={cn(
-                              "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold cursor-pointer",
-                              (currentRow.wakalaStatus?.toLowerCase() === "paid" ||
-                                currentRow.wakalaStatus?.toLowerCase() === "authorized")
-                                ? "bg-white dark:bg-[#16161d] text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700"
-                                : "bg-white dark:bg-[#16161d] text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-700"
-                            )}
-                          >
-                            <option value="Pending">Pending</option>
-                            <option value="Paid">Paid</option>
-                          </select>
-                        ) : (
-                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between">
-                            <Badge
-                              variant={
+                      {/* Field 2: Wakala Status Dropdown (Saudi Only - Completely excluded for Kuwait) */}
+                      {!isKuwait && (
+                        <div className="space-y-0.5">
+                          <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                            Wakala Status
+                          </Label>
+                          {canEditEmbassy ? (
+                            <Select
+                              disabled={isEmbassyLocked || isClearanceMedBlocked || isEmbassyStamped}
+                              value={
                                 currentRow.wakalaStatus?.toLowerCase() === "paid" ||
                                 currentRow.wakalaStatus?.toLowerCase() === "authorized"
-                                  ? "success"
-                                  : "warning"
+                                  ? "Paid"
+                                  : "Pending"
                               }
-                              className="text-[10px] font-bold py-0 h-4.5"
+                              onChange={async (e) => {
+                                const val = e.target.value as "Paid" | "Pending";
+                                try {
+                                  if (embassyStepName) {
+                                    await recordWakalaPaymentV2(embassyStepName, val);
+                                  }
+                                  toast.success(`Wakala status recorded as ${val}`);
+                                  setCurrentRow((prev) => (prev ? { ...prev, wakalaStatus: val } : null));
+                                  refreshAll();
+                                } catch (err) {
+                                  toast.error(formatCleanErrorMessage(err));
+                                }
+                              }}
+                              className={cn(
+                                "h-7 sm:h-7.5 px-2 text-xs font-bold",
+                                (currentRow.wakalaStatus?.toLowerCase() === "paid" ||
+                                  currentRow.wakalaStatus?.toLowerCase() === "authorized")
+                                  ? "text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700"
+                                  : "text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-700"
+                              )}
                             >
-                              {currentRow.wakalaStatus || "Pending"}
-                            </Badge>
+                              <option value="Pending">Pending</option>
+                              <option value="Paid">Paid</option>
+                            </Select>
+                          ) : (
+                            <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between">
+                              <Badge
+                                variant={
+                                  currentRow.wakalaStatus?.toLowerCase() === "paid" ||
+                                  currentRow.wakalaStatus?.toLowerCase() === "authorized"
+                                    ? "success"
+                                    : "warning"
+                                }
+                                className="text-[10px] font-bold py-0 h-4.5"
+                              >
+                                {currentRow.wakalaStatus || "Pending"}
+                              </Badge>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Kuwait eVisa Ref No & Type */}
+                      {isKuwait && (
+                        <>
+                          <div className="space-y-0.5">
+                            <div className="flex items-center justify-between">
+                              <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                                Visa Ref No.
+                              </Label>
+                              {savingField.visa_reference_number && (
+                                <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 animate-pulse">
+                                  <Loader2 className="h-2.5 w-2.5 animate-spin" /> Saving...
+                                </span>
+                              )}
+                              {savedField.visa_reference_number && (
+                                <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
+                                  <Check className="h-3 w-3" /> Saved
+                                </span>
+                              )}
+                            </div>
+                            {canEditEmbassy && placementName ? (
+                              <Input
+                                type="text"
+                                value={visaRefNoVal}
+                                onChange={(e) => setVisaRefNoVal(e.target.value)}
+                                onBlur={() => handleSaveKuwaitEvisaField("visa_reference_number", visaRefNoVal)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    handleSaveKuwaitEvisaField("visa_reference_number", visaRefNoVal);
+                                    (e.target as HTMLInputElement).blur();
+                                  }
+                                }}
+                                placeholder="e.g. REF-KW-8921"
+                                disabled={savingField.visa_reference_number}
+                                className="h-7 sm:h-7.5 px-2 text-xs font-mono font-medium"
+                              />
+                            ) : (
+                              <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono font-medium text-slate-900 dark:text-white">
+                                <span className="truncate">{visaRefNoVal || (currentRow.plc as any)?.visa_reference_number || "—"}</span>
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
+
+                          <div className="space-y-0.5">
+                            <div className="flex items-center justify-between">
+                              <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                                Visa Type
+                              </Label>
+                              {savingField.visa_type && (
+                                <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 animate-pulse">
+                                  <Loader2 className="h-2.5 w-2.5 animate-spin" /> Saving...
+                                </span>
+                              )}
+                              {savedField.visa_type && (
+                                <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
+                                  <Check className="h-3 w-3" /> Saved
+                                </span>
+                              )}
+                            </div>
+                            {canEditEmbassy && placementName ? (
+                              <Input
+                                type="text"
+                                value={visaTypeVal}
+                                onChange={(e) => setVisaTypeVal(e.target.value)}
+                                onBlur={() => handleSaveKuwaitEvisaField("visa_type", visaTypeVal)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    handleSaveKuwaitEvisaField("visa_type", visaTypeVal);
+                                    (e.target as HTMLInputElement).blur();
+                                  }
+                                }}
+                                placeholder="e.g. Work / Domestic"
+                                disabled={savingField.visa_type}
+                                className="h-7 sm:h-7.5 px-2 text-xs font-medium"
+                              />
+                            ) : (
+                              <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-medium text-slate-900 dark:text-white">
+                                <span className="truncate">{visaTypeVal || (currentRow.plc as any)?.visa_type || "—"}</span>
+                              </div>
+                            )}
+                          </div>
+                        </>
+                      )}
 
                       {/* Field 3: Submission Date */}
                       <div className="space-y-0.5">
@@ -2706,16 +3624,238 @@ export function ApplicantFollowUpWorkspace({
                         )}
                       </div>
 
+                      {/* Kuwait Sponsor & Foreign Agency Details */}
+                      {isKuwait && (
+                        <>
+                          <div className="space-y-0.5">
+                            <div className="flex items-center justify-between">
+                              <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                                Sponsor Name
+                              </Label>
+                              {savingField.sponsor_name && (
+                                <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 animate-pulse">
+                                  <Loader2 className="h-2.5 w-2.5 animate-spin" /> Saving...
+                                </span>
+                              )}
+                              {savedField.sponsor_name && (
+                                <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
+                                  <Check className="h-3 w-3" /> Saved
+                                </span>
+                              )}
+                            </div>
+                            {canEditEmbassy && placementName ? (
+                              <Input
+                                type="text"
+                                value={sponsorNameVal}
+                                onChange={(e) => setSponsorNameVal(e.target.value)}
+                                onBlur={() => handleSaveKuwaitEvisaField("sponsor_name", sponsorNameVal)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    handleSaveKuwaitEvisaField("sponsor_name", sponsorNameVal);
+                                    (e.target as HTMLInputElement).blur();
+                                  }
+                                }}
+                                placeholder="e.g. Mohammed Al-Sabah"
+                                disabled={savingField.sponsor_name}
+                                className="h-7 sm:h-7.5 px-2 text-xs font-medium"
+                              />
+                            ) : (
+                              <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-medium text-slate-900 dark:text-white">
+                                <span className="truncate">{sponsorNameVal || (currentRow.plc as any)?.sponsor_name || (currentRow.plc as any)?.employer_name || "—"}</span>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="space-y-0.5">
+                            <div className="flex items-center justify-between">
+                              <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                                Sponsor Civil ID
+                              </Label>
+                              {savingField.sponsor_civil_id && (
+                                <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 animate-pulse">
+                                  <Loader2 className="h-2.5 w-2.5 animate-spin" /> Saving...
+                                </span>
+                              )}
+                              {savedField.sponsor_civil_id && (
+                                <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
+                                  <Check className="h-3 w-3" /> Saved
+                                </span>
+                              )}
+                            </div>
+                            {canEditEmbassy && placementName ? (
+                              <Input
+                                type="text"
+                                value={sponsorCivilIdVal}
+                                onChange={(e) => setSponsorCivilIdVal(e.target.value)}
+                                onBlur={() => handleSaveKuwaitEvisaField("sponsor_civil_id", sponsorCivilIdVal)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    handleSaveKuwaitEvisaField("sponsor_civil_id", sponsorCivilIdVal);
+                                    (e.target as HTMLInputElement).blur();
+                                  }
+                                }}
+                                placeholder="e.g. 289012345678"
+                                disabled={savingField.sponsor_civil_id}
+                                className="h-7 sm:h-7.5 px-2 text-xs font-mono font-medium"
+                              />
+                            ) : (
+                              <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono font-medium text-slate-900 dark:text-white">
+                                <span className="truncate">{sponsorCivilIdVal || (currentRow.plc as any)?.sponsor_civil_id || (currentRow.plc as any)?.employer_national_id || "—"}</span>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="space-y-0.5">
+                            <div className="flex items-center justify-between">
+                              <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                                Kuwait Agency Name
+                              </Label>
+                              {savingField.kuwait_agency_name && (
+                                <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 animate-pulse">
+                                  <Loader2 className="h-2.5 w-2.5 animate-spin" /> Saving...
+                                </span>
+                              )}
+                              {savedField.kuwait_agency_name && (
+                                <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
+                                  <Check className="h-3 w-3" /> Saved
+                                </span>
+                              )}
+                            </div>
+                            {canEditEmbassy && placementName ? (
+                              <Input
+                                type="text"
+                                value={kuwaitAgencyNameVal}
+                                onChange={(e) => setKuwaitAgencyNameVal(e.target.value)}
+                                onBlur={() => handleSaveKuwaitEvisaField("kuwait_agency_name", kuwaitAgencyNameVal)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    handleSaveKuwaitEvisaField("kuwait_agency_name", kuwaitAgencyNameVal);
+                                    (e.target as HTMLInputElement).blur();
+                                  }
+                                }}
+                                placeholder="e.g. Al-Diyar Manpower"
+                                disabled={savingField.kuwait_agency_name}
+                                className="h-7 sm:h-7.5 px-2 text-xs font-medium"
+                              />
+                            ) : (
+                              <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-medium text-slate-900 dark:text-white">
+                                <span className="truncate">{kuwaitAgencyNameVal || (currentRow.plc as any)?.kuwait_agency_name || "—"}</span>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="space-y-0.5">
+                            <div className="flex items-center justify-between">
+                              <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                                Kuwait Agency License
+                              </Label>
+                              {savingField.kuwait_agency_license && (
+                                <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 animate-pulse">
+                                  <Loader2 className="h-2.5 w-2.5 animate-spin" /> Saving...
+                                </span>
+                              )}
+                              {savedField.kuwait_agency_license && (
+                                <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
+                                  <Check className="h-3 w-3" /> Saved
+                                </span>
+                              )}
+                            </div>
+                            {canEditEmbassy && placementName ? (
+                              <Input
+                                type="text"
+                                value={kuwaitAgencyLicenseVal}
+                                onChange={(e) => setKuwaitAgencyLicenseVal(e.target.value)}
+                                onBlur={() => handleSaveKuwaitEvisaField("kuwait_agency_license", kuwaitAgencyLicenseVal)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    handleSaveKuwaitEvisaField("kuwait_agency_license", kuwaitAgencyLicenseVal);
+                                    (e.target as HTMLInputElement).blur();
+                                  }
+                                }}
+                                placeholder="e.g. LIC-KW-4421"
+                                disabled={savingField.kuwait_agency_license}
+                                className="h-7 sm:h-7.5 px-2 text-xs font-mono font-medium"
+                              />
+                            ) : (
+                              <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono font-medium text-slate-900 dark:text-white">
+                                <span className="truncate">{kuwaitAgencyLicenseVal || (currentRow.plc as any)?.kuwait_agency_license || "—"}</span>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Kuwait eVisa Document Attachment Status */}
+                          <div className="col-span-2 p-2 rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#16161d] flex items-center justify-between flex-wrap gap-2">
+                            <div className="flex items-center gap-2">
+                              <FileText className="h-4 w-4 text-teal-600" />
+                              <div>
+                                <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-400 block">
+                                  Kuwait eVisa Document:
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  {Boolean((currentRow.plc as any)?.visa_file || (currentRow.plc as any)?.visa_file_url) ? (
+                                    <Badge variant="success" className="text-[10px] font-bold py-0 h-4">
+                                      Attached
+                                    </Badge>
+                                  ) : (
+                                    <Badge variant="warning" className="text-[10px] font-bold py-0 h-4">
+                                      Missing
+                                    </Badge>
+                                  )}
+                                  {((currentRow.plc as any)?.visa_file || (currentRow.plc as any)?.visa_file_url) && (
+                                    <a
+                                      href={getFileDownloadUrl((currentRow.plc as any)?.visa_file || (currentRow.plc as any)?.visa_file_url)}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="text-[10px] text-teal-600 dark:text-teal-400 hover:underline font-semibold"
+                                    >
+                                      View eVisa
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </>
+                      )}
+
                       {/* Field 6: Embassy Status */}
                       <div className="space-y-0.5">
                         <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
                           Embassy Status
                         </Label>
                         {canEditEmbassy ? (
-                          <select
+                          <Select
                             value={currentRow.embassyStatus || "Pending"}
+                            disabled={isEmbassyLocked || isClearanceMedBlocked || isEmbassyStamped}
                             onChange={async (e) => {
                               const val = e.target.value;
+                              const action =
+                                val === "Rejected"
+                                  ? "reject"
+                                  : val === "Submitted"
+                                  ? "submit"
+                                  : val === "Stamped"
+                                  ? "stamp"
+                                  : "start";
+                              const gate = checkClearanceOperationGate({
+                                action,
+                                stepType: isKuwait ? "Kuwait Embassy" : "Embassy",
+                                destinationCountry: country,
+                                placement: currentRow.plc,
+                                applicant: currentRow.applicant,
+                                step: currentRow.embassy,
+                                allSteps: cardAllSteps,
+                                wakalaStatus: currentRow.wakalaStatus || (currentRow.embassy as any)?.wakala_status,
+                                authUser,
+                              });
+                              if (!gate.allowed && val !== "Pending") {
+                                toast.error("Embassy Action Blocked", { description: gate.reason });
+                                return;
+                              }
                               if (val === "Rejected") {
                                 setEmbassyRejectRemark("");
                                 setIsEmbassyRejectOpen(true);
@@ -2748,26 +3888,24 @@ export function ApplicantFollowUpWorkspace({
                                     setIsEmbassyStampOpen(true);
                                   }
                                 } else {
-                                  setCurrentRow((prev) => (prev ? { ...prev, embassyStatus: "Stamped" } : null));
-                                  toast.success("Embassy status updated to Stamped");
+                                  toast.error("Embassy clearance step record not found.");
                                 }
                                 return;
                               }
-                              setCurrentRow((prev) => (prev ? { ...prev, embassyStatus: val } : null));
-                              toast.success(`Embassy status updated to ${val}`);
+                              toast.info(`Status remains ${currentRow.embassyStatus || "Pending"}`);
                             }}
                             className={cn(
-                              "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold",
+                              "h-7 sm:h-7.5 px-2 text-xs font-bold",
                               currentRow.embassyStatus === "Stamped"
                                 ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500"
-                                : "bg-white dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
+                                : ""
                             )}
                           >
                             <option value="Pending">Pending</option>
                             <option value="Submitted">Submitted</option>
                             <option value="Stamped">Stamped</option>
                             <option value="Rejected">Rejected</option>
-                          </select>
+                          </Select>
                         ) : (
                           <div className={cn(
                             "h-7 sm:h-7.5 px-2 rounded-md border flex items-center justify-between font-semibold",
@@ -2866,7 +4004,13 @@ export function ApplicantFollowUpWorkspace({
                         {embassyStepName && currentRow.embassyStatus !== "Submitted" && currentRow.embassyStatus !== "Stamped" && (
                           <Button
                             size="sm"
+                            disabled={isEmbassyLocked || isClearanceMedBlocked || !embassyGateResult.allowed}
+                            title={!embassyGateResult.allowed ? embassyGateResult.reason : undefined}
                             onClick={async () => {
+                              if (!embassyGateResult.allowed) {
+                                toast.error("Embassy Submission Blocked", { description: embassyGateResult.reason });
+                                return;
+                              }
                               try {
                                 await submitEmbassyStepV2(embassyStepName);
                                 toast.success("Submitted to Embassy successfully");
@@ -2875,7 +4019,10 @@ export function ApplicantFollowUpWorkspace({
                                 toast.error(formatCleanErrorMessage(err));
                               }
                             }}
-                            className="h-6.5 sm:h-7 px-2 text-xs bg-teal-700 hover:bg-teal-800 text-white font-semibold cursor-pointer"
+                            className={cn(
+                              "h-6.5 sm:h-7 px-2 text-xs bg-teal-700 hover:bg-teal-800 text-white font-semibold",
+                              (isEmbassyLocked || isClearanceMedBlocked || !embassyGateResult.allowed) ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
+                            )}
                           >
                             Submit to Embassy
                           </Button>
@@ -2885,6 +4032,21 @@ export function ApplicantFollowUpWorkspace({
                         <Button
                           size="sm"
                           onClick={() => {
+                            const stampGate = checkClearanceOperationGate({
+                              action: "stamp",
+                              stepType: isSaudiCorridor ? "Embassy" : "Kuwait Embassy",
+                              destinationCountry: country,
+                              placement: currentRow.plc,
+                              applicant: currentRow.applicant,
+                              step: currentRow.embassy,
+                              allSteps: cardAllSteps,
+                              wakalaStatus: currentRow.wakalaStatus || (currentRow.embassy as any)?.wakala_status,
+                              authUser,
+                            });
+                            if (!stampGate.allowed) {
+                              toast.error("Cannot Stamp Embassy Step", { description: stampGate.reason });
+                              return;
+                            }
                             setEmbassyVisaNumber(embassyVisaNumberVal || currentRow.visaNumber || "");
                             setEmbassyVisaIssueDate(embassyVisaIssueDateVal || currentRow.visaIssueDate || new Date().toISOString().split("T")[0]);
                             const exp = new Date();
@@ -2892,12 +4054,18 @@ export function ApplicantFollowUpWorkspace({
                             setEmbassyVisaExpiryDate(embassyVisaExpiryDateVal || currentRow.visaDeadline || exp.toISOString().split("T")[0]);
                             setIsEmbassyStampOpen(true);
                           }}
-                          disabled={isEmbassyStamped || isFinishingEmbassy}
+                          disabled={isEmbassyStamped || isFinishingEmbassy || isEmbassyLocked || isClearanceMedBlocked}
                           className={cn(
                             "h-6.5 sm:h-7 px-2.5 text-xs font-semibold shadow-sm bg-emerald-700 hover:bg-emerald-800 text-white",
-                            isEmbassyStamped ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
+                            (isEmbassyStamped || isEmbassyLocked || isClearanceMedBlocked) ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
                           )}
-                          title={isEmbassyStamped ? "Embassy stage already finished (Stamped)" : "Officially finish the Embassy stage"}
+                          title={
+                            isEmbassyStamped
+                              ? "Embassy stage already finished (Stamped)"
+                              : !embassyGateResult.allowed
+                              ? embassyGateResult.reason
+                              : "Officially finish the Embassy stage"
+                          }
                         >
                           <CheckCircle2 className="h-3 w-3 mr-1" />
                           <span>Finish stage</span>
@@ -2933,11 +4101,13 @@ export function ApplicantFollowUpWorkspace({
                   </div>
                 </div>
               </div>
+              </fieldset>
 
               {/* ----------------------------------------------------------- */}
               {/* CARD 4: TICKET & DEPARTURE (Bottom-Right)                   */}
               {/* ----------------------------------------------------------- */}
-              <div className={cn("rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between overflow-hidden transition-opacity", isTicketLocked && "opacity-60 bg-slate-50/50 dark:bg-[#121216]/50")}>
+              <fieldset disabled={!canEditMedical} className="contents">
+              <div data-tour="followup-card-departure" className={cn("rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#121216] shadow-xs flex flex-col justify-between overflow-hidden transition-opacity", isTicketLocked && "opacity-60 bg-slate-50/50 dark:bg-[#121216]/50")}>
                 <div>
                   {/* Card Header */}
                   <div className="px-3.5 py-1.5 sm:py-2 border-b border-slate-100 dark:border-[#202028] flex items-center justify-between">
@@ -2988,7 +4158,7 @@ export function ApplicantFollowUpWorkspace({
                             </span>
                           )}
                         </div>
-                        {canEditDeparture && placementName ? (
+                        {canEditDeparture && placementName && !isPlacementDeparted ? (
                           <div className="relative">
                             <Input
                               type="text"
@@ -3017,8 +4187,11 @@ export function ApplicantFollowUpWorkspace({
                             )}
                           </div>
                         ) : (
-                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono font-bold text-slate-900 dark:text-white">
-                            <span className="truncate">{ticketNumberVal || currentRow.ticketNumber || "—"}</span>
+                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between font-mono font-bold text-slate-900 dark:text-white">
+                            <span className="truncate">
+                              {ticketNumberVal || (currentRow.ticketNumber !== "—" ? currentRow.ticketNumber : "") || (currentRow.plc as any)?.ticket_number || "—"}
+                            </span>
+                            {isPlacementDeparted && <Lock className="h-3 w-3 text-slate-400" />}
                           </div>
                         )}
                       </div>
@@ -3028,7 +4201,7 @@ export function ApplicantFollowUpWorkspace({
                         <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
                           Flight Date
                         </Label>
-                        {canEditDeparture && placementName ? (
+                        {canEditDeparture && placementName && !isPlacementDeparted ? (
                           <Input
                             type="date"
                             value={flightDateVal}
@@ -3055,8 +4228,9 @@ export function ApplicantFollowUpWorkspace({
                             className={cn("h-7 sm:h-7.5 px-2 text-xs font-mono", isTicketLocked && "cursor-not-allowed")}
                           />
                         ) : (
-                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono text-slate-800 dark:text-zinc-200">
+                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between font-mono text-slate-800 dark:text-zinc-200">
                             <span className="truncate">{flightDateVal || currentRow.flightDate || "—"}</span>
+                            {isPlacementDeparted && <Lock className="h-3 w-3 text-slate-400" />}
                           </div>
                         )}
                       </div>
@@ -3066,7 +4240,7 @@ export function ApplicantFollowUpWorkspace({
                         <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
                           Flight Time
                         </Label>
-                        {canEditDeparture ? (
+                        {canEditDeparture && !isPlacementDeparted ? (
                           <Input
                             type="time"
                             value={flightTimeVal}
@@ -3075,8 +4249,9 @@ export function ApplicantFollowUpWorkspace({
                             className={cn("h-7 sm:h-7.5 px-2 text-xs font-mono", isTicketLocked && "cursor-not-allowed")}
                           />
                         ) : (
-                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono text-slate-800 dark:text-zinc-200">
+                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between font-mono text-slate-800 dark:text-zinc-200">
                             <span className="truncate">{flightTimeVal || "10:00"}</span>
+                            {isPlacementDeparted && <Lock className="h-3 w-3 text-slate-400" />}
                           </div>
                         )}
                       </div>
@@ -3086,8 +4261,20 @@ export function ApplicantFollowUpWorkspace({
                         <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
                           Medical 2 Result
                         </Label>
-                        {canEditMedical && placementName ? (
-                          <select
+                        {isMedical2ExemptForGender(
+                          currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
+                        ) ? (
+                          currentRow.medical2Status === "UNFIT" ? (
+                            <div className="h-7 sm:h-7.5 px-2 rounded-md border bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-500 flex items-center justify-between font-bold">
+                              <span>UNFIT (Blocks Departure)</span>
+                            </div>
+                          ) : (
+                            <div className="h-7 sm:h-7.5 px-2 rounded-md border bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 flex items-center justify-between font-semibold">
+                              <span>Not Required (Male)</span>
+                            </div>
+                          )
+                        ) : canEditMedical && placementName && !isPlacementDeparted ? (
+                          <Select
                             value={currentRow.medical2Status === "FIT" || currentRow.medical2Status === "UNFIT" ? currentRow.medical2Status : "Pending"}
                             disabled={isTicketLocked}
                             onChange={async (e) => {
@@ -3096,7 +4283,11 @@ export function ApplicantFollowUpWorkspace({
                               if (val !== "FIT" && val !== "UNFIT") return;
                               try {
                                 await recordPredepartureMedicalResultV2(placementName, val);
-                                toast.success(val === "FIT" ? "Medical 2 set to FIT" : "Medical 2 set to UNFIT (Held)");
+                                if (val === "UNFIT") {
+                                  toast.error("Applicant Medical 2 result recorded as UNFIT. Candidate cannot be departed.");
+                                } else {
+                                  toast.success("Medical 2 set to FIT");
+                                }
                                 setCurrentRow((prev) => (prev ? { ...prev, medical2Status: val } : null));
                                 refreshAll();
                               } catch (err) {
@@ -3104,19 +4295,18 @@ export function ApplicantFollowUpWorkspace({
                               }
                             }}
                             className={cn(
-                              "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold cursor-pointer",
-                              isTicketLocked && "opacity-60 cursor-not-allowed",
+                              "h-7 sm:h-7.5 px-2 text-xs font-bold",
                               currentRow.medical2Status === "FIT"
                                 ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500"
                                 : currentRow.medical2Status === "UNFIT"
                                 ? "bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-500"
-                                : "bg-white dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
+                                : ""
                             )}
                           >
                             <option value="Pending">Pending</option>
                             <option value="FIT">FIT</option>
                             <option value="UNFIT">UNFIT</option>
-                          </select>
+                          </Select>
                         ) : (
                           <div className={cn(
                             "h-7 sm:h-7.5 px-2 rounded-md border flex items-center justify-between font-semibold",
@@ -3127,71 +4317,107 @@ export function ApplicantFollowUpWorkspace({
                               : "bg-slate-50 dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
                           )}>
                             <span>{currentRow.medical2Status || "Pending"}</span>
-                            {(!canEditMedical || isTicketLocked) && <Lock className="h-3 w-3 text-slate-400" />}
+                            {(!canEditMedical || isTicketLocked || isPlacementDeparted) && <Lock className="h-3 w-3 text-slate-400" />}
                           </div>
+                        )}
+                        {currentRow.medical2Status === "UNFIT" && (
+                          <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400 flex items-center gap-1">
+                            <AlertCircle className="h-3 w-3 shrink-0" />
+                            <span>Candidate is UNFIT: Departure is blocked.</span>
+                          </p>
                         )}
                       </div>
 
                       {/* Field 5: Departure Status */}
                       <div className="space-y-0.5">
-                        <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
-                          Departure Status
-                        </Label>
-                        {canEditDeparture && placementName ? (
-                          <select
-                            value={currentRow.departureStatus || "Pending"}
-                            disabled={isTicketLocked}
-                            onChange={(e) => {
-                              if (isTicketLocked) return;
+                        <div className="flex items-center justify-between">
+                          <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                            Departure Status
+                          </Label>
+                          {savingField.departureStatus && (
+                            <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 animate-pulse">
+                              <Loader2 className="h-2.5 w-2.5 animate-spin" /> Saving...
+                            </span>
+                          )}
+                          {savedField.departureStatus && (
+                            <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
+                              <Check className="h-3 w-3" /> Saved
+                            </span>
+                          )}
+                        </div>
+                        {canEditDeparture && placementName && !isPlacementDeparted ? (
+                          <Select
+                            value={
+                              currentRow.departureStatus === "Departed" ||
+                              currentRow.departureStatus === "Local return" ||
+                              currentRow.departureStatus === "International return"
+                                ? currentRow.departureStatus
+                                : "Pending"
+                            }
+                            disabled={isTicketLocked || savingField.departureStatus || isFinishingDepart}
+                            onChange={async (e) => {
+                              if (isTicketLocked || savingField.departureStatus || isFinishingDepart) return;
                               const val = e.target.value;
-                              setCurrentRow((prev) => (prev ? { ...prev, departureStatus: val } : null));
-                              if (val === "Departed" || val === "Local return" || val === "International return") {
-                                setSelectedFlightOutcome(val as any);
+                              const isMed2ExemptRow = isMedical2ExemptForGender(
+                                currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
+                              );
+                              if (val === "Departed" && !isMed2ExemptRow && currentRow.medical2Status === "UNFIT") {
+                                toast.error("Candidate cannot be departed because Medical 2 result is UNFIT.");
+                                return;
+                              }
+                              if (val === "Pending") {
+                                setCurrentRow((prev) => (prev ? { ...prev, departureStatus: "Pending" } : null));
+                                return;
+                              }
+                              setSelectedFlightOutcome(val as any);
+                              try {
+                                setSavingField((prev) => ({ ...prev, departureStatus: true }));
+                                await persistDepartureOutcome(val);
+                                triggerSavedFeedback("departureStatus");
+                                toast.success(`Candidate marked as ${val}! Departure stage finished.`);
+                                await refreshAll();
+                              } catch (err) {
+                                toast.error(formatCleanErrorMessage(err));
+                              } finally {
+                                setSavingField((prev) => ({ ...prev, departureStatus: false }));
                               }
                             }}
                             className={cn(
-                              "w-full h-7 sm:h-7.5 px-2 text-xs border rounded-md font-bold",
-                              isTicketLocked && "opacity-60 cursor-not-allowed",
+                              "h-7 sm:h-7.5 px-2 text-xs font-bold",
+                              savedField.departureStatus && "border-emerald-500 ring-1 ring-emerald-500/20",
                               currentRow.departureStatus === "Departed"
                                 ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500"
-                                : "bg-white dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
+                                : ""
                             )}
                           >
                             <option value="Pending">Pending</option>
-                            <option value="Departed">Departed</option>
+                            <option
+                              value="Departed"
+                              disabled={
+                                !isMedical2ExemptForGender(
+                                  currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
+                                ) && currentRow.medical2Status === "UNFIT"
+                              }
+                            >
+                              Departed
+                              {!isMedical2ExemptForGender(
+                                currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
+                              ) && currentRow.medical2Status === "UNFIT"
+                                ? " (Blocked - Medical 2 UNFIT)"
+                                : ""}
+                            </option>
                             <option value="Local return">Local return</option>
                             <option value="International return">International return</option>
-                          </select>
+                          </Select>
                         ) : (
                           <div className={cn(
                             "h-7 sm:h-7.5 px-2 rounded-md border flex items-center justify-between font-semibold",
-                            currentRow.departureStatus === "Departed"
+                            currentRow.departureStatus === "Departed" || isPlacementDeparted
                               ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500 font-bold"
                               : "bg-slate-50 dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
                           )}>
-                            <span>{currentRow.departureStatus || "Pending"}</span>
-                            {(!canEditDeparture || isTicketLocked) && <Lock className="h-3 w-3 text-slate-400" />}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Carrier / Airline */}
-                      <div className="space-y-0.5">
-                        <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
-                          Airline Carrier
-                        </Label>
-                        {canEditDeparture ? (
-                          <Input
-                            type="text"
-                            value={airlineVal}
-                            onChange={(e) => setAirlineVal(e.target.value)}
-                            disabled={isTicketLocked}
-                            placeholder="e.g. Ethiopian Airlines"
-                            className={cn("h-7 sm:h-7.5 px-2 text-xs font-medium", isTicketLocked && "cursor-not-allowed")}
-                          />
-                        ) : (
-                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center text-slate-800 dark:text-zinc-200 font-medium">
-                            <span className="truncate">{airlineVal || (currentRow.plc as any)?.airline || "Ethiopian Airlines"}</span>
+                            <span>{currentRow.departureStatus || (isPlacementDeparted ? "Departed" : "Pending")}</span>
+                            {(!canEditDeparture || isTicketLocked || isPlacementDeparted) && <Lock className="h-3 w-3 text-slate-400" />}
                           </div>
                         )}
                       </div>
@@ -3247,19 +4473,6 @@ export function ApplicantFollowUpWorkspace({
                 {/* Field 7: Ticket Actions */}
                 <div className="px-3 py-1 sm:py-1.5 border-t border-slate-100 dark:border-[#202028] bg-slate-50/50 dark:bg-[#16161c] flex items-center justify-between flex-wrap gap-1.5">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    {/* CV / Dossier PDF Download */}
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={handleDownloadCvPdf}
-                      className="h-6.5 sm:h-7 text-xs px-2 gap-1 border-slate-300 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 font-semibold cursor-pointer"
-                      title="Download Candidate CV PDF"
-                    >
-                      <FileDown className="h-3 w-3 text-emerald-600" />
-                      <span>CV</span>
-                    </Button>
-
                     {/* Dispatch to Extension */}
                     <Button
                       type="button"
@@ -3275,12 +4488,42 @@ export function ApplicantFollowUpWorkspace({
                   </div>
 
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    {canEditDeparture && placementName && (
+                    {canEditDeparture && placementName && (() => {
+                      const rowGender =
+                        currentRow.gender ||
+                        currentRow.applicant?.gender ||
+                        (currentRow.plc as any)?.applicant_gender ||
+                        (currentRow.plc as any)?.gender;
+                      const effTicket = ticketNumberVal.trim() || (currentRow.ticketNumber && currentRow.ticketNumber !== "—" ? currentRow.ticketNumber : "");
+                      const effFlightDate =
+                        flightDateVal.trim() ||
+                        (currentRow.flightDate && currentRow.flightDate !== "—" ? currentRow.flightDate : "") ||
+                        String((currentRow.plc as any)?.flight_date || "").split(" ")[0];
+                      const depGate = checkConfirmDepartureGate({
+                        placement: { ...(currentRow.plc || {}), status: currentRow.placementStatus || currentRow.plc?.status },
+                        gender: rowGender,
+                        ticketNumber: effTicket,
+                        flightDate: effFlightDate,
+                        medical2Status: currentRow.medical2Status,
+                        authUser,
+                      });
+                      const rescheduleGate = checkRescheduleGate({
+                        placement: { ...(currentRow.plc || {}), status: currentRow.placementStatus || currentRow.plc?.status },
+                        ticketNumber: effTicket,
+                        flightDate: effFlightDate,
+                        authUser,
+                      });
+                      const finishBlocked = isTicketLocked || isDepartureConfirmedFinished || isFinishingDepart || !depGate.allowed;
+                      return (
                       <>
                         {/* Finish stage button */}
                         <Button
                           size="sm"
                           onClick={() => {
+                            if (!depGate.allowed) {
+                              toast.error(depGate.reason || "Cannot confirm departure.");
+                              return;
+                            }
                             setSelectedFlightOutcome(
                               currentRow.departureStatus === "Local return" || currentRow.departureStatus === "International return"
                                 ? currentRow.departureStatus
@@ -3289,41 +4532,46 @@ export function ApplicantFollowUpWorkspace({
                             setDepartureRemark("");
                             setIsConfirmDepartOpen(true);
                           }}
-                          disabled={isTicketLocked || isDepartureConfirmedFinished || isFinishingDepart}
+                          disabled={finishBlocked}
                           className={cn(
                             "h-6.5 sm:h-7 px-2.5 text-xs font-semibold shadow-sm bg-emerald-700 hover:bg-emerald-800 text-white",
-                            (isTicketLocked || isDepartureConfirmedFinished) ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
+                            finishBlocked ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
                           )}
                           title={
                             isTicketLocked
                               ? "Stage locked until Embassy is Stamped"
                               : isDepartureConfirmedFinished
                               ? "Departure stage already finished"
+                              : !depGate.allowed
+                              ? depGate.reason
                               : "Officially finish the Departure stage"
                           }
                         >
                           <CheckCircle2 className="h-3 w-3 mr-1" />
                           <span>Finish stage</span>
                         </Button>
-                        {currentRow.ticketNumber && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={isTicketLocked}
-                            onClick={() => {
-                              setNewFlightDate("");
-                              setNewFlightTime("10:00");
-                              setFlightRescheduleReason("");
-                              setIsFlightRescheduleOpen(true);
-                            }}
-                            className={cn(
-                              "h-6.5 sm:h-7 px-2 text-xs border-slate-300 dark:border-zinc-700 font-semibold",
-                              isTicketLocked ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
-                            )}
-                          >
-                            Reschedule
-                          </Button>
-                        )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={isTicketLocked || !rescheduleGate.allowed}
+                          title={!rescheduleGate.allowed ? rescheduleGate.reason : "Reschedule flight"}
+                          onClick={() => {
+                            if (!rescheduleGate.allowed) {
+                              toast.error(rescheduleGate.reason || "Cannot reschedule flight.");
+                              return;
+                            }
+                            setNewFlightDate("");
+                            setNewFlightTime("10:00");
+                            setFlightRescheduleReason("");
+                            setIsFlightRescheduleOpen(true);
+                          }}
+                          className={cn(
+                            "h-6.5 sm:h-7 px-2 text-xs border-slate-300 dark:border-zinc-700 font-semibold",
+                            (isTicketLocked || !rescheduleGate.allowed) ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
+                          )}
+                        >
+                          Reschedule
+                        </Button>
 
                         <UndoLastStepButton
                           doctype="Placement"
@@ -3334,14 +4582,17 @@ export function ApplicantFollowUpWorkspace({
                           className="h-6.5 sm:h-7 text-xs"
                         />
                       </>
-                    )}
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
+              </fieldset>
 
             </div>
           </div>
 
+          <MusanedCaseFieldsCard placement={currentRow.plc} compact />
 
         </div>
       </div>
@@ -3415,144 +4666,6 @@ export function ApplicantFollowUpWorkspace({
               className="text-xs h-8 bg-rose-700 hover:bg-rose-800 text-white"
             >
               Confirm Rejection
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* 1b. Finish LMIS Stage Confirmation Dialog */}
-      <Dialog open={isLmisFinishOpen} onOpenChange={setIsLmisFinishOpen}>
-        <DialogContent className="max-w-md bg-white dark:bg-[#141419]">
-          <DialogHeader>
-            <DialogTitle className="text-base font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4" />
-              Finish LMIS Stage
-            </DialogTitle>
-            <DialogDescription className="text-xs text-slate-500">
-              Officially finish the LMIS stage for candidate{" "}
-              <strong className="text-slate-900 dark:text-zinc-100 font-semibold">{currentRow.fullName}</strong>.
-              This will set LMIS clearance to ISSUED and officially complete the clearance step on the pipeline.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3 py-2 text-xs">
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold">
-                Labor ID / Reference <span className="text-rose-500">*</span>
-              </Label>
-              <Input
-                type="text"
-                value={laborIdVal || currentRow.laborId || ""}
-                onChange={(e) => setLaborIdVal(e.target.value)}
-                placeholder="e.g. LAB-982341"
-                className="h-8 text-xs font-mono"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold">
-                Approval / Issue Date <span className="text-rose-500">*</span>
-              </Label>
-              <Input
-                type="date"
-                value={lmisIssueDate || new Date().toISOString().split("T")[0]}
-                onChange={(e) => setLmisIssueDate(e.target.value)}
-                className="h-8 text-xs font-mono"
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="ghost" size="sm" onClick={() => setIsLmisFinishOpen(false)} className="text-xs h-8">
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              disabled={isFinishingLmis}
-              onClick={async () => {
-                if (!lmsStepName) {
-                  toast.error("LMIS clearance step record not found.");
-                  return;
-                }
-                const cleanLabor = (laborIdVal || currentRow.laborId || "").trim();
-                if (!cleanLabor) {
-                  toast.error("Labor ID / Reference Number is required before LMIS can be finalized.");
-                  return;
-                }
-                if (cleanLabor.toUpperCase().startsWith("APP-")) {
-                  toast.error("Valid Labor ID required. Candidate ID (APP-*) cannot be used as Labor ID.");
-                  return;
-                }
-                const approvalDate = lmisIssueDate || new Date().toISOString().split("T")[0];
-                if (!approvalDate) {
-                  toast.error("Approval / Issue Date is required.");
-                  return;
-                }
-
-                const isKuwait = (currentRow.destinationCountry || "").toLowerCase().includes("kuwait");
-                if (isKuwait) {
-                  const asharaStatus = currentRow.lms?.police_ashara_status;
-                  if (!asharaStatus || asharaStatus === "Pending") {
-                    toast.error("Kuwait Police Ashara status must be Scheduled or Completed before LMIS can be finalized.");
-                    return;
-                  }
-                } else {
-                  const coc = (currentRow.cocStatus || "").trim().toLowerCase();
-                  if (!coc || coc === "not started" || coc === "pending") {
-                    toast.error("Saudi LMIS requires a valid COC Status (Issued / Passed) before finalizing.");
-                    return;
-                  }
-                }
-
-                try {
-                  setIsFinishingLmis(true);
-                  if (isKuwait) {
-                    await updateApplicantForLmisV2({
-                      applicant_name: currentRow.applicantId,
-                      labor_id: cleanLabor,
-                    });
-                  } else {
-                    await updateApplicantForLmisV2({
-                      applicant_name: currentRow.applicantId,
-                      labor_id: cleanLabor,
-                      coc_status: currentRow.cocStatus,
-                    });
-                  }
-                  await setLmisStatusV2(
-                    lmsStepName,
-                    "ISSUED",
-                    undefined,
-                    cleanLabor,
-                    approvalDate
-                  );
-                  await completeClearanceStepV2(lmsStepName, cleanLabor, undefined, approvalDate);
-                  toast.success("LMIS stage finished and marked as ISSUED!");
-                  setIsLmisFinishOpen(false);
-                  setCurrentRow((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          laborId: cleanLabor,
-                          issueDate: approvalDate,
-                          lmisStatus: "ISSUED",
-                          lms: prev.lms ? { ...prev.lms, status: "Complete", reference_no: cleanLabor, date_completed: approvalDate } : undefined,
-                        }
-                      : null
-                  );
-                  refreshAll();
-                } catch (err) {
-                  toast.error(formatCleanErrorMessage(err));
-                } finally {
-                  setIsFinishingLmis(false);
-                }
-              }}
-              className="text-xs h-8 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold"
-            >
-              {isFinishingLmis ? (
-                <>
-                  <Loader2 className="h-3 w-3 animate-spin mr-1.5" />
-                  Finishing...
-                </>
-              ) : (
-                "Confirm & Finish Stage"
-              )}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -3703,7 +4816,7 @@ export function ApplicantFollowUpWorkspace({
             <DialogDescription className="text-xs text-slate-500">
               Officially finish the Te&apos;shir / Injaz clearance stage for candidate{" "}
               <strong className="text-slate-900 dark:text-zinc-100 font-semibold">{currentRow.fullName}</strong>.
-              This marks the clearance step complete on the backend pipeline and satisfies requirements for Embassy submission.
+              This marks the clearance step complete and satisfies requirements for Embassy submission.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2 text-xs">
@@ -3717,7 +4830,7 @@ export function ApplicantFollowUpWorkspace({
               <div className="flex items-center justify-between">
                 <span className="text-slate-600 dark:text-zinc-400">Payment Status:</span>
                 <span className="font-semibold text-slate-900 dark:text-white">
-                  {(currentRow.injaz as any)?.injaz_payment_status || "Paid"}
+                  {normalizedInjazPayment}
                 </span>
               </div>
             </div>
@@ -3728,10 +4841,15 @@ export function ApplicantFollowUpWorkspace({
             </Button>
             <Button
               size="sm"
-              disabled={isFinishingTeshir}
+              disabled={isFinishingTeshir || !taeshirCompleteGateResult.allowed}
+              title={!taeshirCompleteGateResult.allowed ? taeshirCompleteGateResult.reason : undefined}
               onClick={async () => {
                 if (!injazStepName) {
                   toast.error("Te'shir clearance step record not found.");
+                  return;
+                }
+                if (!taeshirCompleteGateResult.allowed) {
+                  toast.error("Action Blocked", { description: taeshirCompleteGateResult.reason });
                   return;
                 }
                 try {
@@ -3781,10 +4899,42 @@ export function ApplicantFollowUpWorkspace({
             <DialogDescription className="text-xs text-slate-500">
               Officially finish the Telesign clearance stage for Kuwait candidate{" "}
               <strong className="text-slate-900 dark:text-zinc-100 font-semibold">{currentRow.fullName}</strong>.
-              This completes the clearance step on the backend pipeline and satisfies requirements for Kuwait Embassy submission.
+              This completes the clearance step and satisfies requirements for Kuwait Embassy submission.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2 text-xs">
+            <div className="space-y-1">
+              <Label className="text-xs font-semibold">Telesign Status</Label>
+              <Select
+                value={telesignStatusVal}
+                onChange={(e) => setTelesignStatusVal(e.target.value)}
+                className="h-8 text-xs font-bold"
+              >
+                <option value="Complete">Complete</option>
+                <option value="In Progress">In Progress</option>
+                <option value="Pending">Pending</option>
+              </Select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">Date Started</Label>
+                <Input
+                  type="date"
+                  value={telesignDateStartedVal || ""}
+                  onChange={(e) => setTelesignDateStartedVal(e.target.value)}
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">Date Completed</Label>
+                <Input
+                  type="date"
+                  value={telesignDateCompletedVal || ""}
+                  onChange={(e) => setTelesignDateCompletedVal(e.target.value)}
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+            </div>
             <div className="space-y-1">
               <Label className="text-xs font-semibold">Telesign Reference Number (Optional)</Label>
               <Input
@@ -3793,6 +4943,16 @@ export function ApplicantFollowUpWorkspace({
                 onChange={(e) => setTelesignRefNoVal(e.target.value)}
                 placeholder="e.g. TEL-892341"
                 className="h-8 text-xs font-mono uppercase"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs font-semibold">Telesign Remark (Optional)</Label>
+              <Input
+                type="text"
+                value={teshirRemarkVal}
+                onChange={(e) => setTeshirRemarkVal(e.target.value)}
+                placeholder="Remarks or notes..."
+                className="h-8 text-xs"
               />
             </div>
           </div>
@@ -3810,18 +4970,34 @@ export function ApplicantFollowUpWorkspace({
                 }
                 try {
                   setIsFinishingTelesign(true);
-                  if (telesignRefNoVal.trim()) {
-                    await setStepRemarksV2(injazStepName, `Ref: ${telesignRefNoVal.trim()}`);
+                  if (teshirRemarkVal.trim()) {
+                    await setStepRemarksV2(injazStepName, teshirRemarkVal.trim());
                   }
-                  await completeClearanceStepV2(injazStepName);
+                  const finalDateCompleted =
+                    telesignDateCompletedVal || new Date().toISOString().split("T")[0];
+                  await completeClearanceStepV2(
+                    injazStepName,
+                    telesignRefNoVal.trim() || undefined,
+                    undefined,
+                    finalDateCompleted
+                  );
                   toast.success("Telesign stage completed successfully!");
                   setIsTelesignFinishOpen(false);
                   setCurrentRow((prev) =>
                     prev
                       ? {
                           ...prev,
-                          teshirStatus: "Completed",
-                          injaz: prev.injaz ? { ...prev.injaz, status: "Complete" } : undefined,
+                          teshirStatus: "Complete",
+                          injaz: prev.injaz
+                            ? {
+                                ...prev.injaz,
+                                status: "Complete",
+                                date_completed: finalDateCompleted,
+                                date_started: telesignDateStartedVal || prev.injaz.date_started,
+                                reference_no: telesignRefNoVal.trim(),
+                                remarks: teshirRemarkVal.trim(),
+                              }
+                            : undefined,
                         }
                       : null
                   );
@@ -3847,83 +5023,103 @@ export function ApplicantFollowUpWorkspace({
         </DialogContent>
       </Dialog>
 
-      {/* 1c. Manage Kuwait LMIS Police Ashara Dialog */}
-      <Dialog open={isPoliceAsharaOpen} onOpenChange={setIsPoliceAsharaOpen}>
+
+      {/* 1d. Edit Placement LMIS Details Dialog (Kuwait) */}
+      <Dialog open={isPlacementLmisOpen} onOpenChange={setIsPlacementLmisOpen}>
         <DialogContent className="max-w-md bg-white dark:bg-[#141419]">
           <DialogHeader>
-            <DialogTitle className="text-base font-bold text-amber-700 dark:text-amber-400 flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4" />
-              Manage Kuwait Police Ashara
+            <DialogTitle className="text-base font-bold text-blue-700 dark:text-blue-400 flex items-center gap-2">
+              <Building2 className="h-4 w-4" />
+              Edit Placement LMIS Details
             </DialogTitle>
             <DialogDescription className="text-xs text-slate-500">
-              Record official Police Ashara sub-check details for Kuwait LMIS candidate{" "}
+              Update Kuwait bilateral contract and employer placement details for{" "}
               <strong className="text-slate-900 dark:text-zinc-100 font-semibold">{currentRow.fullName}</strong>.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2 text-xs">
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold">Police Ashara Status *</Label>
-              <select
-                value={policeAsharaStatus}
-                onChange={(e) => setPoliceAsharaStatus(e.target.value)}
-                className="w-full h-8 px-2 text-xs border rounded-md bg-white dark:bg-[#16161d] font-bold"
-              >
-                <option value="Pending">Pending</option>
-                <option value="Booked">Booked</option>
-                <option value="Completed">Completed</option>
-                <option value="Cleared">Cleared</option>
-                <option value="Rejected">Rejected</option>
-              </select>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">Employer City</Label>
+                <Input
+                  type="text"
+                  value={employerCity}
+                  onChange={(e) => setEmployerCity(e.target.value)}
+                  placeholder="e.g. Kuwait City"
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">House Number</Label>
+                <Input
+                  type="text"
+                  value={employerHouseNo}
+                  onChange={(e) => setEmployerHouseNo(e.target.value)}
+                  placeholder="e.g. Bldg 14, St 5"
+                  className="h-8 text-xs"
+                />
+              </div>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
-                <Label className="text-xs font-semibold">Appointment Date</Label>
+                <Label className="text-xs font-semibold">Employer Phone</Label>
                 <Input
-                  type="date"
-                  value={policeAsharaApptDate}
-                  onChange={(e) => setPoliceAsharaApptDate(e.target.value)}
+                  type="text"
+                  value={employerPhone}
+                  onChange={(e) => setEmployerPhone(e.target.value)}
+                  placeholder="e.g. +965 9988 7766"
                   className="h-8 text-xs font-mono"
                 />
               </div>
               <div className="space-y-1">
-                <Label className="text-xs font-semibold">Amount (ETB / Fee)</Label>
+                <Label className="text-xs font-semibold">Alt Phone</Label>
                 <Input
-                  type="number"
-                  value={policeAsharaAmount}
-                  onChange={(e) => setPoliceAsharaAmount(e.target.value)}
-                  placeholder="e.g. 500"
+                  type="text"
+                  value={employerAltPhone}
+                  onChange={(e) => setEmployerAltPhone(e.target.value)}
+                  placeholder="e.g. +965 2233 4455"
                   className="h-8 text-xs font-mono"
                 />
               </div>
             </div>
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold">Police Ashara Remark</Label>
-              <Input
-                type="text"
-                value={policeAsharaRemark}
-                onChange={(e) => setPoliceAsharaRemark(e.target.value)}
-                placeholder="Police station or biometric remarks..."
-                className="h-8 text-xs"
-              />
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">Contract Start Date</Label>
+                <Input
+                  type="date"
+                  value={contractStartDate}
+                  onChange={(e) => setContractStartDate(e.target.value)}
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">Contract End Date</Label>
+                <Input
+                  type="date"
+                  value={contractEndDate}
+                  onChange={(e) => setContractEndDate(e.target.value)}
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
             </div>
           </div>
           <DialogFooter>
-            <Button variant="ghost" size="sm" onClick={() => setIsPoliceAsharaOpen(false)} className="text-xs h-8">
+            <Button variant="ghost" size="sm" onClick={() => setIsPlacementLmisOpen(false)} className="text-xs h-8">
               Cancel
             </Button>
             <Button
               size="sm"
-              disabled={isSavingPoliceAshara}
-              onClick={handleSavePoliceAshara}
-              className="text-xs h-8 bg-amber-700 hover:bg-amber-800 text-white font-semibold cursor-pointer"
+              disabled={isSavingPlacementLmis}
+              onClick={handleSavePlacementLmis}
+              className="text-xs h-8 bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer"
             >
-              {isSavingPoliceAshara ? (
+              {isSavingPlacementLmis ? (
                 <>
                   <Loader2 className="h-3 w-3 animate-spin mr-1.5" />
                   Saving...
                 </>
               ) : (
-                "Save Police Ashara"
+                "Save Details"
               )}
             </Button>
           </DialogFooter>
@@ -3987,24 +5183,25 @@ export function ApplicantFollowUpWorkspace({
                   toast.error("Embassy clearance step record not found.");
                   return;
                 }
+                const stampGate = checkClearanceOperationGate({
+                  action: "stamp",
+                  stepType: isSaudiCorridor ? "Embassy" : "Kuwait Embassy",
+                  destinationCountry: country,
+                  placement: currentRow.plc,
+                  applicant: currentRow.applicant,
+                  step: currentRow.embassy,
+                  allSteps: cardAllSteps,
+                  wakalaStatus: currentRow.wakalaStatus || (currentRow.embassy as any)?.wakala_status,
+                  authUser,
+                });
+                if (!stampGate.allowed) {
+                  toast.error("Cannot Stamp Embassy Step", {
+                    description: stampGate.reason,
+                  });
+                  return;
+                }
                 try {
                   setIsFinishingEmbassy(true);
-
-                  // PREREQUISITE AUTO-COMPLETION FIX:
-                  // The Frappe backend requires the Taeshir step to be in a complete state before Embassy can be stamped.
-                  // If injazStepName exists and is still Pending or In Progress, complete it first!
-                  if (
-                    injazStepName &&
-                    currentRow.injaz?.status !== "Complete" &&
-                    currentRow.injaz?.status !== "Issued" &&
-                    currentRow.injaz?.status !== "Approved"
-                  ) {
-                    try {
-                      await completeClearanceStepV2(injazStepName);
-                    } catch (e) {
-                      console.warn("Auto-completing prerequisite Te'shir step:", e);
-                    }
-                  }
 
                   await stampEmbassyStepV2(embassyStepName, embassyVisaNumber);
                   if (placementName) {
@@ -4389,19 +5586,37 @@ export function ApplicantFollowUpWorkspace({
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2 text-xs">
+            {!isMedical2ExemptForGender(
+              currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
+            ) && currentRow.medical2Status === "UNFIT" && (
+              <div className="p-2.5 rounded-md bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/40 text-rose-800 dark:text-rose-300 text-xs flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                <span>Departure blocked: Candidate Medical 2 result is UNFIT. Workflow rules prevent departure of an UNFIT candidate.</span>
+              </div>
+            )}
             <div className="space-y-1">
               <Label className="text-xs font-semibold">Departure Outcome *</Label>
-              <select
+              <Select
                 value={selectedFlightOutcome}
                 onChange={(e) => setSelectedFlightOutcome(e.target.value)}
-                className="w-full h-8 px-2 text-xs border rounded-md bg-white dark:bg-[#16161d] font-bold"
+                className="h-8 text-xs font-bold"
               >
-                {DEPARTURE_OUTCOMES.map((out) => (
-                  <option key={out} value={out}>
-                    {out}
+                {DEPARTURE_OUTCOMES.map((out) => {
+                  const med2Blocked =
+                    !isMedical2ExemptForGender(
+                      currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
+                    ) && currentRow.medical2Status === "UNFIT";
+                  return (
+                  <option
+                    key={out}
+                    value={out}
+                    disabled={out === "Departed" && med2Blocked}
+                  >
+                    {out}{out === "Departed" && med2Blocked ? " (Blocked - Medical 2 UNFIT)" : ""}
                   </option>
-                ))}
-              </select>
+                  );
+                })}
+              </Select>
             </div>
           </div>
           <DialogFooter>
@@ -4410,67 +5625,34 @@ export function ApplicantFollowUpWorkspace({
             </Button>
             <Button
               size="sm"
-              disabled={isFinishingDepart}
+              disabled={
+                isFinishingDepart ||
+                (selectedFlightOutcome === "Departed" &&
+                  !isMedical2ExemptForGender(
+                    currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
+                  ) &&
+                  currentRow.medical2Status === "UNFIT")
+              }
               onClick={async () => {
                 if (!placementName) {
                   toast.error("Candidate placement record not found.");
                   return;
                 }
+                const med2Blocked =
+                  !isMedical2ExemptForGender(
+                    currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender
+                  ) && currentRow.medical2Status === "UNFIT";
+                if (selectedFlightOutcome === "Departed" && med2Blocked) {
+                  toast.error("Cannot depart candidate: Medical 2 result is UNFIT.");
+                  return;
+                }
                 try {
                   setIsFinishingDepart(true);
-                  const tktNum = (ticketNumberVal || currentRow.ticketNumber || (currentRow.plc as any)?.ticket_number || "").trim() || "TKT-PENDING";
-                  const fltDate = (flightDateVal || currentRow.flightDate || (currentRow.plc as any)?.flight_date || "").trim() || new Date().toISOString().split("T")[0];
-
-                  // 1. Ensure ticket details are recorded on placement
-                  try {
-                    await recordTicketDetailsV2(placementName, tktNum, fltDate);
-                  } catch (tktErr) {
-                    console.warn("Ticket details record warning:", tktErr);
-                  }
-
-                  // 2. Authoritative State Machine Guard: Stamped -> Ticketed -> Departed
-                  // A placement in 'Stamped' must advance to 'Ticketed' before advancing to 'Departed'
-                  const currentPlcStatus = (currentRow.placementStatus || currentRow.plc?.status || "").trim();
-                  if (currentPlcStatus === "Stamped" || currentPlcStatus !== "Ticketed") {
-                    try {
-                      await advancePlacementV2(placementName, "Ticketed");
-                    } catch (tktAdvErr) {
-                      console.warn("Advance to Ticketed warning (may already be Ticketed):", tktAdvErr);
-                    }
-                  }
-
-                  // 3. Pre-departure Medical 2 check must be recorded as FIT for Departed stage gate
-                  if (selectedFlightOutcome === "Departed" && currentRow.medical2Status !== "FIT") {
-                    try {
-                      await recordPredepartureMedicalResultV2(placementName, "FIT");
-                    } catch (medErr) {
-                      console.warn("Medical 2 auto-FIT warning:", medErr);
-                    }
-                  }
-
-                  // 4. Advance to final departure status
-                  if (selectedFlightOutcome === "Departed") {
-                    await advancePlacementV2(placementName, "Departed");
-                  } else {
-                    // Local return or International return
-                    await recordFlightOutcomeV2(placementName, selectedFlightOutcome as any);
-                  }
-
+                  await persistDepartureOutcome(selectedFlightOutcome);
                   toast.success(`Candidate marked as ${selectedFlightOutcome}! Departure stage finished.`);
                   setIsConfirmDepartOpen(false);
-                  setCurrentRow((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          stageStatus: selectedFlightOutcome === "Departed" ? "Departed" : prev.stageStatus,
-                          placementStatus: selectedFlightOutcome,
-                          departureStatus: selectedFlightOutcome,
-                          medical2Status: "FIT",
-                          plc: prev.plc ? { ...prev.plc, status: selectedFlightOutcome } : prev.plc,
-                        }
-                      : null
-                  );
-                  refreshAll();
+                  triggerSavedFeedback("departureStatus");
+                  await refreshAll();
                 } catch (err) {
                   toast.error(formatCleanErrorMessage(err));
                 } finally {
