@@ -95,6 +95,31 @@ export function resolveApplicantStage(app: any, plc: any): string {
 }
 
 /**
+ * Adds `contract_signed_date` to listed placements whose list row does not carry the field, by
+ * reading the full placement. A row that has the field, even empty, costs no extra request. A
+ * placement that cannot be read keeps its list row, so its duration stays blank.
+ */
+async function withContractSignedDates(placements: V2PlacementRecord[]): Promise<V2PlacementRecord[]> {
+  const result = [...placements];
+  const missing = result
+    .map((p, index) => ({ p, index }))
+    .filter(({ p }) => p.name && p.status !== "Cancelled" && !("contract_signed_date" in p));
+
+  const atOnce = 6;
+  for (let start = 0; start < missing.length; start += atOnce) {
+    await Promise.all(
+      missing.slice(start, start + atOnce).map(async ({ p, index }) => {
+        const full = await getPlacementV2(p.name).catch(() => null);
+        if (full?.contract_signed_date) {
+          result[index] = { ...p, contract_signed_date: full.contract_signed_date };
+        }
+      })
+    );
+  }
+  return result;
+}
+
+/**
  * Builds the workspace rows. With `onlyApplicant`, it loads just that applicant and its
  * placements instead of the 100 most recently changed, so a page for an older applicant still
  * finds its row. If that applicant can't be fetched by name (e.g. the id is a passport number),
@@ -193,8 +218,11 @@ export async function fetchOperationalWorkspaceDataV2(
       throw (placementsError || applicantsError);
     }
 
+    // The Follow-Up duration counts from the contract signed date, which the list may leave out.
+    const casePlacements = streamType === "follow_up" ? await withContractSignedDates(placements) : placements;
+
     const placementsByApplicant = new Map<string, V2PlacementRecord>();
-    for (const p of placements) {
+    for (const p of casePlacements) {
       if (p.status === "Cancelled") continue;
       if (p.applicant) {
         const aKey = p.applicant.toLowerCase().trim();

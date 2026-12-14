@@ -728,9 +728,10 @@ export type V2LmisWorkingStatus = (typeof LMIS_WORKING_STATUSES)[number];
 /**
  * Working LMIS statuses selectable manually by staff.
  * "ISSUED" is excluded because it can only be assigned through the bulk LMIS Contracts import.
+ * "OTHER" is not offered to staff; records that already hold it still display it.
  */
 export const LMIS_SELECTABLE_WORKING_STATUSES = LMIS_WORKING_STATUSES.filter(
-  (st) => st !== "ISSUED"
+  (st) => st !== "ISSUED" && st !== "OTHER"
 );
 
 export const LMIS_REJECTION_REASONS = [

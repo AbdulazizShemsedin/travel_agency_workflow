@@ -8,71 +8,52 @@
 </head>
 <body>
   <div class="collector-shell">
-    <!-- Top Header -->
     <header class="collector-header">
-      <div class="collector-brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="3" width="18" height="18" rx="2"/>
-            <line x1="3" y1="9" x2="21" y2="9"/>
-            <line x1="3" y1="15" x2="21" y2="15"/>
-            <line x1="10" y1="9" x2="10" y2="21"/>
-          </svg>
-        </div>
-        <div>
-          <h1>Ethio-LMIS Contracts</h1>
-          <span class="subtitle">Issued Batch Collector</span>
-        </div>
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+          <path d="M14 2v6h6"/>
+          <path d="m9 15 2 2 4-4"/>
+        </svg>
       </div>
-      <span class="version-pill">v1.0</span>
+      <div>
+        <h1>LMIS Contracts</h1>
+        <span class="subtitle">Copy issued records to our system</span>
+      </div>
     </header>
 
     <main class="collector-body">
-      <div id="status-notice" class="notice-banner" style="display: none;">
-        <span id="status-notice-text">Ready</span>
-      </div>
-
-      <!-- Domain Access Card -->
-      <section class="panel-card">
-        <div class="domain-row">
-          <div>
-            <span class="field-caption">Active Portal Domain</span>
-            <div id="portal-domain-label" class="domain-name mono">—</div>
-          </div>
-          <span id="portal-access-pill" class="access-pill access-muted">Checking</span>
-        </div>
-
-        <div id="domain-unapproved-box" class="warning-box" style="display: none;">
-          <p>
-            This domain is not in the authorized Ethiopian LMIS portal list. Page contents are never read unless you approve this domain.
-          </p>
-          <button type="button" id="btn-authorize-domain" class="btn btn-outline btn-sm">
-            Authorize This Domain
-          </button>
-        </div>
+      <!-- The result of the automatic scan and copy -->
+      <section id="status-card" class="status-card status-working" role="status" aria-live="polite">
+        <div id="status-title" class="status-title">Reading the table…</div>
+        <div id="status-detail" class="status-detail"></div>
       </section>
 
-      <!-- Extraction Controls -->
-      <div class="action-row">
-        <button type="button" id="btn-scan-grid" class="btn btn-primary btn-sm">
-          Scan Contracts Table
+      <!-- Only for a website that is not yet allowed -->
+      <section id="domain-unapproved-box" class="panel-card" style="display: none;">
+        <p>
+          Allow this website only if it is your LMIS site: <strong id="portal-domain-label"></strong>
+        </p>
+        <button type="button" id="btn-authorize-domain" class="btn btn-primary">
+          Allow this website and copy
         </button>
-        <button type="button" id="btn-next-page" class="btn btn-outline btn-sm" style="display: none;">
-          Load Next Page
-        </button>
-      </div>
+      </section>
 
-      <!-- Candidate Grid Picker -->
+      <button type="button" id="btn-retry" class="btn btn-primary" style="display: none;">
+        Try again
+      </button>
+      <button type="button" id="btn-next-page" class="btn btn-outline" style="display: none;">
+        Add the next page too
+      </button>
+
+      <!-- Shown when the page has more than one table -->
       <section id="grid-picker-section" class="panel-card" style="display: none;">
-        <label for="grid-candidate-select" class="field-caption">Detected Table Grid</label>
+        <label for="grid-candidate-select" class="field-caption">Wrong table? Pick another</label>
         <select id="grid-candidate-select" class="collector-select"></select>
-        <div id="grid-candidate-meta" class="meta-caption"></div>
       </section>
 
-      <!-- Unfamiliar Layout Mapping & Confirmation -->
+      <!-- Shown only when the columns cannot be recognised -->
       <section id="column-mapper-section" class="panel-card" style="display: none;">
-        <div id="mapper-alert-box" class="warning-box"></div>
-
         <div class="mapper-grid">
           <div class="mapper-row">
             <label for="col-laborName">Labor Name <span class="req">*</span></label>
@@ -98,59 +79,19 @@
 
         <label class="check-option">
           <input type="checkbox" id="chk-verify-contracts" />
-          <span>Confirm this table lists issued Ethiopian LMIS <strong>Contracts</strong> (Return Status is stored only as metadata).</span>
+          <span>This is the LMIS <strong>Contracts</strong> table.</span>
         </label>
 
         <label class="check-option">
           <input type="checkbox" id="chk-save-layout" checked />
-          <span>Save column mapping for this portal domain &amp; layout</span>
+          <span>Remember these columns for next time</span>
         </label>
 
-        <button type="button" id="btn-confirm-mapping" class="btn btn-primary btn-sm">
-          Confirm Mapping &amp; Preview
+        <button type="button" id="btn-confirm-mapping" class="btn btn-primary">
+          Confirm and copy
         </button>
       </section>
-
-      <!-- Extracted Rows Preview & User Handoff -->
-      <section id="export-preview-section" class="panel-card" style="display: none;">
-        <div class="preview-topbar">
-          <span class="field-caption" id="export-row-count">0 contract rows</span>
-          <button type="button" id="btn-clear-rows" class="clear-link">Clear List</button>
-        </div>
-
-        <div class="table-scroll">
-          <table class="ledger-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Passport No</th>
-                <th>Labor Name</th>
-                <th>Labor ID</th>
-                <th>Return Status</th>
-              </tr>
-            </thead>
-            <tbody id="export-preview-tbody"></tbody>
-          </table>
-        </div>
-
-        <div class="handoff-bar">
-          <button type="button" id="btn-copy-json" class="btn btn-primary btn-sm">
-            Copy JSON Batch
-          </button>
-          <button type="button" id="btn-save-json" class="btn btn-outline btn-sm">
-            Save .json
-          </button>
-          <button type="button" id="btn-save-csv" class="btn btn-outline btn-sm">
-            Save .csv
-          </button>
-        </div>
-      </section>
     </main>
-
-    <footer class="collector-footer">
-      <span>Manual Scan &amp; Copy Handoff</span>
-      <span>No Background Sync</span>
-    </footer>
   </div>
 
   <script src="popup.js"></script>

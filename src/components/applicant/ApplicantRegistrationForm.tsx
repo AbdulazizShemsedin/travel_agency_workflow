@@ -105,11 +105,14 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { getMusanedLockedFields, stripMusanedLockedFields } from "@/lib/musaned/locked-fields";
 
 interface ApplicantRegistrationFormProps {
   initialData?: Partial<BaseApplicantFormValues>;
   existingApplicantId?: string;
   lockedIdentityFields?: boolean;
+  /** A Musaned report filled this case: the values it provided are view-only. */
+  musanedImported?: boolean;
   onSuccessRedirect?: (applicantId: string) => void;
   readOnly?: boolean;
 }
@@ -184,6 +187,7 @@ export function ApplicantRegistrationForm({
   initialData,
   existingApplicantId,
   lockedIdentityFields = false,
+  musanedImported = false,
   onSuccessRedirect,
   readOnly: readOnlyProp,
 }: ApplicantRegistrationFormProps) {
@@ -197,6 +201,11 @@ export function ApplicantRegistrationForm({
   );
   const canRegisterOrEdit = Boolean(can("registerApplicant") || isManagerOrAdmin);
   const isFormReadOnly = Boolean(readOnlyProp || (existingApplicantId && !canRegisterOrEdit));
+
+  const musanedLocked = React.useMemo(
+    () => (musanedImported ? getMusanedLockedFields(initialData) : new Set<string>()),
+    [musanedImported, initialData]
+  );
 
   const [draftApplicantId, setDraftApplicantId] = React.useState<string | null>(
     existingApplicantId || (initialData as any)?.name || (initialData as any)?.applicant_id || null
@@ -590,7 +599,7 @@ export function ApplicantRegistrationForm({
   const renderClearBtn = React.useCallback(
     (fieldName: keyof BaseApplicantFormValues) => {
       const val = watch(fieldName);
-      if (!val) return null;
+      if (!val || musanedLocked.has(fieldName)) return null;
       return (
         <button
           type="button"
@@ -605,7 +614,7 @@ export function ApplicantRegistrationForm({
         </button>
       );
     },
-    [watch, setValue]
+    [watch, setValue, musanedLocked]
   );
 
   // Immediate Real-Time Validation: validates fields as the user interacts rather than waiting for Register click
@@ -783,6 +792,7 @@ export function ApplicantRegistrationForm({
     }
     if (prevExpStateRef.current === stateKey) return;
     prevExpStateRef.current = stateKey;
+    if (musanedLocked.has("salary_amount")) return;
 
     const currentSalary = Number(getValues("salary_amount") || getValues("monthly_salary") || 0);
 
@@ -799,7 +809,7 @@ export function ApplicantRegistrationForm({
         toast.info("No abroad experience: Salary reset to default 1000 SAR.", { duration: 3000 });
       }
     }
-  }, [watchedExperienceCountry, customExperienceCountry, setValue, getValues]);
+  }, [watchedExperienceCountry, customExperienceCountry, setValue, getValues, musanedLocked]);
 
   // React to initialData updates
   React.useEffect(() => {
@@ -932,23 +942,23 @@ export function ApplicantRegistrationForm({
     const lastName = (parsed.last_name || "").toUpperCase();
     const fullNameCombined = [firstName, middleName, lastName].filter(Boolean).join(" ").toUpperCase();
 
-    if (fullNameCombined) {
+    if (fullNameCombined && !musanedLocked.has("full_name")) {
       handleFullNameChange(fullNameCombined);
     }
     const pNum = (parsed.passport_number || "").toUpperCase().trim();
-    if (pNum) {
+    if (pNum && !musanedLocked.has("passport_number")) {
       setValue("passport_number", pNum, { shouldValidate: true });
     }
-    if (parsed.date_of_birth) {
+    if (parsed.date_of_birth && !musanedLocked.has("date_of_birth")) {
       setValue("date_of_birth", parsed.date_of_birth);
     }
-    if (parsed.passport_expiry) {
+    if (parsed.passport_expiry && !musanedLocked.has("passport_expiry")) {
       setValue("passport_expiry", parsed.passport_expiry);
     }
-    if (parsed.passport_issue_date) {
+    if (parsed.passport_issue_date && !musanedLocked.has("passport_issue_date")) {
       setValue("passport_issue_date", parsed.passport_issue_date);
     }
-    if (parsed.place_of_issue) {
+    if (parsed.place_of_issue && !musanedLocked.has("place_of_issue")) {
       setValue("place_of_issue", parsed.place_of_issue.toUpperCase());
     }
     if (parsed.place_of_birth) {
@@ -963,7 +973,7 @@ export function ApplicantRegistrationForm({
         setPobMissingFromScan(true);
       }
     }
-    if (parsed.gender) {
+    if (parsed.gender && !musanedLocked.has("gender")) {
       const g = parsed.gender.toLowerCase();
       if (g.startsWith("f")) {
         setValue("gender", "Female");
@@ -971,7 +981,7 @@ export function ApplicantRegistrationForm({
         setValue("gender", "Male");
       }
     }
-    if (parsed.nationality) {
+    if (parsed.nationality && !musanedLocked.has("nationality")) {
       setValue("nationality", parsed.nationality);
     }
 
@@ -1165,7 +1175,7 @@ export function ApplicantRegistrationForm({
   };
 
   // Build clean backend payload
-  const buildPayload = () => {
+  const buildFormPayload = () => {
     const data = getValues();
     const { first_name, middle_name, last_name } = splitFullName(data.full_name || "");
     const finalFirst = data.first_name || first_name || data.full_name || "Applicant";
@@ -1256,7 +1266,6 @@ export function ApplicantRegistrationForm({
       coc_status: toBackendCocStatus(data.coc_status),
       college_certificate: cleanFileId(data.college_certificate || ""),
       original_id_scan: cleanFileId(data.original_id_scan || ""),
-      labor_id: (data.labor_id || data.labour_id || "").trim() || (existingApplicantId ? "" : undefined),
       national_id: (data.national_id || "").trim() || (existingApplicantId ? "" : undefined),
     };
     // Backend owns and auto-generates Applicant ID & document name; never send stale client values.
@@ -1264,6 +1273,15 @@ export function ApplicantRegistrationForm({
     delete rawPayload.name;
 
     return normalizeApplicantFields(stripLockedIdentityFields(rawPayload, lockedIdentityFields));
+  };
+
+  // Stripped after normalization, which would otherwise fill defaults back into Musaned's fields.
+  // Labour ID comes only from the LMIS Contracts import, so the form never sends it.
+  const buildPayload = () => {
+    const payload = stripMusanedLockedFields(buildFormPayload(), musanedLocked);
+    delete payload.labor_id;
+    delete payload.labour_id;
+    return payload;
   };
 
   // Upload handler for active media tab
@@ -1720,6 +1738,16 @@ export function ApplicantRegistrationForm({
           <Badge variant="outline" className="border-amber-400 text-amber-800 dark:border-amber-700 dark:text-amber-300 bg-amber-100/50 text-[10px] font-mono shrink-0">
             VIEW ONLY
           </Badge>
+        </div>
+      )}
+
+      {musanedLocked.size > 0 && (
+        <div className="rounded-xl border border-emerald-300 dark:border-emerald-800/80 bg-emerald-50/80 dark:bg-emerald-950/30 p-3.5 flex items-center gap-2.5 text-xs text-emerald-900 dark:text-emerald-200 shadow-xs">
+          <Lock className="h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
+          <span>
+            Details filled from the Musaned report cannot be edited here. To correct them, upload a corrected report on the
+            Musaned upload page.
+          </span>
         </div>
       )}
 
@@ -2256,6 +2284,7 @@ export function ApplicantRegistrationForm({
                 placeholder="e.g. ALFIYA KEDIR UMER"
                 value={watch("full_name") || ""}
                 onChange={(e) => handleFullNameChange(e.target.value)}
+                disabled={musanedLocked.has("full_name")}
                 className={cn(
                   "text-xs uppercase border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]",
                   getFieldClass("full_name")
@@ -2279,6 +2308,7 @@ export function ApplicantRegistrationForm({
                   <Input
                     placeholder="e.g. FAN-123456789 or 12-digit National ID"
                     {...register("national_id")}
+                    disabled={musanedLocked.has("national_id")}
                     onBlur={handleNationalIdBlur}
                     className={cn(
                       "text-xs font-mono border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]",
@@ -2314,6 +2344,7 @@ export function ApplicantRegistrationForm({
               <Input
                 placeholder="e.g. EP00646924"
                 {...register("passport_number")}
+                disabled={musanedLocked.has("passport_number")}
                 onBlur={handlePassportBlur}
                 className={cn(
                   "text-xs uppercase font-mono border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]",
@@ -2351,6 +2382,7 @@ export function ApplicantRegistrationForm({
               <Input
                 type="date"
                 {...register("date_of_birth")}
+                disabled={musanedLocked.has("date_of_birth")}
                 className={cn(
                   "text-xs border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]",
                   getFieldClass("date_of_birth")
@@ -2379,6 +2411,7 @@ export function ApplicantRegistrationForm({
                     if (e.target.value) setPobMissingFromScan(false);
                   },
                 })}
+                disabled={musanedLocked.has("place_of_birth")}
                 className={cn(
                   "text-xs uppercase border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]",
                   getFieldClass("place_of_birth")
@@ -2407,6 +2440,7 @@ export function ApplicantRegistrationForm({
               <Input
                 type="date"
                 {...register("passport_issue_date")}
+                disabled={musanedLocked.has("passport_issue_date")}
                 className={cn(
                   "text-xs border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]",
                   getFieldClass("passport_issue_date")
@@ -2421,6 +2455,7 @@ export function ApplicantRegistrationForm({
               <Input
                 type="date"
                 {...register("passport_expiry")}
+                disabled={musanedLocked.has("passport_expiry")}
                 className={cn(
                   "text-xs border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]",
                   getFieldClass("passport_expiry")
@@ -2439,6 +2474,7 @@ export function ApplicantRegistrationForm({
               <Input
                 placeholder="e.g. ADDIS ABABA"
                 {...register("place_of_issue")}
+                disabled={musanedLocked.has("place_of_issue")}
                 className={cn(
                   "text-xs uppercase border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]",
                   getFieldClass("place_of_issue")
@@ -2456,6 +2492,7 @@ export function ApplicantRegistrationForm({
               <Input
                 placeholder="e.g. +251911223344"
                 {...register("phone_number")}
+                disabled={musanedLocked.has("phone_number")}
                 className={cn(
                   "text-xs border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]",
                   getFieldClass("phone_number")
@@ -2532,7 +2569,7 @@ export function ApplicantRegistrationForm({
               </div>
               <Select
                 {...register("gender")}
-                disabled={isFormReadOnly}
+                disabled={isFormReadOnly || musanedLocked.has("gender")}
                 error={Boolean(errors.gender)}
                 className={getFieldClass("gender")}
               >
@@ -2572,7 +2609,7 @@ export function ApplicantRegistrationForm({
                   setCustomOtherErrors((prev) => ({ ...prev, customOccupation: "" }));
                 }}
                 otherPlaceholder="Enter occupation"
-                disabled={isFormReadOnly}
+                disabled={isFormReadOnly || musanedLocked.has("job_applied")}
                 error={Boolean(errors.job_applied || customOtherErrors.customOccupation)}
                 className={cn("uppercase", getFieldClass("job_applied"))}
               >
@@ -2681,6 +2718,7 @@ export function ApplicantRegistrationForm({
                 data-lpignore="true"
                 data-form-type="other"
                 {...register("visa_number")}
+                disabled={musanedLocked.has("visa_number")}
                 className="text-xs border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]"
               />
             </div>
@@ -2695,6 +2733,7 @@ export function ApplicantRegistrationForm({
                 data-lpignore="true"
                 data-form-type="other"
                 {...register("sponsor_name")}
+                disabled={musanedLocked.has("sponsor_name")}
                 className="text-xs border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]"
               />
             </div>
@@ -2710,6 +2749,7 @@ export function ApplicantRegistrationForm({
                 data-lpignore="true"
                 data-form-type="other"
                 {...register("sponsor_id")}
+                disabled={musanedLocked.has("sponsor_id")}
                 className="text-xs border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]"
               />
             </div>
@@ -2724,6 +2764,7 @@ export function ApplicantRegistrationForm({
                 data-lpignore="true"
                 data-form-type="other"
                 {...register("sponsor_phone")}
+                disabled={musanedLocked.has("sponsor_phone")}
                 className="text-xs border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]"
               />
             </div>
@@ -2743,6 +2784,7 @@ export function ApplicantRegistrationForm({
                 data-lpignore="true"
                 data-form-type="other"
                 {...register("sponsor_address")}
+                disabled={musanedLocked.has("sponsor_address")}
                 className="text-xs uppercase border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]"
               />
             </div>
@@ -2756,7 +2798,7 @@ export function ApplicantRegistrationForm({
               </div>
               <Select
                 {...register("agent")}
-                disabled={isFormReadOnly}
+                disabled={isFormReadOnly || musanedLocked.has("agent")}
                 className={getFieldClass("agent")}
               >
                 <option value="">Select Foreign Contractor Agent...</option>
@@ -2788,6 +2830,7 @@ export function ApplicantRegistrationForm({
                 data-lpignore="true"
                 data-form-type="other"
                 {...register("sponsor_id")}
+                disabled={musanedLocked.has("sponsor_id")}
                 className={cn(
                   "text-xs border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]",
                   getFieldClass("sponsor_id")
@@ -3118,6 +3161,7 @@ export function ApplicantRegistrationForm({
                 <Input
                   placeholder="Contract #"
                   {...register("contract_number")}
+                  disabled={musanedLocked.has("contract_number")}
                   className="text-xs border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]"
                 />
               </div>
@@ -3164,7 +3208,7 @@ export function ApplicantRegistrationForm({
                 </div>
                 <Select
                   {...register("nationality")}
-                  disabled={isFormReadOnly}
+                  disabled={isFormReadOnly || musanedLocked.has("nationality")}
                   error={Boolean(errors.nationality || customOtherErrors.nationality)}
                   className={getFieldClass("nationality")}
                 >
@@ -3373,6 +3417,7 @@ export function ApplicantRegistrationForm({
                   type="number"
                   placeholder="1000"
                   {...register("salary_amount")}
+                  disabled={musanedLocked.has("salary_amount")}
                   className={cn(
                     "text-xs border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]",
                     getFieldClass("salary_amount"),
@@ -3647,15 +3692,14 @@ export function ApplicantRegistrationForm({
             <div className="space-y-1" id="field-labor_id">
               <div className="flex items-center justify-between">
                 <Label htmlFor="field_input_labor_id" className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
-                  Labour ID <span className="text-slate-400 dark:text-zinc-500 font-normal text-[11px] ml-1">(Optional)</span>
+                  Labour ID <span className="text-slate-400 dark:text-zinc-500 font-normal text-[11px] ml-1">(From LMIS import)</span>
                 </Label>
-                {!isFormReadOnly && renderClearBtn("labor_id")}
               </div>
               <Input
                 id="field_input_labor_id"
-                placeholder="e.g., LBR-998844"
-                disabled={isFormReadOnly}
                 {...register("labor_id")}
+                readOnly
+                disabled
                 className={cn(
                   "text-xs h-8 border-slate-300 dark:border-[#2b2b35] dark:bg-[#121215]",
                   getFieldClass("labor_id")

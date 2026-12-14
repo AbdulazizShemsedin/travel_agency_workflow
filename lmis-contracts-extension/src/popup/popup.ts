@@ -10,7 +10,6 @@ import {
   type ContractColumnMap,
 } from "../lib/collectorConfig";
 import {
-  buildContractsCsvString,
   buildContractsExportPackage,
   extractContractRows,
   mergeContractRowBatches,
@@ -23,23 +22,21 @@ import {
 
 const chromeExt = (globalThis as any).chrome;
 
-const statusNotice = document.getElementById("status-notice") as HTMLDivElement;
-const statusNoticeText = document.getElementById("status-notice-text") as HTMLSpanElement;
+const statusCard = document.getElementById("status-card") as HTMLElement;
+const statusTitle = document.getElementById("status-title") as HTMLDivElement;
+const statusDetail = document.getElementById("status-detail") as HTMLDivElement;
 
-const portalDomainLabel = document.getElementById("portal-domain-label") as HTMLDivElement;
-const portalAccessPill = document.getElementById("portal-access-pill") as HTMLSpanElement;
-const domainUnapprovedBox = document.getElementById("domain-unapproved-box") as HTMLDivElement;
+const portalDomainLabel = document.getElementById("portal-domain-label") as HTMLElement;
+const domainUnapprovedBox = document.getElementById("domain-unapproved-box") as HTMLElement;
 const btnAuthorizeDomain = document.getElementById("btn-authorize-domain") as HTMLButtonElement;
 
-const btnScanGrid = document.getElementById("btn-scan-grid") as HTMLButtonElement;
+const btnRetry = document.getElementById("btn-retry") as HTMLButtonElement;
 const btnNextPage = document.getElementById("btn-next-page") as HTMLButtonElement;
 
 const gridPickerSection = document.getElementById("grid-picker-section") as HTMLElement;
 const gridCandidateSelect = document.getElementById("grid-candidate-select") as HTMLSelectElement;
-const gridCandidateMeta = document.getElementById("grid-candidate-meta") as HTMLDivElement;
 
 const columnMapperSection = document.getElementById("column-mapper-section") as HTMLElement;
-const mapperAlertBox = document.getElementById("mapper-alert-box") as HTMLDivElement;
 const colSelects: Record<ContractColumnKey, HTMLSelectElement> = {
   laborName: document.getElementById("col-laborName") as HTMLSelectElement,
   laborId: document.getElementById("col-laborId") as HTMLSelectElement,
@@ -51,14 +48,6 @@ const chkVerifyContracts = document.getElementById("chk-verify-contracts") as HT
 const chkSaveLayout = document.getElementById("chk-save-layout") as HTMLInputElement;
 const btnConfirmMapping = document.getElementById("btn-confirm-mapping") as HTMLButtonElement;
 
-const exportPreviewSection = document.getElementById("export-preview-section") as HTMLElement;
-const exportRowCount = document.getElementById("export-row-count") as HTMLSpanElement;
-const exportPreviewTbody = document.getElementById("export-preview-tbody") as HTMLTableSectionElement;
-const btnClearRows = document.getElementById("btn-clear-rows") as HTMLButtonElement;
-const btnCopyJson = document.getElementById("btn-copy-json") as HTMLButtonElement;
-const btnSaveJson = document.getElementById("btn-save-json") as HTMLButtonElement;
-const btnSaveCsv = document.getElementById("btn-save-csv") as HTMLButtonElement;
-
 let activeTabId: number | null = null;
 let activeTabUrl = "";
 let activeDomain = "";
@@ -67,42 +56,50 @@ let lastScan: ContractsPageScanOutput | null = null;
 let currentCandidate: ContractGridCandidate | null = null;
 let activeMappingMode: "auto" | "remembered" | "manual_confirmed" = "auto";
 let collectedRows: CollectedContractRow[] = [];
-let confirmedContractsTable = false;
 
-function showNotice(message: string, isError = false) {
-  statusNoticeText.textContent = message;
-  statusNotice.style.display = "block";
-  statusNotice.style.backgroundColor = isError ? "var(--err-bg)" : "var(--ok-bg)";
-  statusNotice.style.color = isError ? "var(--err-text)" : "var(--ok-text)";
-  statusNotice.style.borderColor = isError ? "var(--err-border)" : "var(--ok-border)";
-  setTimeout(() => {
-    statusNotice.style.display = "none";
-  }, 4500);
+function showStatus(kind: "working" | "success" | "error", title: string, detail = "") {
+  statusCard.className = `status-card status-${kind}`;
+  statusTitle.textContent = title;
+  statusDetail.textContent = detail;
+  btnRetry.style.display = kind === "error" && domainAuthorized ? "inline-flex" : "none";
 }
 
-async function copyText(text: string) {
+async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
+    return true;
   } catch {
     const ta = document.createElement("textarea");
     ta.value = text;
     document.body.appendChild(ta);
     ta.select();
-    document.execCommand("copy");
+    const copied = document.execCommand("copy");
     document.body.removeChild(ta);
+    return copied;
   }
 }
 
-function triggerDownload(filename: string, mimeType: string, content: string) {
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+async function copyCollectedRows() {
+  if (collectedRows.length === 0) {
+    showStatus("error", "Nothing was copied", "The Contracts table on this page has no records.");
+    return;
+  }
+  const pkg = buildContractsExportPackage({
+    sourceHost: activeDomain,
+    sourceUrl: activeTabUrl,
+    mappingMode: activeMappingMode,
+    records: collectedRows,
+  });
+  if (!(await copyText(JSON.stringify(pkg, null, 2)))) {
+    showStatus("error", "Could not copy", "Click the button below to try again.");
+    return;
+  }
+  const count = `${collectedRows.length} record${collectedRows.length === 1 ? "" : "s"}`;
+  showStatus(
+    "success",
+    `✓ Copied ${count}`,
+    "Now open our system, go to Follow-Up, click “Import Issued Records from LMIS” and paste."
+  );
 }
 
 async function refreshPortalAccessState() {
@@ -112,14 +109,9 @@ async function refreshPortalAccessState() {
   activeDomain = extractPortalHostname(activeTabUrl);
 
   if (!activeDomain) {
-    portalDomainLabel.textContent = activeTabUrl.startsWith("chrome://")
-      ? "Browser System Page"
-      : "Unsupported Page";
-    portalAccessPill.textContent = "Unavailable";
-    portalAccessPill.className = "access-pill access-muted";
     domainUnapprovedBox.style.display = "none";
     domainAuthorized = false;
-    btnScanGrid.disabled = true;
+    showStatus("error", "Open the LMIS website first", "Then click this extension again on the Contracts page.");
     return;
   }
 
@@ -137,16 +129,10 @@ async function refreshPortalAccessState() {
     }
   }
 
-  if (domainAuthorized && hasBrowserPermission) {
-    portalAccessPill.textContent = "Authorized Domain";
-    portalAccessPill.className = "access-pill access-ok";
-    domainUnapprovedBox.style.display = "none";
-    btnScanGrid.disabled = false;
-  } else {
-    portalAccessPill.textContent = "Needs Authorization";
-    portalAccessPill.className = "access-pill access-warn";
-    domainUnapprovedBox.style.display = "flex";
-    btnScanGrid.disabled = true;
+  domainAuthorized = domainAuthorized && hasBrowserPermission;
+  domainUnapprovedBox.style.display = domainAuthorized ? "none" : "flex";
+  if (!domainAuthorized) {
+    showStatus("error", "This website is not allowed yet", "Nothing on the page has been read.");
   }
 }
 
@@ -178,96 +164,39 @@ function populateMapperSelects(candidate: ContractGridCandidate) {
   });
 }
 
-function renderExportPreview() {
-  if (!confirmedContractsTable || collectedRows.length === 0) {
-    exportPreviewSection.style.display = "none";
-    return;
-  }
-
-  exportPreviewSection.style.display = "flex";
-  exportRowCount.textContent = `${collectedRows.length} contract row${
-    collectedRows.length === 1 ? "" : "s"
-  } prepared`;
-  exportPreviewTbody.innerHTML = "";
-
-  collectedRows.slice(0, 50).forEach((rec) => {
-    const tr = document.createElement("tr");
-    [
-      String(rec.line),
-      rec.passport_no || "—",
-      rec.labor_name || "—",
-      rec.labor_id || "—",
-      rec.return_status || "—",
-    ].forEach((val, i) => {
-      const td = document.createElement("td");
-      td.textContent = val;
-      if (i === 1 || i === 3) td.className = "mono";
-      tr.appendChild(td);
-    });
-    exportPreviewTbody.appendChild(tr);
-  });
-
-  if (collectedRows.length > 50) {
-    const tr = document.createElement("tr");
-    const td = document.createElement("td");
-    td.colSpan = 5;
-    td.textContent = `+ ${collectedRows.length - 50} more rows included in export`;
-    tr.appendChild(td);
-    exportPreviewTbody.appendChild(tr);
-  }
-}
-
-function applySelectedCandidate(candidate: ContractGridCandidate, appendMode = false) {
+async function applySelectedCandidate(candidate: ContractGridCandidate, appendMode = false) {
   currentCandidate = candidate;
-  gridCandidateMeta.textContent = `Layout: ${candidate.structureType} • Visible Rows: ${candidate.rowCount} • ${candidate.confidenceReasons.join(
-    " • "
-  )}`;
-  btnNextPage.style.display =
-    candidate.paginationDetected || candidate.virtualScrollDetected ? "inline-flex" : "none";
-
+  btnNextPage.style.display = "none";
   populateMapperSelects(candidate);
 
   if (candidate.confidence === "high" && candidate.unresolvedRequiredFields.length === 0) {
     columnMapperSection.style.display = "none";
     activeMappingMode = candidate.mappingSource;
-    confirmedContractsTable = true;
 
     const { records } = extractContractRows(candidate, candidate.autoMapping);
-    if (appendMode) {
-      const merged = mergeContractRowBatches(collectedRows, records);
-      collectedRows = merged.merged;
-      showNotice(`Added ${merged.addedCount} row(s) (${collectedRows.length} total).`);
-    } else {
-      collectedRows = records;
-      showNotice(`Found Contracts table (${records.length} row(s)).`);
-    }
-    renderExportPreview();
-  } else {
-    confirmedContractsTable = false;
-    if (!appendMode) collectedRows = [];
-    renderExportPreview();
-    columnMapperSection.style.display = "flex";
-    chkVerifyContracts.checked =
-      candidate.hasContractsContext && candidate.unresolvedRequiredFields.length === 0;
-
-    if (candidate.unresolvedRequiredFields.length > 0) {
-      mapperAlertBox.textContent = `Missing required columns (${candidate.unresolvedRequiredFields.join(
-        ", "
-      )}). Match the headings below and verify this is the LMIS Contracts table.`;
-    } else {
-      mapperAlertBox.textContent =
-        "Review the detected columns and confirm this is the Ethiopian LMIS Contracts table before exporting.";
-    }
-  }
-}
-
-async function runGridScan(appendMode = false) {
-  if (!activeTabId || !domainAuthorized) {
-    showNotice("Authorize this LMIS domain before scanning.", true);
+    collectedRows = appendMode ? mergeContractRowBatches(collectedRows, records).merged : records;
+    btnNextPage.style.display =
+      candidate.paginationDetected || candidate.virtualScrollDetected ? "inline-flex" : "none";
+    await copyCollectedRows();
     return;
   }
 
-  btnScanGrid.disabled = true;
+  if (!appendMode) collectedRows = [];
+  columnMapperSection.style.display = "flex";
+  chkVerifyContracts.checked =
+    candidate.hasContractsContext && candidate.unresolvedRequiredFields.length === 0;
+  showStatus(
+    "error",
+    "Nothing copied yet",
+    "Choose the matching columns below, tick that this is the Contracts table, then confirm."
+  );
+  btnRetry.style.display = "none";
+}
+
+async function runGridScan(appendMode = false) {
+  if (!activeTabId || !domainAuthorized) return;
+
+  showStatus("working", "Reading the table…");
   try {
     const savedLayouts = await getRememberedLayoutsForDomain(activeDomain);
     const exec = await chromeExt.scripting.executeScript({
@@ -280,22 +209,19 @@ async function runGridScan(appendMode = false) {
     if (!scanResult || scanResult.candidates.length === 0) {
       gridPickerSection.style.display = "none";
       columnMapperSection.style.display = "none";
-      if (!appendMode) {
-        collectedRows = [];
-        confirmedContractsTable = false;
-        renderExportPreview();
-      }
-      showNotice("No contract tables detected on this page.", true);
+      btnNextPage.style.display = "none";
+      if (!appendMode) collectedRows = [];
+      showStatus("error", "No table found", "Open the LMIS Contracts page, then try again.");
       return;
     }
 
     lastScan = scanResult;
-    gridPickerSection.style.display = "flex";
+    gridPickerSection.style.display = scanResult.candidates.length > 1 ? "flex" : "none";
     gridCandidateSelect.innerHTML = "";
     scanResult.candidates.forEach((cand) => {
       const opt = document.createElement("option");
       opt.value = cand.candidateId;
-      opt.textContent = `${cand.contextLabel} (${cand.rowCount} rows • ${cand.confidence})`;
+      opt.textContent = `${cand.contextLabel} (${cand.rowCount} rows)`;
       gridCandidateSelect.appendChild(opt);
     });
 
@@ -307,11 +233,9 @@ async function runGridScan(appendMode = false) {
 
     const chosen =
       scanResult.candidates.find((c) => c.candidateId === targetId) || scanResult.candidates[0];
-    applySelectedCandidate(chosen, appendMode);
-  } catch (err: any) {
-    showNotice(err?.message || "Failed to read table from active tab.", true);
-  } finally {
-    btnScanGrid.disabled = !domainAuthorized;
+    await applySelectedCandidate(chosen, appendMode);
+  } catch {
+    showStatus("error", "Could not read this page", "Reload the LMIS page, then try again.");
   }
 }
 
@@ -322,19 +246,19 @@ btnAuthorizeDomain?.addEventListener("click", async () => {
     if (originPattern && chromeExt.permissions?.request) {
       const granted = await chromeExt.permissions.request({ origins: [originPattern] });
       if (!granted) {
-        showNotice("Host access permission was declined.", true);
+        showStatus("error", "Permission was declined", "Click the button below and choose Allow.");
         return;
       }
     }
     await authorizeCustomPortalDomain(activeDomain);
     await refreshPortalAccessState();
-    showNotice(`Authorized LMIS portal: ${activeDomain}`);
-  } catch (err: any) {
-    showNotice(err?.message || "Failed to authorize domain.", true);
+    await runGridScan(false);
+  } catch {
+    showStatus("error", "Could not allow this website", "Please try again.");
   }
 });
 
-btnScanGrid?.addEventListener("click", () => runGridScan(false));
+btnRetry?.addEventListener("click", () => runGridScan(false));
 
 btnNextPage?.addEventListener("click", async () => {
   if (!activeTabId || !domainAuthorized) return;
@@ -346,13 +270,14 @@ btnNextPage?.addEventListener("click", async () => {
     });
     const outcome = res?.[0]?.result;
     if (!outcome?.advanced) {
-      showNotice(outcome?.detail || "No additional page or scrollable area found.", true);
+      btnNextPage.style.display = "none";
+      showStatus("success", "✓ Already copied", "There is no further page to add.");
       return;
     }
     await new Promise((r) => setTimeout(r, 750));
     await runGridScan(true);
-  } catch (err: any) {
-    showNotice(err?.message || "Unable to advance page.", true);
+  } catch {
+    showStatus("error", "Could not open the next page", "The records copied before are still on your clipboard.");
   } finally {
     btnNextPage.disabled = false;
   }
@@ -367,7 +292,8 @@ gridCandidateSelect?.addEventListener("change", () => {
 btnConfirmMapping?.addEventListener("click", async () => {
   if (!currentCandidate) return;
   if (!chkVerifyContracts.checked) {
-    showNotice("Confirm that this table lists Ethiopian LMIS Contracts.", true);
+    showStatus("error", "Nothing copied yet", "Tick that this is the Contracts table.");
+    btnRetry.style.display = "none";
     return;
   }
 
@@ -379,12 +305,12 @@ btnConfirmMapping?.addEventListener("click", async () => {
 
   const built = extractContractRows(currentCandidate, manualMap);
   if (built.unresolvedRequired.length > 0) {
-    showNotice(`Map required column(s): ${built.unresolvedRequired.join(", ")}`, true);
+    showStatus("error", "Nothing copied yet", "Choose a column for every field marked *.");
+    btnRetry.style.display = "none";
     return;
   }
 
   activeMappingMode = "manual_confirmed";
-  confirmedContractsTable = true;
   collectedRows = built.records;
 
   if (chkSaveLayout.checked && activeDomain && currentCandidate.headerSignature) {
@@ -397,53 +323,10 @@ btnConfirmMapping?.addEventListener("click", async () => {
   }
 
   columnMapperSection.style.display = "none";
-  renderExportPreview();
-  showNotice(`Prepared ${collectedRows.length} contract row(s).`);
+  await copyCollectedRows();
 });
 
-btnClearRows?.addEventListener("click", () => {
-  collectedRows = [];
-  confirmedContractsTable = false;
-  renderExportPreview();
+document.addEventListener("DOMContentLoaded", async () => {
+  await refreshPortalAccessState();
+  await runGridScan(false);
 });
-
-btnCopyJson?.addEventListener("click", async () => {
-  if (!confirmedContractsTable || collectedRows.length === 0) return;
-  const pkg = buildContractsExportPackage({
-    sourceHost: activeDomain,
-    sourceUrl: activeTabUrl,
-    mappingMode: activeMappingMode,
-    records: collectedRows,
-  });
-  await copyText(JSON.stringify(pkg, null, 2));
-  showNotice(`Copied ${collectedRows.length} contract row(s) to clipboard.`);
-});
-
-btnSaveJson?.addEventListener("click", () => {
-  if (!confirmedContractsTable || collectedRows.length === 0) return;
-  const pkg = buildContractsExportPackage({
-    sourceHost: activeDomain,
-    sourceUrl: activeTabUrl,
-    mappingMode: activeMappingMode,
-    records: collectedRows,
-  });
-  triggerDownload(
-    `ethio_lmis_contracts_${new Date().toISOString().slice(0, 10)}.json`,
-    "application/json",
-    JSON.stringify(pkg, null, 2)
-  );
-  showNotice("Saved JSON batch file.");
-});
-
-btnSaveCsv?.addEventListener("click", () => {
-  if (!confirmedContractsTable || collectedRows.length === 0) return;
-  const csv = buildContractsCsvString(collectedRows);
-  triggerDownload(
-    `ethio_lmis_contracts_${new Date().toISOString().slice(0, 10)}.csv`,
-    "text/csv;charset=utf-8",
-    csv
-  );
-  showNotice("Saved CSV batch file.");
-});
-
-document.addEventListener("DOMContentLoaded", refreshPortalAccessState);

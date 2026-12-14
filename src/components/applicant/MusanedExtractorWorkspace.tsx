@@ -29,6 +29,7 @@ import {
 } from "@/lib/api/v2/documents";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { selectMusanedMatches, MusanedSelectionOutcome } from "@/lib/musaned/auto-select";
+import { musanedConflictKey, overwriteMusanedConflicts, MusanedOverwriteResult } from "@/lib/musaned/overwrite-conflicts";
 
 function formatUpdateEntries(record?: Record<string, unknown> | null): [string, string][] {
   if (!record || typeof record !== "object") return [];
@@ -124,6 +125,8 @@ export function MusanedExtractorWorkspace() {
   const [rowStatusFilter, setRowStatusFilter] = React.useState<string>("all");
   const [selections, setSelections] = React.useState<MusanedSelectionOutcome[]>([]);
   const [selectionError, setSelectionError] = React.useState<string | null>(null);
+  const [overwrite, setOverwrite] = React.useState<MusanedOverwriteResult | null>(null);
+  const [overwriteError, setOverwriteError] = React.useState<string | null>(null);
 
   const resetWorkflow = React.useCallback(() => {
     confirmLockRef.current = false;
@@ -136,6 +139,8 @@ export function MusanedExtractorWorkspace() {
     setRowStatusFilter("all");
     setSelections([]);
     setSelectionError(null);
+    setOverwrite(null);
+    setOverwriteError(null);
   }, []);
 
   const processSelectedFile = async (file: File) => {
@@ -200,6 +205,7 @@ export function MusanedExtractorWorkspace() {
 
     try {
       const result = await importMusanedReportV2(uploadedFileUrl);
+      let latest = result;
 
       // The import is saved at this point, so a selection problem is shown beside the results.
       try {
@@ -207,17 +213,32 @@ export function MusanedExtractorWorkspace() {
         setSelections(outcomes);
         // Applying the report again fills the new cases; it never overwrites existing values.
         if (outcomes.some((o) => o.status === "selected")) {
-          await importMusanedReportV2(uploadedFileUrl);
+          latest = await importMusanedReportV2(uploadedFileUrl);
         }
       } catch (err: unknown) {
         setSelectionError(formatCleanErrorMessage(err));
       }
 
-      setFinalResponse(result);
+      // The report wins over what was saved before: replace every conflicting value with the file's.
+      try {
+        setOverwrite(await overwriteMusanedConflicts(uploadedFileUrl, latest.rows || []));
+      } catch (err: unknown) {
+        setOverwriteError(formatCleanErrorMessage(err));
+      }
+
+      // A case opened by the selection above can raise conflicts the first pass did not have.
+      setFinalResponse({
+        ...result,
+        rows: (result.rows || []).map((row) => ({
+          ...row,
+          conflicts: latest.rows?.find((r) => r.line === row.line)?.conflicts ?? row.conflicts,
+        })),
+      });
       setStep("results");
 
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["applicants"] }),
+        queryClient.invalidateQueries({ queryKey: ["applicant"] }),
         queryClient.invalidateQueries({ queryKey: ["applicants-placement-join"] }),
         queryClient.invalidateQueries({ queryKey: ["placements"] }),
         queryClient.invalidateQueries({ queryKey: ["applicant-placements"] }),
@@ -337,7 +358,7 @@ export function MusanedExtractorWorkspace() {
                 Import Rules
               </p>
               <ul className="list-disc pl-5 space-y-1 text-[11px]">
-                <li>Rows match candidates by passport number. Empty fields are filled; existing conflicting values are never overwritten and are shown as conflicts.</li>
+                <li>Rows match candidates by passport number. The Musaned report is the source of truth: empty fields are filled and conflicting values are replaced with the value in the file.</li>
                 <li>Missing partner agencies from the PRO column are auto-registered for authorized roles (Admin / Manager / edit-agency roles), or flagged as <code>not_registered</code> otherwise.</li>
                 <li>Confirming also selects each matched <strong>CV Generated</strong> Saudi applicant for the agency in their row.</li>
                 <li>Departed/cancelled placements and non-Saudi cases are left untouched; no new placements are created for unmatched candidates.</li>
@@ -454,6 +475,12 @@ export function MusanedExtractorWorkspace() {
                 Confirming also selects matched <strong>CV Generated</strong> applicants for the agency in their row
                 and moves them to <strong>Selected</strong>.
               </p>
+            )}
+
+            {step === "results" && overwriteError && (
+              <div className="rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-800 dark:text-rose-300">
+                Could not confirm that the conflicting values were replaced: {overwriteError}
+              </div>
             )}
 
             {step === "results" && (selections.length > 0 || selectionError) && (
@@ -577,7 +604,7 @@ export function MusanedExtractorWorkspace() {
                       return (
                         <tr key={`${row.line ?? idx}-${row.passport_number || idx}`} className="align-top hover:bg-slate-50/70 dark:hover:bg-[#16161e]/60">
                           <td className="px-3 py-2.5 font-mono text-slate-500 whitespace-nowrap">
-                            {row.line ?? idx + 1}
+                            {rows.indexOf(row) + 1}
                           </td>
                           <td className="px-3 py-2.5 space-y-0.5 min-w-[180px]">
                             <div className="font-mono font-bold text-slate-900 dark:text-white">
@@ -623,12 +650,20 @@ export function MusanedExtractorWorkspace() {
                             )}
                           </td>
                           <td className="px-3 py-2.5 space-y-1 min-w-[220px]">
-                            {conflicts.map((c, cIdx) => (
-                              <div key={cIdx} className="rounded bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 px-2 py-1 text-[10.5px] text-amber-900 dark:text-amber-300">
-                                <span className="font-bold">Conflict ({c.doctype}.{c.field}):</span>{" "}
-                                kept <code>{String(c.current ?? "—")}</code> vs file <code>{String(c.in_file ?? "—")}</code>
-                              </div>
-                            ))}
+                            {conflicts.map((c, cIdx) => {
+                              const conflictKey = musanedConflictKey(row, c);
+                              const replaced = overwrite?.replaced.has(conflictKey);
+                              const reason = overwrite?.errors.get(conflictKey);
+                              return (
+                                <div key={cIdx} className="rounded bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 px-2 py-1 text-[10.5px] text-amber-900 dark:text-amber-300">
+                                  <span className="font-bold">
+                                    {step === "review" ? "Will replace" : replaced ? "Replaced" : overwrite ? "Not replaced" : "Not confirmed"} ({c.doctype}.{c.field}):
+                                  </span>{" "}
+                                  <code>{String(c.current ?? "—")}</code> with file <code>{String(c.in_file ?? "—")}</code>
+                                  {reason && <span className="block text-rose-700 dark:text-rose-400">{reason}</span>}
+                                </div>
+                              );
+                            })}
                             {warnings.map((w, wIdx) => (
                               <div key={wIdx} className="rounded bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 px-2 py-1 text-[10.5px] text-rose-800 dark:text-rose-300 flex items-start gap-1">
                                 <AlertTriangle className="h-3 w-3 shrink-0 mt-0.5" />

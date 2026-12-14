@@ -36,6 +36,7 @@ import {
   resolvePlacementDocumentReadiness,
 } from "@/lib/api/v2/placements";
 import { ApplicantRegistrationForm } from "@/components/applicant/ApplicantRegistrationForm";
+import { isMusanedImported } from "@/lib/musaned/locked-fields";
 import { MusanedCaseFieldsCard } from "@/components/applicant/MusanedCaseFieldsCard";
 import { UndoLastStepButton } from "@/components/ui/UndoLastStepButton";
 import { MuayenaPlacementModal } from "@/components/applicant/MuayenaPlacementModal";
@@ -712,6 +713,7 @@ export default function ApplicantDetailPage() {
         existingApplicantId={applicant.name}
         initialData={enrichedApplicant as any}
         lockedIdentityFields={isIdentityLocked}
+        musanedImported={isMusanedImported(activePlacement)}
         onSuccessRedirect={(id) => {
           queryClient.invalidateQueries({ queryKey: ["applicants"] });
           queryClient.invalidateQueries({ queryKey: ["applicant", id] });

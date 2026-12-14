@@ -966,3 +966,22 @@ Integrated all requirements from the 2026-09-12 backend release notes across Fin
 - Old `?tab=lms|lmis|injaz|embassy|departure` links open Follow-up; clearance and ticketing roles now start there.
 - No longer available from a table: the visa valid-until column, officer reassignment from those screens, and per-row undo (undo stays on the applicant pages).
 - Verified in a browser against a stand-in backend as Administrator and as Ticketer. `npx tsc --noEmit` clean, 260 tests pass.
+
+## Musaned authority and one-click LMIS handoff (2026-12-13)
+
+- Musaned import: conflicting values are now replaced with the file's value through `update_applicant` / `update_placement_parsed_fields`, then confirmed by a dry run. Refusals are shown on the results screen.
+- Applicant detail and edit: values filled by Musaned are view-only once the case carries a Musaned import (`src/lib/musaned/locked-fields.ts`). This is a frontend lock only.
+- LMIS extension: one click scans and copies. The import popup has a paste button and a preview; no editable JSON and no file upload.
+- Verified: `npx tsc --noEmit`, tests 260/260, extension typecheck and build. Not verified in a browser or against the live backend.
+
+## Follow-Up duration and Te'shir export (2026-12-13)
+
+- Duration counts days from `Placement.contract_signed_date`. When a list row lacks the field, Follow-up now reads the full case (`get_placement`). A case with no signed date still shows "—".
+- Te'shir `.xls`: the backend file leaves INTERFACEHDR unclosed and has no WINDOW1 record, so Excel drops its text. The download fixes both (`src/lib/utils/repairXls.ts`); remove it once the backend export is fixed.
+- Verified: `npx tsc --noEmit`, tests 260/260; six previously downloaded exports open in Excel after the fix. Duration is not verified against the live backend.
+
+## Labour ID is view-only (2026-12-13)
+
+- Labour ID comes only from the LMIS Contracts import. It can no longer be typed in the Follow-up applicant drawer, the Follow-up stage window, or the register/edit form, and the Musaned overwrite skips it.
+- Still typed by hand: Past Records (historical workers). This is a frontend lock only; the backend still accepts `labor_id` updates.
+- Verified: `npx tsc --noEmit`, tests 260/260. Not checked on screen.

@@ -1,3 +1,5 @@
+import { repairXlsHeader } from "./repairXls";
+
 /**
  * Universal Report Export Utility for CSV/Excel & Printable PDF
  */
@@ -328,8 +330,13 @@ export async function prepareBackendSpreadsheetDownload(
   const base = rawName.replace(/\.(xlsx?|csv|txt|pdf)$/i, "");
   const filename = `${base}${expectedExt}`;
 
-  // 4. For CSV only, ensure UTF-8 BOM (\uFEFF) is present for Microsoft Excel rendering
   let finalBlob = workingBlob;
+  // 4. A binary .xls with the backend's header faults is made openable
+  if (isOle2Xls && format === "xls") {
+    const repaired = repairXlsHeader(new Uint8Array(await workingBlob.arrayBuffer()));
+    if (repaired) finalBlob = new Blob([repaired], { type: "application/vnd.ms-excel" });
+  }
+  // 5. For CSV only, ensure UTF-8 BOM (\uFEFF) is present for Microsoft Excel rendering
   if (format === "csv") {
     const hasBom =
       headerBytes.length >= 3 &&

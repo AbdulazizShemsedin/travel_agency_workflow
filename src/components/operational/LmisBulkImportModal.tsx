@@ -28,7 +28,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import { newLmisBatchId, parseLmisContractsInput } from "@/lib/lmis/contractsImport";
+import { newLmisBatchId, parseLmisContractsInput, type ParsedLmisContractsInput } from "@/lib/lmis/contractsImport";
 import {
   getLmisImportV2,
   importLmisContractsV2,
@@ -173,11 +173,9 @@ export function LmisBulkImportModal({
   onImportCompleted,
 }: LmisBulkImportModalProps) {
   const queryClient = useQueryClient();
-  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
-
   const [activeTab, setActiveTab] = React.useState<"import" | "history">(initialTab);
-  const [rawInput, setRawInput] = React.useState("");
-  const [uploadedFilename, setUploadedFilename] = React.useState<string | null>(null);
+  const [pasted, setPasted] = React.useState<ParsedLmisContractsInput | null>(null);
+  const [pasteError, setPasteError] = React.useState<string | null>(null);
   // The copy's own id, kept until the input changes, so a retry after a timeout is the same batch.
   const [batchId, setBatchId] = React.useState("");
   const [preview, setPreview] = React.useState<V2LmisImport | null>(null);
@@ -191,8 +189,6 @@ export function LmisBulkImportModal({
     }
   }, [open, initialTab]);
 
-  const parsedInput = React.useMemo(() => parseLmisContractsInput(rawInput), [rawInput]);
-
   const historyQuery = useQuery({
     queryKey: ["v2_lmis_imports"],
     queryFn: listLmisImportsV2,
@@ -200,60 +196,23 @@ export function LmisBulkImportModal({
     retry: false,
   });
 
-  const loadInput = (text: string, filename: string | null = null) => {
-    setRawInput(text);
-    setUploadedFilename(filename);
-    setBatchId(parseLmisContractsInput(text).batchId || newLmisBatchId());
-    setPreview(null);
-    setImportResult(null);
-  };
-
   // After fixing what needed attention: the same records as a new batch, or the server repeats the first result.
   const checkAgain = () => {
-    setBatchId(newLmisBatchId());
+    const id = newLmisBatchId();
+    setBatchId(id);
     setPreview(null);
     setImportResult(null);
+    void run(true, pasted, id);
   };
 
-  const handlePasteFromClipboard = async () => {
-    try {
-      if (!navigator.clipboard?.readText) {
-        toast.info("Paste the copied records directly into the input box below.");
-        return;
-      }
-      const clipText = await navigator.clipboard.readText();
-      if (!clipText.trim()) {
-        toast.error("Clipboard is empty. Copy records from the Travel Agency extension first.");
-        return;
-      }
-      loadInput(clipText);
-    } catch {
-      toast.info("Clipboard permission blocked. Press Ctrl+V inside the text box below.");
-    }
-  };
-
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      loadInput(await file.text(), file.name);
-    } catch {
-      toast.error("Unable to read the selected file.");
-    } finally {
-      e.target.value = "";
-    }
-  };
-
-  const canSend = parsedInput.rows.length > 0 && parsedInput.parseErrors.length === 0 && !busy;
-
-  const run = async (dryRun: boolean) => {
-    if (!canSend) return;
+  const run = async (dryRun: boolean, input = pasted, id = batchId) => {
+    if (!input || busy) return;
     setBusy(dryRun ? "preview" : "import");
     try {
       const res = await importLmisContractsV2({
-        batchId,
-        extractedAt: parsedInput.extractedAt,
-        records: parsedInput.rows,
+        batchId: id,
+        extractedAt: input.extractedAt,
+        records: input.rows,
         dryRun,
       });
       // A batch that was already imported answers with its first result, for a dry run too.
@@ -282,9 +241,42 @@ export function LmisBulkImportModal({
     }
   };
 
+  const loadPasted = (text: string) => {
+    if (busy) return;
+    const input = parseLmisContractsInput(text);
+    setPreview(null);
+    setImportResult(null);
+    if (input.rows.length === 0 || input.parseErrors.length > 0) {
+      setPasted(null);
+      setPasteError(
+        input.rows.length > 0
+          ? input.parseErrors.join(" ")
+          : "No LMIS table has been copied. Open the Contracts page on the LMIS website, click the extension icon, then paste here again."
+      );
+      return;
+    }
+    const id = input.batchId || newLmisBatchId();
+    setPasted(input);
+    setBatchId(id);
+    setPasteError(null);
+    void run(true, input, id);
+  };
+
+  const handlePasteFromClipboard = async () => {
+    try {
+      loadPasted(await navigator.clipboard.readText());
+    } catch {
+      setPasteError("The browser blocked the clipboard. Press Ctrl+V on your keyboard instead.");
+    }
+  };
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-5xl max-h-[90vh] flex flex-col p-0 overflow-hidden bg-white dark:bg-[#131318] border border-slate-200 dark:border-[#26262f]">
+      <DialogContent
+        onPaste={(e) => {
+          if (activeTab === "import") loadPasted(e.clipboardData.getData("text"));
+        }}
+        className="max-w-5xl max-h-[90vh] flex flex-col p-0 overflow-hidden bg-white dark:bg-[#131318] border border-slate-200 dark:border-[#26262f]">
         <DialogHeader className="px-6 pt-5 pb-3 border-b border-slate-100 dark:border-[#22222b] shrink-0">
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-center gap-3">
@@ -343,75 +335,33 @@ export function LmisBulkImportModal({
                 </div>
               </div>
 
-              {/* Clipboard / File Handoff Input */}
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-800 dark:text-zinc-200">
-                    1. Transfer Extracted LMIS Contracts Records
-                    {uploadedFilename ? ` (${uploadedFilename})` : ""}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={handlePasteFromClipboard}
-                      disabled={Boolean(busy)}
-                      className="h-7 px-2.5 text-[11px] font-semibold gap-1.5"
-                    >
-                      <ClipboardPaste className="h-3.5 w-3.5 text-emerald-700" />
-                      Paste from Clipboard
-                    </Button>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".json,.csv,.tsv,.txt"
-                      onChange={handleFileChange}
-                      className="hidden"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => fileInputRef.current?.click()}
-                      disabled={Boolean(busy)}
-                      className="h-7 px-2.5 text-[11px] font-semibold gap-1.5"
-                    >
-                      <Upload className="h-3.5 w-3.5 text-slate-600" />
-                      Upload JSON / CSV
-                    </Button>
-                    {rawInput && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => loadInput("")}
-                        disabled={Boolean(busy)}
-                        className="h-7 px-2 text-[11px] text-slate-500"
-                      >
-                        Clear
-                      </Button>
-                    )}
-                  </div>
-                </div>
-
-                <textarea
-                  value={rawInput}
+              {/* The one action: paste what the extension copied, which opens the preview */}
+              <div className="flex flex-col items-center gap-2 text-center">
+                <Button
+                  type="button"
+                  onClick={handlePasteFromClipboard}
                   disabled={Boolean(busy)}
-                  aria-label="LMIS Contracts records"
-                  onChange={(e) => loadInput(e.target.value)}
-                  rows={4}
-                  placeholder='Paste JSON copied from the Travel Agency browser extension (or CSV/TSV with Labor Name, Labor ID, Job Position, Passport No)...'
-                  className="w-full rounded-xl border border-slate-200 dark:border-[#2a2a35] bg-slate-50/50 dark:bg-[#101015] p-3 font-mono text-[11px] text-slate-800 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-600/30"
-                />
-
-                {rawInput.trim() && parsedInput.parseErrors.length > 0 && (
-                  <div className="p-2.5 rounded-lg border border-rose-200 dark:border-rose-900/50 bg-rose-50/70 dark:bg-rose-950/20 text-rose-800 dark:text-rose-300 text-[11px] flex items-start gap-2">
-                    <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                    <div>{parsedInput.parseErrors.join(" ")}</div>
-                  </div>
+                  className={cn(
+                    "h-12 px-8 text-sm font-bold gap-2 bg-emerald-800 hover:bg-emerald-900 text-white shadow-lg",
+                    !pasted && "ring-4 ring-emerald-300/70 dark:ring-emerald-700/60 animate-pulse"
+                  )}
+                >
+                  {busy === "preview" ? <Loader2 className="h-5 w-5 animate-spin" /> : <ClipboardPaste className="h-5 w-5" />}
+                  {busy === "preview" ? "Checking records..." : pasted ? "Paste again" : "Paste copied LMIS table"}
+                </Button>
+                {!pasted && (
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                    First copy the table on the LMIS website with the extension, then click this button.
+                  </p>
                 )}
               </div>
+
+              {pasteError && (
+                <div role="alert" className="p-2.5 rounded-lg border border-rose-200 dark:border-rose-900/50 bg-rose-50/70 dark:bg-rose-950/20 text-rose-800 dark:text-rose-300 text-[11px] flex items-start gap-2">
+                  <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <div>{pasteError}</div>
+                </div>
+              )}
 
               {importResult ? (
                 <div className="space-y-2.5">
@@ -437,7 +387,7 @@ export function LmisBulkImportModal({
                 <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold text-slate-800 dark:text-zinc-200">
-                      2. Preview ({preview.summary.total} record{preview.summary.total === 1 ? "" : "s"}) — nothing is saved yet
+                      Preview ({preview.summary.total} record{preview.summary.total === 1 ? "" : "s"}) — nothing is saved yet
                     </span>
                     <ResultCounts summary={preview.summary} />
                   </div>
@@ -556,11 +506,11 @@ export function LmisBulkImportModal({
               Check again
             </Button>
           )}
-          {activeTab === "import" && !importResult && (
+          {activeTab === "import" && !importResult && pasted && (
             <Button
               type="button"
               size="sm"
-              disabled={!canSend}
+              disabled={Boolean(busy)}
               onClick={() => run(!preview)}
               className="h-8 px-4 text-xs font-semibold bg-emerald-800 hover:bg-emerald-900 text-white"
             >
@@ -571,7 +521,7 @@ export function LmisBulkImportModal({
                   ? "Importing..."
                   : preview
                     ? `Confirm Import (${preview.summary.changed} to change)`
-                    : `Preview (${parsedInput.rows.length} row${parsedInput.rows.length === 1 ? "" : "s"})`}
+                    : "Preview again"}
             </Button>
           )}
         </DialogFooter>

@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, ArrowLeft, Loader2, AlertTriangle } from "lucide-react";
 import { getApplicantV2, listPlacementsForApplicantV2, listMyClearanceStepsV2, V2ApplicantDetails } from "@/lib/api/v2";
 import { ApplicantRegistrationForm } from "@/components/applicant/ApplicantRegistrationForm";
+import { isMusanedImported } from "@/lib/musaned/locked-fields";
 import { Button } from "@/components/ui/button";
 
 const IDENTITY_LOCK_STATUSES = new Set([
@@ -177,6 +178,7 @@ export default function EditApplicantPage() {
         existingApplicantId={applicant.name}
         initialData={enrichedApplicant as any}
         lockedIdentityFields={isIdentityLocked}
+        musanedImported={isMusanedImported(activePlacement)}
         onSuccessRedirect={() => router.push("/applicants")}
       />
     </div>

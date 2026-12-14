@@ -865,7 +865,6 @@ export function FollowUpWorkspace({
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
 
   // Stage form inputs
-  const [formLaborId, setFormLaborId] = React.useState("");
   const [formIssueDate, setFormIssueDate] = React.useState("");
   const [formCocStatus, setFormCocStatus] = React.useState("Have COC");
   const [formPoliceAsharaStatus, setFormPoliceAsharaStatus] = React.useState("Completed");
@@ -1438,13 +1437,6 @@ export function FollowUpWorkspace({
 
     if (andComplete) {
       if (stage === "LMIS" || stage === "KUWAIT_LMIS") {
-        const trimmedLabor = formLaborId.trim();
-        if (!trimmedLabor) {
-          errors.laborId = "Labor / Reference ID is required.";
-        } else if (trimmedLabor.toUpperCase().startsWith("APP-")) {
-          errors.laborId = "Applicant ID (APP-...) cannot be used as Labor ID.";
-        }
-
         if (!formIssueDate) {
           errors.issueDate = "Completion / Issue date is required.";
         }
@@ -1510,8 +1502,6 @@ export function FollowUpWorkspace({
           )?.name;
         if (!stepName) throw new Error("LMIS clearance step record not found.");
 
-        const cleanLabor = formLaborId.trim();
-
         // 1. Save stage details
         if (isKuwait) {
           const asharaRes = await recordPoliceAsharaV2(stepName, {
@@ -1533,16 +1523,9 @@ export function FollowUpWorkspace({
             finalAsharaRemark,
             updatedAsharaStep
           );
-          if (cleanLabor) {
-            await updateApplicantForLmisV2({
-              applicant_name: row.applicantId,
-              labor_id: cleanLabor,
-            });
-          }
         } else {
           await updateApplicantForLmisV2({
             applicant_name: row.applicantId,
-            labor_id: cleanLabor,
             coc_status: toBackendCocStatus(formCocStatus),
           });
         }
@@ -1968,7 +1951,11 @@ export function FollowUpWorkspace({
           <div onClick={(e) => e.stopPropagation()}>
             <ExcelSelect
               value={currentVal}
-              options={lmisOptions}
+              options={
+                currentVal === "OTHER"
+                  ? [...lmisOptions, { value: "OTHER", label: "OTHER", disabled: true }]
+                  : lmisOptions
+              }
               onSave={(newVal) => handleSaveLmisStatus(row, newVal)}
               disabled={!canEditLmis || !lmisGate.allowed}
               ariaLabel="LMIS Working Status"
@@ -2767,28 +2754,13 @@ export function FollowUpWorkspace({
                       <div className="space-y-3 pt-1">
                         <div>
                           <Label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
-                            Labor ID / Reference No <span className="text-rose-500 font-bold">*</span>
+                            Labor ID / Reference No
                           </Label>
-                          <Input
-                            type="text"
-                            value={formLaborId}
-                            onChange={(e) => {
-                              setFormLaborId(e.target.value);
-                              if (fieldErrors.laborId) setFieldErrors((prev) => ({ ...prev, laborId: "" }));
-                            }}
-                            placeholder="e.g. LAB-2026-9812"
-                            className={cn(
-                              "h-8 text-xs font-mono",
-                              fieldErrors.laborId && "border-rose-500 focus-visible:ring-rose-500"
-                            )}
-                          />
-                          {fieldErrors.laborId && (
-                            <p className="text-[10px] text-rose-600 dark:text-rose-400 mt-1 font-medium">
-                              {fieldErrors.laborId}
-                            </p>
-                          )}
+                          <div className="h-8 px-3 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center text-xs font-mono text-slate-800 dark:text-zinc-200">
+                            {stageModalState.row.laborId || (stageModalState.row.applicant as any)?.labor_id || "—"}
+                          </div>
                           <p className="text-[10px] text-slate-400 mt-0.5">
-                            Official Ministry labor reference or contract number (cannot be applicant ID).
+                            Filled only by &apos;Import Issued Records from LMIS&apos;.
                           </p>
                         </div>
 

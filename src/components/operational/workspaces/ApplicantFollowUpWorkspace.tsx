@@ -416,8 +416,6 @@ export function ApplicantFollowUpWorkspace({
 
   // Editable LMIS Issue Date
 
-  // Editable Labor ID
-  const [laborIdVal, setLaborIdVal] = React.useState("");
 
   // Te'shir direct editable fields
   const [teshirInjazIdVal, setTeshirInjazIdVal] = React.useState("");
@@ -510,7 +508,6 @@ export function ApplicantFollowUpWorkspace({
       syncStr(currentRow.teshirRemark || currentRow.injaz?.remarks, teshirRemarkVal, setTeshirRemarkVal);
       syncStr(currentRow.embassyRemarks || currentRow.embassy?.remarks, embassyRemarkVal, setEmbassyRemarkVal);
       syncStr(currentRow.ticketRemark || (currentRow.plc as any)?.remarks, ticketRemarkVal, setTicketRemarkVal);
-      syncStr(currentRow.laborId || (currentRow.applicant as any)?.labor_id, laborIdVal, setLaborIdVal);
 
       // Te'shir direct fields
       syncStr(currentRow.injazApplicationId || currentRow.injaz?.injaz_application_id, teshirInjazIdVal, setTeshirInjazIdVal);
@@ -830,36 +827,6 @@ export function ApplicantFollowUpWorkspace({
       toast.error(formatCleanErrorMessage(err));
     } finally {
       setSavingField((prev) => ({ ...prev, lmisRemark: false }));
-    }
-  };
-
-  const handleSaveLaborId = async () => {
-    const applicantIdentifier = currentRow?.applicantId || currentRow?.name;
-    if (!applicantIdentifier || !canEditLmis) return;
-    const val = laborIdVal.trim();
-    const currentVal = (currentRow?.laborId || (currentRow?.applicant as any)?.labor_id || "").trim();
-    if (val === currentVal && savedField.laborId) return;
-    try {
-      clearWorkspaceFieldError("laborId");
-      setSavingField((prev) => ({ ...prev, laborId: true }));
-      await updateApplicantForLmisV2({
-        applicant_name: applicantIdentifier,
-        labor_id: val || undefined,
-      });
-      setCurrentRow((prev) => prev ? { 
-        ...prev, 
-        laborId: val,
-        applicant: prev.applicant ? { ...prev.applicant, labor_id: val } : prev.applicant 
-      } : null);
-      triggerSavedFeedback("laborId");
-      toast.success("Labor ID updated successfully");
-      refreshAll();
-    } catch (err) {
-      const msg = formatCleanErrorMessage(err);
-      setWorkspaceFieldError("laborId", msg);
-      toast.error(msg);
-    } finally {
-      setSavingField((prev) => ({ ...prev, laborId: false }));
     }
   };
 
@@ -1974,6 +1941,11 @@ export function ApplicantFollowUpWorkspace({
                                 {st}
                               </option>
                             ))}
+                            {currentRow.lmisStatus === "OTHER" && (
+                              <option value="OTHER" disabled>
+                                OTHER
+                              </option>
+                            )}
                           </Select>
                         ) : (
                           <div className={cn(
@@ -1998,67 +1970,17 @@ export function ApplicantFollowUpWorkspace({
                         </div>
                       </div>
 
-                      {/* Labor ID / Office Reference */}
+                      {/* Labor ID: filled only by the LMIS Contracts import, never typed */}
                       <div className="space-y-0.5">
-                        <div className="flex items-center justify-between">
-                          <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
-                            Labor ID (Office Ref)
-                          </Label>
-                          {savingField.laborId && (
-                            <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 animate-pulse">
-                              <Loader2 className="h-2.5 w-2.5 animate-spin" /> Saving...
-                            </span>
-                          )}
-                          {savedField.laborId && (
-                            <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
-                              <Check className="h-3 w-3" /> Saved
-                            </span>
-                          )}
+                        <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                          Labor ID (Office Ref)
+                        </Label>
+                        <div
+                          title="Filled by 'Import Issued Records from LMIS'"
+                          className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono font-medium text-slate-800 dark:text-zinc-200"
+                        >
+                          {currentRow.laborId || (currentRow.applicant as any)?.labor_id || "—"}
                         </div>
-                        {canEditLmis && (currentRow.applicantId || currentRow.name) ? (
-                          <div>
-                            <div className="relative">
-                              <Input
-                                type="text"
-                                value={laborIdVal}
-                                onChange={(e) => {
-                                  setLaborIdVal(e.target.value);
-                                  clearWorkspaceFieldError("laborId");
-                                }}
-                                onBlur={handleSaveLaborId}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter") {
-                                    e.preventDefault();
-                                    handleSaveLaborId();
-                                    (e.target as HTMLInputElement).blur();
-                                  }
-                                }}
-                                placeholder="Enter Labor ID (Press Enter to save)"
-                                disabled={savingField.laborId}
-                                className={cn(
-                                  "h-7 sm:h-7.5 px-2 text-xs font-mono font-medium transition-colors",
-                                  savedField.laborId && "border-emerald-500 ring-1 ring-emerald-500/20 bg-emerald-50/20 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-100",
-                                  workspaceFieldErrors.laborId && "border-rose-500 ring-1 ring-rose-500/20 bg-rose-50/20 dark:bg-rose-950/20 text-rose-900 dark:text-rose-100"
-                                )}
-                              />
-                              {savedField.laborId && (
-                                <div className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-emerald-600 dark:text-emerald-400">
-                                  <Check className="h-3.5 w-3.5" />
-                                </div>
-                              )}
-                            </div>
-                            {workspaceFieldErrors.laborId && (
-                              <p className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 flex items-center gap-1">
-                                <AlertCircle className="h-3 w-3 shrink-0" />
-                                <span>{workspaceFieldErrors.laborId}</span>
-                              </p>
-                            )}
-                          </div>
-                        ) : (
-                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono font-medium text-slate-800 dark:text-zinc-200">
-                            {laborIdVal || currentRow.laborId || (currentRow.applicant as any)?.labor_id || "—"}
-                          </div>
-                        )}
                       </div>
 
                       {/* Field 4: LMIS Remark (spans 2 columns) */}

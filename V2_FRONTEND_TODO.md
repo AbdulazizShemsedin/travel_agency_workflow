@@ -134,3 +134,10 @@ graph TD
     P0_01 --> P3_03[TODO-P3-03: Clean Notifications]
     P3_02 & P3_03 --> P3_04[TODO-P3-04: tsc & npm build Verification]
 ```
+
+## Open checks from 2026-12-13
+
+- [ ] Live check: does the backend accept Musaned overwrites for applicants and cases past Registered, for each importing role?
+- [ ] Manual UI check: Musaned conflicts, locked applicant fields, extension one-click copy, LMIS paste and preview.
+- [ ] Live check: Follow-up duration on a case with a contract signed date; a fresh Te'shir export opens in Excel.
+- [ ] Backend: fix the Te'shir `.xls` header, return `contract_signed_date` in the placement list, then remove the frontend workarounds.
