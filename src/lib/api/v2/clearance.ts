@@ -868,3 +868,58 @@ export async function setStepRemarksV2(
     }
   );
 }
+
+/**
+ * Updates LMIS Issue Date (date_completed) on an LMIS Clearance / Kuwait LMIS step
+ * without triggering manual LMIS status changes or manual Issued transitions.
+ */
+export async function updateLmisIssueDateV2(
+  clearanceStepName: string,
+  dateCompleted: string,
+  knownModified?: string
+): Promise<{ date_completed: string; step?: V2ClearanceStepItem | null }> {
+  const step = await getClearanceStepDocV2(clearanceStepName);
+  const cleanDate = String(dateCompleted || "").trim();
+  const isAlreadyIssued =
+    String(step?.status || "").toLowerCase() === "issued" ||
+    String(step?.status || "").toLowerCase() === "complete" ||
+    String(step?.lmis_status || "").toUpperCase() === "ISSUED";
+
+  if (isAlreadyIssued) {
+    const res = await completeClearanceStepV2(
+      clearanceStepName,
+      undefined,
+      undefined,
+      cleanDate || undefined
+    );
+    return {
+      date_completed: cleanDate,
+      step: unwrapClearanceStepPayload(res) || step,
+    };
+  }
+
+  const { saveClearanceGridV2 } = await import("./clearance_grid");
+  const modified = step?.modified || knownModified || "";
+  const results = await saveClearanceGridV2([
+    {
+      name: clearanceStepName,
+      modified,
+      fields: {
+        date_completed: cleanDate || null,
+      },
+    },
+  ]);
+
+  const firstResult = results[0];
+  if (firstResult && firstResult.ok === false) {
+    throw new ApiV2Error(
+      firstResult.error || "Could not update LMIS Issue Date.",
+      firstResult.conflict ? 409 : 400
+    );
+  }
+
+  return {
+    date_completed: cleanDate,
+    step: (firstResult?.row as unknown as V2ClearanceStepItem) || step,
+  };
+}

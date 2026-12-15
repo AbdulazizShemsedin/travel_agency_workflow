@@ -16,43 +16,81 @@
           <path d="m9 15 2 2 4-4"/>
         </svg>
       </div>
-      <div>
+      <div class="header-titles">
         <h1>LMIS Contracts</h1>
-        <span class="subtitle">Copy issued records to our system</span>
+        <span class="subtitle">Authenticated extraction to Agency System</span>
       </div>
+      <select id="agency-origin-select" class="origin-pill" title="Travel Agency System environment">
+        <option value="https://travel-agency-workflow-8n47.vercel.app">Production</option>
+        <option value="http://localhost:3000">Local Dev</option>
+      </select>
     </header>
 
     <main class="collector-body">
-      <!-- The result of the automatic scan and copy -->
+      <!-- Authentication Section -->
+      <section id="auth-panel" class="panel-card auth-card" aria-live="polite">
+        <div class="auth-header-row">
+          <div>
+            <div id="auth-badge" class="auth-badge auth-connecting">Connecting to your agency account…</div>
+            <div id="auth-user-line" class="auth-user-line"></div>
+          </div>
+          <button type="button" id="btn-logout" class="btn-link" style="display: none;">Sign out</button>
+        </div>
+
+        <div id="auth-handoff-row" class="auth-actions-row" style="display: none;">
+          <button type="button" id="btn-connect-session" class="btn btn-outline btn-sm">
+            Check Agency Session
+          </button>
+        </div>
+
+        <form id="auth-login-form" class="login-form" style="display: none;" autocomplete="off">
+          <div class="form-row">
+            <label for="login-email" class="field-caption">Agency Email</label>
+            <input type="email" id="login-email" class="collector-input" required placeholder="staff@agency.com" />
+          </div>
+          <div class="form-row">
+            <label for="login-password" class="field-caption">Password</label>
+            <input type="password" id="login-password" class="collector-input" required placeholder="Your agency password" />
+          </div>
+          <button type="submit" id="btn-login-submit" class="btn btn-primary btn-sm">
+            Sign in with Agency Account
+          </button>
+        </form>
+      </section>
+
+      <!-- Active Scan Status -->
       <section id="status-card" class="status-card status-working" role="status" aria-live="polite">
-        <div id="status-title" class="status-title">Reading the table…</div>
+        <div id="status-title" class="status-title">Checking current tab…</div>
         <div id="status-detail" class="status-detail"></div>
       </section>
 
-      <!-- Only for a website that is not yet allowed -->
+      <!-- Site Approval Prompt -->
       <section id="domain-unapproved-box" class="panel-card" style="display: none;">
         <p>
           Allow this website only if it is your LMIS site: <strong id="portal-domain-label"></strong>
         </p>
         <button type="button" id="btn-authorize-domain" class="btn btn-primary">
-          Allow this website and copy
+          Allow this website and scan
         </button>
       </section>
 
-      <button type="button" id="btn-retry" class="btn btn-primary" style="display: none;">
-        Try again
-      </button>
-      <button type="button" id="btn-next-page" class="btn btn-outline" style="display: none;">
-        Add the next page too
-      </button>
+      <!-- Mode Switcher when both Contracts Table and Applicant Detail markers appear -->
+      <div id="mode-switch-bar" class="mode-switch-bar" style="display: none;">
+        <button type="button" id="btn-mode-table" class="btn btn-outline btn-sm">Contracts Table</button>
+        <button type="button" id="btn-mode-detail" class="btn btn-outline btn-sm">Applicant Detail</button>
+      </div>
 
-      <!-- Shown when the page has more than one table -->
+      <!-- Mode A: Grid Picker & Pagination -->
       <section id="grid-picker-section" class="panel-card" style="display: none;">
         <label for="grid-candidate-select" class="field-caption">Wrong table? Pick another</label>
         <select id="grid-candidate-select" class="collector-select"></select>
       </section>
 
-      <!-- Shown only when the columns cannot be recognised -->
+      <button type="button" id="btn-next-page" class="btn btn-outline" style="display: none;">
+        Add the next page too
+      </button>
+
+      <!-- Mode A: Column Mapper -->
       <section id="column-mapper-section" class="panel-card" style="display: none;">
         <div class="mapper-grid">
           <div class="mapper-row">
@@ -88,9 +126,55 @@
         </label>
 
         <button type="button" id="btn-confirm-mapping" class="btn btn-primary">
-          Confirm and copy
+          Confirm Columns &amp; Preview
         </button>
       </section>
+
+      <!-- Extraction Preview Card (Shared for Mode A & Mode B) -->
+      <section id="preview-section" class="panel-card" style="display: none;">
+        <div class="preview-header-row">
+          <span id="preview-mode-badge" class="mode-pill">MODE A • CONTRACTS TABLE</span>
+          <span id="preview-counts" class="preview-counts"></span>
+        </div>
+
+        <div id="preview-warnings" class="warning-list" style="display: none;"></div>
+
+        <!-- Mode A Preview List -->
+        <div id="preview-table-wrap" class="preview-table-wrap" style="display: none;">
+          <table class="preview-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Labor ID</th>
+                <th>Passport</th>
+                <th>Return</th>
+              </tr>
+            </thead>
+            <tbody id="preview-table-body"></tbody>
+          </table>
+        </div>
+
+        <!-- Mode B Detail Summary -->
+        <div id="preview-detail-wrap" class="detail-grid" style="display: none;"></div>
+
+        <!-- Explicit User Transfer Actions -->
+        <div class="transfer-actions">
+          <button type="button" id="btn-send-to-system" class="btn btn-primary">
+            Send to Agency System
+          </button>
+          <button type="button" id="btn-copy-fallback" class="btn btn-outline btn-sm">
+            Copy for Manual Paste
+          </button>
+        </div>
+
+        <a id="link-open-review" href="#" target="_blank" rel="noopener noreferrer" class="review-link" style="display: none;">
+          Open Import Review in Travel Agency System →
+        </a>
+      </section>
+
+      <button type="button" id="btn-retry" class="btn btn-outline btn-sm" style="display: none;">
+        Rescan Page
+      </button>
     </main>
   </div>
 

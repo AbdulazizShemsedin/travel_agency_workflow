@@ -68,7 +68,6 @@ import {
   reopenClearanceStepV2,
   recordPoliceAsharaV2,
   rejectEmbassyStepV2,
-  setLmisStatusV2,
   setTaeshirStatusV2,
   setTaeshirAppointmentV2,
   rescheduleTaeshirAppointmentV2,
@@ -81,11 +80,10 @@ import {
   undoForfeitInjazV2,
   forfeitInjazAndRestartV2,
   unwrapClearanceStepPayload,
-  LMIS_WORKING_STATUSES,
-  LMIS_SELECTABLE_WORKING_STATUSES,
-  LMIS_REJECTION_REASONS,
+  updateLmisIssueDateV2,
   listMyClearanceStepsV2,
 } from "@/lib/api/v2/clearance";
+import { formatReadOnlyLmisStatus, formatReadOnlyLaborId } from "@/lib/lmis/contractsImport";
 import { applyPoliceAsharaUpdateToRows } from "@/lib/api/v2/operational";
 import {
   updateApplicantForLmisV2,
@@ -346,11 +344,6 @@ export function ApplicantFollowUpWorkspace({
     currentStageName === "Cancelled" || String(currentRow?.plc?.status || "").trim() === "Cancelled";
 
   // --- DIALOG STATES ---
-  // LMIS Rejection Dialog
-  const [isLmisRejectOpen, setIsLmisRejectOpen] = React.useState(false);
-  const [selectedLmisReasons, setSelectedLmisReasons] = React.useState<string[]>([]);
-  const [lmisRejectRemark, setLmisRejectRemark] = React.useState("");
-
   // Taeshir Direct Appointment & Injaz ID Form
   const [isTaeshirApptOpen, setIsTaeshirApptOpen] = React.useState(false);
   const [directApptDate, setDirectApptDate] = React.useState("");
@@ -415,6 +408,7 @@ export function ApplicantFollowUpWorkspace({
   const [ticketRemarkVal, setTicketRemarkVal] = React.useState("");
 
   // Editable LMIS Issue Date
+  const [lmisIssueDateVal, setLmisIssueDateVal] = React.useState("");
 
 
   // Te'shir direct editable fields
@@ -505,6 +499,7 @@ export function ApplicantFollowUpWorkspace({
       };
 
       syncStr(currentRow.lmisRemark || currentRow.lms?.remarks, lmisRemarkVal, setLmisRemarkVal);
+      syncDate(currentRow.issueDate || currentRow.lms?.date_completed, lmisIssueDateVal, setLmisIssueDateVal);
       syncStr(currentRow.teshirRemark || currentRow.injaz?.remarks, teshirRemarkVal, setTeshirRemarkVal);
       syncStr(currentRow.embassyRemarks || currentRow.embassy?.remarks, embassyRemarkVal, setEmbassyRemarkVal);
       syncStr(currentRow.ticketRemark || (currentRow.plc as any)?.remarks, ticketRemarkVal, setTicketRemarkVal);
@@ -1358,6 +1353,42 @@ export function ApplicantFollowUpWorkspace({
     }
   };
 
+  const handleSaveLmisIssueDate = async () => {
+    if (!lmsStepName || !canEditLmis) return;
+    const val = lmisIssueDateVal.trim();
+    const currentVal = String(currentRow?.issueDate || currentRow?.lms?.date_completed || "")
+      .split(" ")[0]
+      .trim();
+    if (val === currentVal) return;
+    if (!val && !currentVal) return;
+    try {
+      setSavingField((prev) => ({ ...prev, lmisIssueDate: true }));
+      const result = await updateLmisIssueDateV2(lmsStepName, val, currentRow?.lms?.modified);
+      setCurrentRow((prev) =>
+        prev
+          ? {
+              ...prev,
+              issueDate: result.date_completed,
+              lms: prev.lms
+                ? {
+                    ...prev.lms,
+                    date_completed: result.date_completed || null,
+                    modified: result.step?.modified || prev.lms.modified,
+                  }
+                : prev.lms,
+            }
+          : null
+      );
+      triggerSavedFeedback("lmisIssueDate");
+      toast.success(val ? "LMIS issue date saved" : "LMIS issue date cleared");
+      refreshAll();
+    } catch (err) {
+      toast.error(formatCleanErrorMessage(err));
+    } finally {
+      setSavingField((prev) => ({ ...prev, lmisIssueDate: false }));
+    }
+  };
+
   const handleSaveEmbassyVisaIssueDate = async () => {
     if (!placementName || !canEditEmbassy) return;
     const val = embassyVisaIssueDateVal.trim();
@@ -1844,15 +1875,26 @@ export function ApplicantFollowUpWorkspace({
                         {isKuwait ? "KUWAIT LMIS" : "LMIS"}
                       </h3>
                     </div>
-                    {currentRow.lmisStatus === "ISSUED" ? (
-                      <Badge variant="outline" className="text-[10px] font-bold border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-400 bg-white dark:bg-[#16161d] py-0 h-4.5 px-2">
-                        ISSUED
-                      </Badge>
-                    ) : (
-                      <Badge variant="outline" className="text-[10px] font-bold border-blue-300 text-blue-800 dark:text-blue-300 bg-blue-50/50 py-0 h-4.5 px-2">
-                        {currentRow.lmisStatus || "Pending"}
-                      </Badge>
-                    )}
+                    {(() => {
+                      const headerLmisLabel = formatReadOnlyLmisStatus(currentRow.lmisStatus);
+                      const isHeaderIssued = headerLmisLabel.toUpperCase() === "ISSUED";
+                      const isHeaderAwaiting = headerLmisLabel === "Awaiting LMIS import";
+                      return (
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "text-[10px] font-bold py-0 h-4.5 px-2",
+                            isHeaderIssued
+                              ? "border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-400 bg-white dark:bg-[#16161d]"
+                              : isHeaderAwaiting
+                              ? "border-slate-300 text-slate-600 dark:text-zinc-400 bg-slate-50 dark:bg-[#16161d]"
+                              : "border-blue-300 text-blue-800 dark:text-blue-300 bg-blue-50/50"
+                          )}
+                        >
+                          {headerLmisLabel}
+                        </Badge>
+                      );
+                    })()}
                   </div>
 
                   {/* Card Body - 2-Column Grid */}
@@ -1899,87 +1941,96 @@ export function ApplicantFollowUpWorkspace({
                         </div>
                       )}
 
-                      {/* Field 2: LMIS Status */}
+                      {/* Field 2: LMIS Status (Read-only — governed by bulk LMIS import) */}
                       <div className="space-y-0.5">
                         <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
                           LMIS Status
                         </Label>
-                        {canEditLmis && !isLmisComplete && currentRow.lmisStatus !== "ISSUED" ? (
-                          <Select
-                            value={currentRow.lmisStatus || "IN PROGRESS"}
-                            disabled={!lmisGateResult.allowed}
-                            onChange={async (e) => {
-                              const val = e.target.value;
-                              if (!lmisGateResult.allowed) {
-                                toast.error(lmisGateResult.reason || "LMIS updates are currently blocked.");
-                                return;
-                              }
-                              if (val === "REJECTED") {
-                                setSelectedLmisReasons([]);
-                                setIsLmisRejectOpen(true);
-                                return;
-                              }
-                              if (val === "ISSUED" || val === "Issued") {
-                                toast.error("Manual Issued transition is disabled. Use 'Import Issued Records from LMIS' above the Follow-up table.");
-                                return;
-                              }
-                              try {
-                                if (lmsStepName) {
-                                  await setLmisStatusV2(lmsStepName, val);
-                                }
-                                toast.success(`LMIS status updated to ${val}`);
-                                setCurrentRow((prev) => (prev ? { ...prev, lmisStatus: val } : null));
-                                refreshAll();
-                              } catch (err) {
-                                toast.error(formatCleanErrorMessage(err));
+                        {(() => {
+                          const displayLmisStatus = formatReadOnlyLmisStatus(currentRow.lmisStatus);
+                          const isIssuedStatus =
+                            displayLmisStatus.toUpperCase() === "ISSUED" || isLmisComplete;
+                          const isRejectedStatus = displayLmisStatus.toUpperCase() === "REJECTED";
+                          return (
+                            <div
+                              title="Read-only: updated by 'Import Issued Records from LMIS'"
+                              className={cn(
+                                "h-7 sm:h-7.5 px-2 rounded-md border flex items-center justify-between font-semibold",
+                                isIssuedStatus
+                                  ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500 font-bold"
+                                  : isRejectedStatus
+                                  ? "bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-300 border-rose-300 dark:border-rose-800"
+                                  : "bg-slate-50 dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300"
+                              )}
+                            >
+                              <span className="truncate">
+                                {isIssuedStatus ? "✓ ISSUED" : displayLmisStatus}
+                              </span>
+                              <Lock className="h-3 w-3 text-slate-400 shrink-0" />
+                            </div>
+                          );
+                        })()}
+                      </div>
+
+                      {/* Field 3: LMIS Issue Date (Remains manually editable by authorized users) */}
+                      <div className="space-y-0.5">
+                        <div className="flex items-center justify-between">
+                          <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                            LMIS Issue Date
+                          </Label>
+                          {savingField.lmisIssueDate && (
+                            <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-500 animate-pulse">
+                              <Loader2 className="h-2.5 w-2.5 animate-spin" /> Saving...
+                            </span>
+                          )}
+                          {savedField.lmisIssueDate && (
+                            <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
+                              <Check className="h-3 w-3" /> Saved
+                            </span>
+                          )}
+                        </div>
+                        {canEditLmis && lmsStepName ? (
+                          <Input
+                            type="date"
+                            value={lmisIssueDateVal}
+                            onChange={(e) => setLmisIssueDateVal(e.target.value)}
+                            onBlur={handleSaveLmisIssueDate}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                handleSaveLmisIssueDate();
+                                e.currentTarget.blur();
                               }
                             }}
-                            className="h-7 sm:h-7.5 px-2 text-xs font-bold"
-                          >
-                            {LMIS_SELECTABLE_WORKING_STATUSES.map((st) => (
-                              <option key={st} value={st}>
-                                {st}
-                              </option>
-                            ))}
-                            {currentRow.lmisStatus === "OTHER" && (
-                              <option value="OTHER" disabled>
-                                OTHER
-                              </option>
+                            disabled={savingField.lmisIssueDate}
+                            className={cn(
+                              "h-7 sm:h-7.5 px-2 text-xs font-mono",
+                              savedField.lmisIssueDate &&
+                                "border-emerald-500 ring-1 ring-emerald-500/20 bg-emerald-50/20 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-100"
                             )}
-                          </Select>
+                          />
                         ) : (
-                          <div className={cn(
-                            "h-7 sm:h-7.5 px-2 rounded-md border flex items-center justify-between font-semibold",
-                            currentRow.lmisStatus === "ISSUED" || isLmisComplete
-                              ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-500 font-bold"
-                              : "bg-slate-50 dark:bg-[#16161d] border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200"
-                          )}>
-                            <span>{currentRow.lmisStatus === "ISSUED" || isLmisComplete ? "✓ ISSUED" : (currentRow.lmisStatus || "Pending")}</span>
-                            <Lock className="h-3 w-3 text-slate-400" />
+                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between font-mono text-slate-800 dark:text-zinc-200">
+                            <span className="truncate">
+                              {lmisIssueDateVal || currentRow.issueDate || currentRow.lms?.date_completed || "—"}
+                            </span>
+                            <Lock className="h-3 w-3 text-slate-400 shrink-0" />
                           </div>
                         )}
                       </div>
 
-                      {/* Field 3: LMIS Issue Date (set by the LMIS Contracts import) */}
-                      <div className="space-y-0.5" title="Set by the LMIS Contracts import">
-                        <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
-                          LMIS Issue Date
-                        </Label>
-                        <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono text-slate-800 dark:text-zinc-200">
-                          {currentRow.issueDate || currentRow.lms?.date_completed || "—"}
-                        </div>
-                      </div>
-
-                      {/* Labor ID: filled only by the LMIS Contracts import, never typed */}
+                      {/* Labor ID: Read-only, filled only by the LMIS Contracts import */}
                       <div className="space-y-0.5">
                         <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
                           Labor ID (Office Ref)
                         </Label>
                         <div
-                          title="Filled by 'Import Issued Records from LMIS'"
-                          className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center font-mono font-medium text-slate-800 dark:text-zinc-200"
+                          title="Read-only: filled by 'Import Issued Records from LMIS'"
+                          className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between font-mono font-medium text-slate-700 dark:text-zinc-300"
                         >
-                          {currentRow.laborId || (currentRow.applicant as any)?.labor_id || "—"}
+                          <span className="truncate">
+                            {formatReadOnlyLaborId(currentRow.laborId || (currentRow.applicant as any)?.labor_id)}
+                          </span>
+                          <Lock className="h-3 w-3 text-slate-400 shrink-0" />
                         </div>
                       </div>
 
@@ -2299,21 +2350,6 @@ export function ApplicantFollowUpWorkspace({
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {canEditLmis && (
                       <>
-                        {/* Reject button */}
-                        {lmsStepName && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setSelectedLmisReasons([]);
-                              setIsLmisRejectOpen(true);
-                            }}
-                            className="h-6.5 sm:h-7 px-2 text-xs border-rose-300 text-rose-700 hover:bg-rose-50 font-semibold cursor-pointer"
-                          >
-                            Reject
-                          </Button>
-                        )}
-
                         {/* Undo Step button */}
                         {lmsStepName && (
                           <UndoLastStepButton
@@ -4514,76 +4550,6 @@ export function ApplicantFollowUpWorkspace({
       {/* ============================================================= */}
       {/* OPERATIONAL DIALOGS                                           */}
       {/* ============================================================= */}
-
-      {/* 1. LMIS Rejection Reasons Dialog */}
-      <Dialog open={isLmisRejectOpen} onOpenChange={setIsLmisRejectOpen}>
-        <DialogContent className="max-w-md bg-white dark:bg-[#141419]">
-          <DialogHeader>
-            <DialogTitle className="text-base font-bold text-rose-700 dark:text-rose-400">
-              Select LMIS Rejection Reason(s)
-            </DialogTitle>
-            <DialogDescription className="text-xs text-slate-500">
-              Please select the official reason for rejecting this clearance step.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3 py-2 text-xs">
-            <div className="space-y-2">
-              {LMIS_REJECTION_REASONS.map((reason) => (
-                <label
-                  key={reason}
-                  className="flex items-center gap-2 p-2 rounded-lg border border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-[#1a1a22] cursor-pointer"
-                >
-                  <input
-                    type="checkbox"
-                    checked={selectedLmisReasons.includes(reason)}
-                    onChange={(e) => {
-                      if (e.target.checked) {
-                        setSelectedLmisReasons((prev) => [...prev, reason]);
-                      } else {
-                        setSelectedLmisReasons((prev) => prev.filter((r) => r !== reason));
-                      }
-                    }}
-                    className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
-                  />
-                  <span className="font-medium text-slate-800 dark:text-zinc-200">{reason}</span>
-                </label>
-              ))}
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="ghost" size="sm" onClick={() => setIsLmisRejectOpen(false)} className="text-xs h-8">
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              disabled={selectedLmisReasons.length === 0}
-              onClick={async () => {
-                if (!lmsStepName) return;
-                try {
-                  await setLmisStatusV2(lmsStepName, "REJECTED", selectedLmisReasons);
-                  toast.success("LMIS status set to REJECTED");
-                  setIsLmisRejectOpen(false);
-                  setCurrentRow((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          lmisStatus: "REJECTED",
-                          lmisRejectionReasons: selectedLmisReasons.join(", "),
-                        }
-                      : null
-                  );
-                  refreshAll();
-                } catch (err) {
-                  toast.error(formatCleanErrorMessage(err));
-                }
-              }}
-              className="text-xs h-8 bg-rose-700 hover:bg-rose-800 text-white"
-            >
-              Confirm Rejection
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       {/* 2. Taeshir Direct Appointment & Injaz ID Dialog */}
       <Dialog open={isTaeshirApptOpen} onOpenChange={setIsTaeshirApptOpen}>

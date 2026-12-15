@@ -24,6 +24,12 @@ import {
   Upload,
 } from "lucide-react";
 import { LmisBulkImportModal } from "../LmisBulkImportModal";
+import {
+  formatReadOnlyLmisStatus,
+  formatReadOnlyLaborId,
+  LMIS_EXTENSION_HANDOFF_EVENT,
+  LMIS_EXTENSION_HANDOFF_STORAGE_KEY,
+} from "@/lib/lmis/contractsImport";
 import { OperationalColumn, WorkspaceApplicantRow } from "@/types/workspace";
 import { OperationalTable } from "../OperationalTable";
 import { ExcelSelect, ExcelDateInput } from "../ExcelCellComponents";
@@ -49,7 +55,6 @@ import { cn } from "@/lib/utils";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { sendApplicantToExtension } from "@/lib/extensionBridge";
 import {
-  setLmisStatusV2,
   startClearanceStepV2,
   completeClearanceStepV2,
   recordPoliceAsharaV2,
@@ -63,9 +68,6 @@ import {
   recordWakalaPaymentV2,
   setStepRemarksV2,
   unwrapClearanceStepPayload,
-  LMIS_WORKING_STATUSES,
-  LMIS_SELECTABLE_WORKING_STATUSES,
-  LMIS_REJECTION_REASONS,
 } from "@/lib/api/v2/clearance";
 import {
   updateApplicantForLmisV2,
@@ -839,16 +841,6 @@ export function FollowUpWorkspace({
   const canEditEmbassy = isFollowUpOperator || can("editEmbassy");
   const canEditDeparture = isAdmin || can("manageTicketing");
 
-  // Quick rejection modal state for table inline edit
-  const [tableRejectRow, setTableRejectRow] = React.useState<WorkspaceApplicantRow | null>(null);
-  const [tableRejectReasons, setTableRejectReasons] = React.useState<string[]>([]);
-  const [isSubmittingTableReject, setIsSubmittingTableReject] = React.useState(false);
-
-  // Quick custom status (OTHER) modal state
-  const [tableOtherRow, setTableOtherRow] = React.useState<WorkspaceApplicantRow | null>(null);
-  const [tableOtherStatusText, setTableOtherStatusText] = React.useState<string>("");
-  const [isSubmittingTableOther, setIsSubmittingTableOther] = React.useState(false);
-
   // --- STAGE COMPLETION & VALIDATION MODAL STATE (Cases A, B, C, D) ---
   interface StageModalState {
     open: boolean;
@@ -861,6 +853,42 @@ export function FollowUpWorkspace({
 
   const [stageModalState, setStageModalState] = React.useState<StageModalState | null>(null);
   const [bulkLmisImportOpen, setBulkLmisImportOpen] = React.useState(false);
+  const [extensionPackageText, setExtensionPackageText] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const consumeExtensionHandoff = (explicitPayload?: string) => {
+      let payload = explicitPayload || "";
+      if (!payload) {
+        try {
+          payload = window.sessionStorage.getItem(LMIS_EXTENSION_HANDOFF_STORAGE_KEY) || "";
+        } catch {
+          payload = "";
+        }
+      }
+      if (!payload) return;
+      try {
+        window.sessionStorage.removeItem(LMIS_EXTENSION_HANDOFF_STORAGE_KEY);
+      } catch {
+        // Ignore storage cleanup errors
+      }
+      setExtensionPackageText(payload);
+      setBulkLmisImportOpen(true);
+    };
+
+    consumeExtensionHandoff();
+
+    const onHandoffEvent = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      consumeExtensionHandoff(typeof detail === "string" ? detail : undefined);
+    };
+
+    window.addEventListener(LMIS_EXTENSION_HANDOFF_EVENT, onHandoffEvent);
+    return () => {
+      window.removeEventListener(LMIS_EXTENSION_HANDOFF_EVENT, onHandoffEvent);
+    };
+  }, []);
   const [isSubmittingStageAction, setIsSubmittingStageAction] = React.useState(false);
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
 
@@ -935,74 +963,7 @@ export function FollowUpWorkspace({
       row.embassy,
     ].filter(Boolean) as any[];
 
-  // 1. LMIS Status Inline Save
-  const handleSaveLmisStatus = async (row: WorkspaceApplicantRow, newStatus: string) => {
-    const isKuwait = (row.destinationCountry || "").toLowerCase().includes("kuwait");
-    const stepName =
-      row.lms?.name ||
-      row.clearanceStepName ||
-      (row as any).siblingSteps?.find(
-        (s: any) =>
-          s.step_type?.toLowerCase().includes("lmis") ||
-          s.step_type?.toLowerCase().includes("lms")
-      )?.name;
-
-    if (!stepName) {
-      toast.error(`Cannot update LMIS status: ${missingStepReason(row, "LMIS")}`);
-      return;
-    }
-
-    const gate = checkClearanceOperationGate({
-      action: newStatus === "ISSUED" ? "complete" : "update",
-      stepType: isKuwait ? "Kuwait LMIS" : "LMIS Clearance",
-      destinationCountry: row.destinationCountry,
-      placement: row.plc,
-      applicant: row.applicant,
-      step: row.lms,
-      allSteps: collectRowSteps(row),
-      authUser,
-    });
-    if (!gate.allowed) {
-      toast.error("Action Blocked", { description: gate.reason });
-      return;
-    }
-
-    if (row.lmisStatus === "ISSUED") {
-      toast.error("An issued LMIS clearance step is finalized and cannot be relabelled.");
-      return;
-    }
-
-    if (newStatus === "REJECTED") {
-      setTableRejectRow(row);
-      setTableRejectReasons([]);
-      return;
-    }
-
-    if (newStatus === "OTHER") {
-      setTableOtherRow(row);
-      setTableOtherStatusText("");
-      return;
-    }
-
-    if (newStatus === "ISSUED" || newStatus === "Issued") {
-      toast.error("Manual Issued transition disabled", {
-        description:
-          "LMIS status Issued can only be assigned via 'Import Issued Records from LMIS' above the table.",
-      });
-      return;
-    }
-
-    // Working statuses update (IN PROGRESS, PULLED, CHECKED, etc.)
-    try {
-      await setLmisStatusV2(stepName, newStatus);
-      await handleMutationSuccess(`LMIS status updated to ${newStatus}`);
-    } catch (err) {
-      toast.error(formatCleanErrorMessage(err));
-      throw err;
-    }
-  };
-
-  // 2. Te'shir / Telesign Inline Save
+  // 1. Te'shir / Telesign Inline Save (LMIS status is read-only and governed by bulk import)
   const handleSaveTeshirStatus = async (row: WorkspaceApplicantRow, newStatus: string) => {
     const isKuwait = (row.destinationCountry || "").toLowerCase().includes("kuwait");
     const stepName =
@@ -1756,18 +1717,6 @@ export function FollowUpWorkspace({
     { value: "Paid", label: "PAID", badgeClass: "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-300" },
   ], []);
 
-  // Options for LMIS working status select dropdown (excluding ISSUED — governed by bulk import)
-  const lmisOptions = React.useMemo(() => {
-    return LMIS_SELECTABLE_WORKING_STATUSES.map((st) => ({
-      value: st,
-      label: st,
-      badgeClass:
-        st === "REJECTED"
-          ? "bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950 dark:text-rose-300"
-          : "bg-slate-100 text-slate-800 border-slate-200 dark:bg-zinc-800 dark:text-zinc-200",
-    }));
-  }, []);
-
   const saudiTaeshirOptions = React.useMemo(() => [
     { value: "INFORMED", label: "INFORMED", badgeClass: "bg-blue-100 text-blue-800 border-blue-300 dark:bg-blue-950 dark:text-blue-300" },
     { value: "RECEIVED", label: "RECEIVED", badgeClass: "bg-purple-100 text-purple-800 border-purple-300 dark:bg-purple-950 dark:text-purple-300" },
@@ -1916,52 +1865,36 @@ export function FollowUpWorkspace({
         </span>
       ),
     },
-    // 7. LMIS Status
+    // 7. LMIS Status (Read-only — updated via Import Issued Records from LMIS)
     {
       id: "lmisStatus",
       header: isKuwaitCorridor ? "KUWAIT LMIS" : "LMIS STATUS",
       accessorKey: "lmisStatus",
-      width: "85px",
+      width: "120px",
+      isReadOnly: true,
       cell: (row) => {
-        const currentVal = row.lmisStatus || "Pending";
-        const isIssued = currentVal === "ISSUED" || currentVal === "Issued";
-        if (isIssued) {
-          return (
-            <Badge
-              variant="outline"
-              className="text-[9.5px] py-0 px-1.5 font-semibold bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-300"
-              title="LMIS status Issued (read-only)"
-            >
-              ISSUED
-            </Badge>
-          );
-        }
-        const rowKuwait = isKuwaitCountry(row.destinationCountry);
-        const lmisGate = checkClearanceOperationGate({
-          action: "update",
-          stepType: rowKuwait ? "Kuwait LMIS" : "LMIS Clearance",
-          destinationCountry: row.destinationCountry,
-          placement: row.plc,
-          applicant: row.applicant,
-          step: row.lms,
-          allSteps: collectRowSteps(row),
-          authUser,
-        });
+        const displayLabel = formatReadOnlyLmisStatus(row.lmisStatus);
+        const upper = displayLabel.toUpperCase();
+        const isIssued = upper === "ISSUED";
+        const isRejected = upper === "REJECTED";
+        const isAwaiting = displayLabel === "Awaiting LMIS import";
         return (
-          <div onClick={(e) => e.stopPropagation()}>
-            <ExcelSelect
-              value={currentVal}
-              options={
-                currentVal === "OTHER"
-                  ? [...lmisOptions, { value: "OTHER", label: "OTHER", disabled: true }]
-                  : lmisOptions
-              }
-              onSave={(newVal) => handleSaveLmisStatus(row, newVal)}
-              disabled={!canEditLmis || !lmisGate.allowed}
-              ariaLabel="LMIS Working Status"
-              className="text-[10px]"
-            />
-          </div>
+          <Badge
+            variant="outline"
+            className={cn(
+              "text-[9.5px] py-0 px-1.5 font-semibold whitespace-nowrap",
+              isIssued
+                ? "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-300"
+                : isRejected
+                ? "bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950 dark:text-rose-300"
+                : isAwaiting
+                ? "bg-slate-100 text-slate-500 border-slate-200 dark:bg-zinc-800/80 dark:text-zinc-400 dark:border-zinc-700"
+                : "bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800"
+            )}
+            title="LMIS status is read-only and updated via 'Import Issued Records from LMIS'"
+          >
+            {displayLabel}
+          </Badge>
         );
       },
     },
@@ -2262,8 +2195,18 @@ export function FollowUpWorkspace({
       {/* LEVEL 1: Compact Main Follow-up Table */}
       <LmisBulkImportModal
         open={bulkLmisImportOpen}
-        onOpenChange={setBulkLmisImportOpen}
-        onImportCompleted={onRefresh}
+        onOpenChange={(open) => {
+          setBulkLmisImportOpen(open);
+          if (!open && extensionPackageText) {
+            setExtensionPackageText(null);
+          }
+        }}
+        initialPackageText={extensionPackageText}
+        onInitialPackageConsumed={() => setExtensionPackageText(null)}
+        onImportCompleted={() => {
+          setExtensionPackageText(null);
+          onRefresh?.();
+        }}
       />
       <div data-tour="followup-workspace-table">
         <OperationalTable
@@ -2283,157 +2226,6 @@ export function FollowUpWorkspace({
           extraHeaderActions={extraHeaderControls}
         />
       </div>
-
-      {/* Quick In-Table LMIS Rejection Reasons Dialog */}
-      <Dialog
-        open={Boolean(tableRejectRow)}
-        onOpenChange={(open) => !open && setTableRejectRow(null)}
-      >
-        <DialogContent className="max-w-md bg-white dark:bg-[#141419]">
-          <DialogHeader>
-            <DialogTitle className="text-base font-bold text-rose-700 dark:text-rose-400">
-              Select LMIS Rejection Reason(s)
-            </DialogTitle>
-            <DialogDescription className="text-xs text-slate-500">
-              Candidate: <strong className="uppercase">{tableRejectRow?.fullName}</strong>. Please select the official reason for rejecting this clearance step.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-2 py-2 text-xs">
-            {LMIS_REJECTION_REASONS.map((reason) => (
-              <label
-                key={reason}
-                className="flex items-center gap-2 p-2 rounded-lg border border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-[#1a1a22] cursor-pointer"
-              >
-                <input
-                  type="checkbox"
-                  checked={tableRejectReasons.includes(reason)}
-                  onChange={(e) => {
-                    if (e.target.checked) {
-                      setTableRejectReasons((prev) => [...prev, reason]);
-                    } else {
-                      setTableRejectReasons((prev) => prev.filter((r) => r !== reason));
-                    }
-                  }}
-                  className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
-                />
-                <span className="font-medium text-slate-800 dark:text-zinc-200">{reason}</span>
-              </label>
-            ))}
-          </div>
-
-          <DialogFooter>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setTableRejectRow(null)}
-              className="text-xs h-8"
-            >
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              disabled={tableRejectReasons.length === 0 || isSubmittingTableReject}
-              onClick={async () => {
-                if (!tableRejectRow) return;
-                const stepName =
-                  tableRejectRow.lms?.name ||
-                  tableRejectRow.clearanceStepName ||
-                  (tableRejectRow as any).siblingSteps?.find(
-                    (s: any) =>
-                      s.step_type?.toLowerCase().includes("lmis") ||
-                      s.step_type?.toLowerCase().includes("lms")
-                  )?.name;
-                if (!stepName) return;
-                try {
-                  setIsSubmittingTableReject(true);
-                  await setLmisStatusV2(stepName, "REJECTED", tableRejectReasons);
-                  await handleMutationSuccess(`LMIS clearance rejected for ${tableRejectRow.fullName}`);
-                  setTableRejectRow(null);
-                } catch (err) {
-                  toast.error(formatCleanErrorMessage(err));
-                } finally {
-                  setIsSubmittingTableReject(false);
-                }
-              }}
-              className="text-xs h-8 bg-rose-700 hover:bg-rose-800 text-white"
-            >
-              {isSubmittingTableReject ? "Saving..." : "Confirm Rejection"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Quick In-Table LMIS Custom Status (OTHER) Dialog */}
-      <Dialog
-        open={Boolean(tableOtherRow)}
-        onOpenChange={(open) => !open && setTableOtherRow(null)}
-      >
-        <DialogContent className="max-w-md bg-white dark:bg-[#141419]">
-          <DialogHeader>
-            <DialogTitle className="text-base font-bold text-slate-900 dark:text-white">
-              Specify Custom LMIS Status
-            </DialogTitle>
-            <DialogDescription className="text-xs text-slate-500">
-              Candidate: <strong className="uppercase">{tableOtherRow?.fullName}</strong>. Enter the specific status description (up to 140 characters).
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="py-2 text-xs space-y-2">
-            <input
-              type="text"
-              maxLength={140}
-              value={tableOtherStatusText}
-              onChange={(e) => setTableOtherStatusText(e.target.value)}
-              placeholder="e.g. Awaiting biometric re-capture..."
-              className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#1a1a22] text-slate-900 dark:text-white"
-            />
-            <div className="text-right text-[10px] text-slate-400">
-              {tableOtherStatusText.length}/140 characters
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setTableOtherRow(null)}
-              className="text-xs h-8"
-            >
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              disabled={!tableOtherStatusText.trim() || isSubmittingTableOther}
-              onClick={async () => {
-                if (!tableOtherRow) return;
-                const stepName =
-                  tableOtherRow.lms?.name ||
-                  tableOtherRow.clearanceStepName ||
-                  (tableOtherRow as any).siblingSteps?.find(
-                    (s: any) =>
-                      s.step_type?.toLowerCase().includes("lmis") ||
-                      s.step_type?.toLowerCase().includes("lms")
-                  )?.name;
-                if (!stepName) return;
-                try {
-                  setIsSubmittingTableOther(true);
-                  await setLmisStatusV2(stepName, "OTHER", undefined, undefined, undefined, tableOtherStatusText.trim());
-                  await handleMutationSuccess(`LMIS custom status set for ${tableOtherRow.fullName}`);
-                  setTableOtherRow(null);
-                } catch (err) {
-                  toast.error(formatCleanErrorMessage(err));
-                } finally {
-                  setIsSubmittingTableOther(false);
-                }
-              }}
-              className="text-xs h-8 bg-emerald-800 hover:bg-emerald-900 text-white"
-            >
-              {isSubmittingTableOther ? "Saving..." : "Save Custom Status"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       {/* Comprehensive Stage Completion & Validation Modal (Case A, B, C, D) */}
       <Dialog
@@ -2518,7 +2310,7 @@ export function FollowUpWorkspace({
                           <div>
                             <span className="text-slate-500 dark:text-zinc-400 block text-[10.5px]">Labor / Reference ID:</span>
                             <span className="font-mono font-bold text-slate-900 dark:text-white">
-                              {stageModalState.validation.fieldValues.laborId || "—"}
+                              {formatReadOnlyLaborId(stageModalState.validation.fieldValues.laborId)}
                             </span>
                           </div>
                           <div>
@@ -2757,7 +2549,7 @@ export function FollowUpWorkspace({
                             Labor ID / Reference No
                           </Label>
                           <div className="h-8 px-3 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center text-xs font-mono text-slate-800 dark:text-zinc-200">
-                            {stageModalState.row.laborId || (stageModalState.row.applicant as any)?.labor_id || "—"}
+                            {formatReadOnlyLaborId(stageModalState.row.laborId || (stageModalState.row.applicant as any)?.labor_id)}
                           </div>
                           <p className="text-[10px] text-slate-400 mt-0.5">
                             Filled only by &apos;Import Issued Records from LMIS&apos;.

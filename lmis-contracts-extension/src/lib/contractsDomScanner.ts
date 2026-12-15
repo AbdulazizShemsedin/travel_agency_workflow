@@ -45,6 +45,7 @@ export interface ContractsPageScanOutput {
 
 export interface ContractsExportPackage {
   source: "ethiopian_lmis_contracts";
+  source_mode?: "contracts_table" | "applicant_detail";
   format_version: 1;
   /** New for every copy; the server answers a repeated batch with its first result. */
   batch_id: string;
@@ -637,6 +638,7 @@ export function buildContractsExportPackage(params: {
 }): ContractsExportPackage {
   return {
     source: "ethiopian_lmis_contracts",
+    source_mode: "contracts_table",
     format_version: 1,
     batch_id: `lmis-${crypto.randomUUID()}`,
     extracted_at: new Date().toISOString(),

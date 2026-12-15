@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Ethio-LMIS Contracts Collector",
-  "version": "1.0.0",
-  "description": "Extracts issued contract records from approved Ethiopian LMIS portals for bulk agency import.",
+  "version": "1.1.0",
+  "description": "Authenticated extraction from Ethiopian LMIS Contracts tables or Applicant Detail pages for Travel Agency import review.",
   "icons": {
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",
@@ -35,7 +35,10 @@
     "https://molsa.gov.et/*",
     "https://*.molsa.gov.et/*",
     "https://mols.gov.et/*",
-    "https://*.mols.gov.et/*"
+    "https://*.mols.gov.et/*",
+    "https://travel-agency-workflow-8n47.vercel.app/*",
+    "http://localhost:3000/*",
+    "http://127.0.0.1:3000/*"
   ],
   "optional_host_permissions": [
     "https://*/*",

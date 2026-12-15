@@ -3,8 +3,16 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-import { parseLmisContractsInput } from "../src/lib/lmis/contractsImport";
-import { getLmisImportV2, importLmisContractsV2, listLmisImportsV2 } from "../src/lib/api/v2/lmisImport";
+import {
+  parseLmisContractsInput,
+  formatReadOnlyLmisStatus,
+  formatReadOnlyLaborId,
+} from "../src/lib/lmis/contractsImport";
+import {
+  getLmisImportV2,
+  importLmisContractsV2,
+  listLmisImportsV2,
+} from "../src/lib/api/v2/lmisImport";
 import {
   isAuthorizedPortalDomain,
   extractPortalHostname,
@@ -18,6 +26,17 @@ import {
   buildContractsCsvString,
   stepContractsGridPage,
 } from "../lmis-contracts-extension/src/lib/contractsDomScanner";
+import { scanPageForApplicantDetail } from "../lmis-contracts-extension/src/lib/applicantDetailScanner";
+import {
+  buildUnifiedContractsPackage,
+  buildUnifiedDetailPackage,
+  sendPackageToAgencyImportPage,
+} from "../lmis-contracts-extension/src/lib/agencyClient";
+import {
+  detectExistingSession,
+  signInExtensionWithCredentials,
+  signOutExtensionSession,
+} from "../lmis-contracts-extension/src/lib/extensionAuth";
 
 // Minimal lightweight DOM mock supporting querySelector/querySelectorAll/closest/attributes/textContent
 interface MockAttrs {
@@ -73,6 +92,14 @@ class MockElement {
     return idx > 0 ? this.parentElement.children[idx - 1] : null;
   }
 
+  get nextElementSibling(): MockElement | null {
+    if (!this.parentElement) return null;
+    const idx = this.parentElement.children.indexOf(this);
+    return idx >= 0 && idx + 1 < this.parentElement.children.length
+      ? this.parentElement.children[idx + 1]
+      : null;
+  }
+
   getAttribute(name: string): string | null {
     return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
   }
@@ -84,6 +111,7 @@ class MockElement {
   matchesSingle(selector: string): boolean {
     const s = selector.trim();
     if (!s) return false;
+    if (s === "*") return true;
     if (s.startsWith(":scope > ")) {
       return this.matchesSingle(s.slice(":scope > ".length));
     }
@@ -568,21 +596,428 @@ describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
     );
 
     assert.ok(followUpSrc.includes("Import Issued Records from LMIS"));
-    assert.ok(followUpSrc.includes("LMIS_SELECTABLE_WORKING_STATUSES"));
-    assert.ok(appFollowUpSrc.includes("LMIS_SELECTABLE_WORKING_STATUSES"));
+    assert.equal(followUpSrc.includes("LMIS_SELECTABLE_WORKING_STATUSES"), false);
+    assert.equal(followUpSrc.includes("setLmisStatusV2"), false);
+    assert.equal(appFollowUpSrc.includes("LMIS_SELECTABLE_WORKING_STATUSES"), false);
+    assert.equal(appFollowUpSrc.includes("setLmisStatusV2"), false);
     assert.equal(appFollowUpSrc.includes("isLmisFinishOpen"), false);
+    assert.equal(appFollowUpSrc.includes("isLmisRejectOpen"), false);
+    assert.ok(appFollowUpSrc.includes("handleSaveLmisIssueDate"));
+    assert.ok(appFollowUpSrc.includes("updateLmisIssueDateV2"));
 
-    // New extension isolation & branding checks
+    // Read-only fallback labels
+    assert.equal(formatReadOnlyLmisStatus(""), "Awaiting LMIS import");
+    assert.equal(formatReadOnlyLmisStatus("Pending"), "Awaiting LMIS import");
+    assert.equal(formatReadOnlyLmisStatus("Issued"), "ISSUED");
+    assert.equal(formatReadOnlyLaborId(""), "Not yet available");
+    assert.equal(formatReadOnlyLaborId("EF1400999"), "EF1400999");
+
+    // New extension isolation, branding & host-permission checks (normal session auth, no cookies/externally_connectable)
     const manifestJson = JSON.parse(manifestSrc);
     assert.equal(manifestJson.name, "Ethio-LMIS Contracts Collector");
     assert.equal(manifestSrc.includes("<all_urls>"), false);
     assert.equal(Boolean(manifestJson.content_scripts), false);
     assert.equal(Boolean(manifestJson.externally_connectable), false);
+    assert.equal(manifestJson.permissions.includes("cookies"), false);
+    assert.ok(
+      manifestJson.host_permissions.includes("https://travel-agency-workflow-8n47.vercel.app/*")
+    );
     assert.equal(collectorPopupSrc.includes("Autofill"), false);
     assert.equal(collectorPopupSrc.includes("Selected Applicant"), false);
 
     // Old extension stays separate and untouched
     assert.equal(JSON.parse(oldManifestSrc).name, "Travel Agency Assistant");
     assert.equal(oldPopupSrc.includes("LMIS Contracts"), false);
+  });
+});
+
+function buildApplicantDetailMockDoc(opts: {
+  issuedMode: "completed" | "pending" | "unknown" | "conflicting";
+  includePassport?: boolean;
+  includeExplicitLaborId?: boolean;
+}) {
+  const doc = {
+    location: { href: "https://lmis.gov.et/applicant/1654982" },
+    title: "Ethiopian LMIS — Applicant Process Timeline",
+    body: el("body", {}, [
+      el("aside", {}, [
+        el("h1", {}, ["SELAMAWIT BEKELE WORKU"]),
+        el("p", {}, ["1654982"]),
+        el("dl", {}, [
+          ...(opts.includeExplicitLaborId
+            ? [
+                el("div", {}, [
+                  el("dt", {}, ["Labor ID"]),
+                  el("dd", {}, ["EF14009876"]),
+                ]),
+              ]
+            : []),
+          ...(opts.includePassport !== false
+            ? [
+                el("div", {}, [
+                  el("dt", {}, ["Passport No"]),
+                  el("dd", {}, ["EQ7788990"]),
+                ]),
+              ]
+            : []),
+          el("div", {}, [el("dt", {}, ["Job Position"]), el("dd", {}, ["House Maid"])]),
+          el("div", {}, [el("dt", {}, ["Gender"]), el("dd", {}, ["Female"])]),
+          el("div", {}, [el("dt", {}, ["Phone"]), el("dd", {}, ["+251-911-000-112"])]),
+          el("div", {}, [el("dt", {}, ["Date of Birth"]), el("dd", {}, ["2000-04-12"])]),
+          el("div", {}, [el("dt", {}, ["Medical"]), el("dd", {}, ["FIT"])]),
+        ]),
+      ]),
+      el("section", {}, [
+        el("h2", {}, ["Process Timeline"]),
+        el("div", {}, ["Employment Contract"]),
+        el("div", {}, ["Contract Information"]),
+        el("div", {}, ["Flight Ticket"]),
+        el("div", {}, ["Documents"]),
+        el("div", {}, ["Payment"]),
+      ]),
+      el("aside", { "aria-label": "Process Timeline" }, [
+        el("ol", {}, [
+          el("li", { "data-status": "completed", "aria-checked": "true" }, [
+            el("p", {}, ["Submitted on"]),
+            el("p", {}, ["2026-11-28"]),
+          ]),
+          el("li", { "data-status": "completed", "aria-checked": "true" }, [
+            el("p", {}, ["Payment Verified on"]),
+            el("p", {}, ["2026-12-01"]),
+          ]),
+          el("li", { "data-status": "completed", "aria-checked": "true" }, [
+            el("p", {}, ["Checked on"]),
+            el("p", {}, ["2026-12-03"]),
+          ]),
+          el("li", { "data-status": "completed", "aria-checked": "true" }, [
+            el("p", {}, ["Verified on"]),
+            el("p", {}, ["2026-12-05"]),
+          ]),
+          opts.issuedMode === "completed"
+            ? el("li", { "data-milestone": "issued-on", "data-status": "completed", "aria-checked": "true" }, [
+                el("span", {}, ["✓"]),
+                el("p", {}, ["Issued on"]),
+                el("p", {}, ["2026-12-10"]),
+              ])
+            : opts.issuedMode === "pending"
+            ? el("li", { "data-milestone": "issued-on", "data-status": "pending", "aria-checked": "false" }, [
+                el("p", {}, ["Issued on"]),
+                el("p", {}, ["Pending"]),
+              ])
+            : opts.issuedMode === "conflicting"
+            ? el("li", { "data-milestone": "issued-on", "data-status": "completed" }, [
+                el("p", {}, ["Issued on"]),
+                el("p", {}, ["Pending 2026-12-10"]),
+              ])
+            : el("li", { "data-milestone": "issued-on" }, [
+                el("p", {}, ["Issued on"]),
+                el("p", {}, ["Status unavailable"]),
+              ]),
+          el("li", { "data-status": "pending", "aria-checked": "false" }, [
+            el("p", {}, ["Departed on"]),
+            el("p", {}, ["Pending"]),
+          ]),
+        ]),
+      ]),
+    ]),
+  };
+  return doc as unknown as Document;
+}
+
+describe("Mode B applicant detail recognition, unified packages & extension auth", () => {
+  test("detects Issued on completed state, extracts minimal safe fields, and ignores unlabeled ref as Labor ID", () => {
+    const completedScan = scanPageForApplicantDetail(
+      buildApplicantDetailMockDoc({
+        issuedMode: "completed",
+        includePassport: true,
+        includeExplicitLaborId: false,
+      })
+    );
+    assert.equal(completedScan.isApplicantDetailPage, true);
+    assert.equal(completedScan.issuedMilestoneState, "completed");
+    assert.equal(completedScan.issuedDate, "2026-12-10");
+    assert.equal(completedScan.applicant.fullName, "SELAMAWIT BEKELE WORKU");
+    assert.equal(completedScan.applicant.passportNumber, "EQ7788990");
+    assert.equal(completedScan.applicant.jobPosition, "House Maid");
+    assert.equal(completedScan.applicant.laborId, "");
+    assert.equal(completedScan.applicant.unclassifiedReference, "1654982");
+    assert.equal(completedScan.needsAdditionalVerification, false);
+    assert.equal("phone" in (completedScan.applicant as any), false);
+    assert.equal("gender" in (completedScan.applicant as any), false);
+  });
+
+  test("marks pending, unknown, and conflicting Issued on states conservatively and never falsely emits Issued", () => {
+    const pendingScan = scanPageForApplicantDetail(
+      buildApplicantDetailMockDoc({ issuedMode: "pending", includeExplicitLaborId: true })
+    );
+    assert.equal(pendingScan.issuedMilestoneState, "pending");
+    assert.equal(pendingScan.applicant.laborId, "EF14009876");
+
+    const unknownScan = scanPageForApplicantDetail(
+      buildApplicantDetailMockDoc({ issuedMode: "unknown" })
+    );
+    assert.equal(unknownScan.issuedMilestoneState, "unknown");
+
+    const conflictScan = scanPageForApplicantDetail(
+      buildApplicantDetailMockDoc({ issuedMode: "conflicting" })
+    );
+    assert.equal(conflictScan.issuedMilestoneState, "unknown");
+
+    const noIdScan = scanPageForApplicantDetail(
+      buildApplicantDetailMockDoc({
+        issuedMode: "completed",
+        includePassport: false,
+        includeExplicitLaborId: false,
+      })
+    );
+    assert.equal(noIdScan.needsAdditionalVerification, true);
+    assert.equal(noIdScan.applicant.laborId, "");
+    assert.equal(noIdScan.applicant.passportNumber, "");
+    assert.equal(noIdScan.applicant.unclassifiedReference, "1654982");
+
+    // Package builder refuses to include non-completed Issued records
+    const blockedPkg = buildUnifiedDetailPackage({
+      sourceHost: "lmis.gov.et",
+      scan: pendingScan,
+    });
+    assert.equal(blockedPkg.source_mode, "applicant_detail");
+    assert.equal(blockedPkg.records.length, 0);
+  });
+
+  test("parseLmisContractsInput supports unified applicant_detail package and rejects unconfirmed detail imports", () => {
+    const completedScan = scanPageForApplicantDetail(
+      buildApplicantDetailMockDoc({
+        issuedMode: "completed",
+        includePassport: true,
+        includeExplicitLaborId: true,
+      })
+    );
+    const detailPkg = buildUnifiedDetailPackage({
+      sourceHost: "lmis.gov.et",
+      scan: completedScan,
+    });
+    const parsed = parseLmisContractsInput(JSON.stringify(detailPkg));
+    assert.equal(parsed.parseErrors.length, 0);
+    assert.equal(parsed.sourceMode, "applicant_detail");
+    assert.equal(parsed.rows.length, 1);
+    assert.equal(parsed.rows[0].passport_number, "EQ7788990");
+    assert.equal(parsed.rows[0].labor_id, "EF14009876");
+    assert.equal(parsed.rows[0].issued_date, "2026-12-10");
+
+    const rejectedDetail = parseLmisContractsInput(
+      JSON.stringify({
+        ...detailPkg,
+        source_evidence: { issued_milestone_state: "pending" },
+      })
+    );
+    assert.ok(rejectedDetail.parseErrors.length > 0);
+    assert.equal(rejectedDetail.rows.length, 0);
+
+    // Contracts wrapper preserves contracts_table source_mode
+    const contractsPkg = buildUnifiedContractsPackage({
+      sourceHost: "lmis.gov.et",
+      sourceUrl: "https://lmis.gov.et/contracts",
+      mappingMode: "auto",
+      records: [
+        {
+          line: 1,
+          labor_name: "TEST",
+          labor_id: "EF1",
+          job_position: "House Maid",
+          passport_no: "EP1",
+          return_status: "",
+        },
+      ],
+    });
+    assert.equal(contractsPkg.source_mode, "contracts_table");
+    assert.equal(contractsPkg.records[0].passport_number, "EP1");
+  });
+
+  test("reuses active agency session automatically, authenticates via /api/method/login, and logs out via /api/method/logout", async () => {
+    const calls: Array<{ url: string; method: string; credentials?: string; csrf?: string; body?: any }> = [];
+    let isLoggedIn = true;
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: any, init?: any) => {
+      const urlStr = String(url);
+      const method = String(init?.method || "GET");
+      const headers = (init?.headers || {}) as Record<string, string>;
+      const body = init?.body ? JSON.parse(init.body) : undefined;
+      calls.push({
+        url: urlStr,
+        method,
+        credentials: init?.credentials,
+        csrf: headers["X-Frappe-CSRF-Token"],
+        body,
+      });
+
+      if (urlStr.includes("op=get_current_user")) {
+        return new Response(
+          JSON.stringify(
+            isLoggedIn
+              ? {
+                  message: {
+                    user: "lmis@agency.com",
+                    full_name: "LMIS Officer",
+                    roles: ["LMIS Officer"],
+                  },
+                }
+              : {}
+          ),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+
+      if (urlStr.includes("op=get_csrf_token")) {
+        return new Response(
+          JSON.stringify({ message: { csrf_token: "csrf_session_token" } }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+
+      if (urlStr.endsWith("/api/method/login")) {
+        if (body?.usr === "lmis@agency.com" && body?.pwd === "valid-pass") {
+          isLoggedIn = true;
+          return new Response(JSON.stringify({ message: "Logged In" }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({ message: "Invalid login credentials" }),
+          { status: 401 }
+        );
+      }
+
+      if (urlStr.endsWith("/api/method/logout")) {
+        isLoggedIn = false;
+        return new Response(JSON.stringify({ message: "Logged out" }), { status: 200 });
+      }
+
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      // 1. Existing active browser session is reused automatically without password entry
+      const autoDetected = await detectExistingSession("https://travel-agency-workflow-8n47.vercel.app");
+      assert.equal(autoDetected.state, "authenticated");
+      assert.equal(autoDetected.reusedExistingSession, true);
+      assert.equal(autoDetected.session?.user.email, "lmis@agency.com");
+      assert.equal(calls[0].credentials, "include");
+
+      // 2. Logout clears session with X-Frappe-CSRF-Token
+      await signOutExtensionSession(autoDetected.session);
+      const logoutCall = calls.find((c) => c.url.endsWith("/api/method/logout"));
+      assert.ok(logoutCall);
+      assert.equal(logoutCall?.csrf, "csrf_session_token");
+
+      // 3. When Guest, prompts for normal login and rejects invalid credentials honestly
+      const guestCheck = await detectExistingSession("https://travel-agency-workflow-8n47.vercel.app");
+      assert.equal(guestCheck.state, "sign_in_required");
+
+      const badLogin = await signInExtensionWithCredentials({
+        agencyOrigin: "https://travel-agency-workflow-8n47.vercel.app",
+        email: "lmis@agency.com",
+        password: "wrong-password",
+      });
+      assert.equal(badLogin.state, "sign_in_required");
+      assert.equal(badLogin.session, null);
+
+      // 4. Valid staff credentials authenticate via /api/method/login and verify get_current_user
+      const goodLogin = await signInExtensionWithCredentials({
+        agencyOrigin: "https://travel-agency-workflow-8n47.vercel.app",
+        email: "lmis@agency.com",
+        password: "valid-pass",
+      });
+      assert.equal(goodLogin.state, "authenticated");
+      assert.equal(goodLogin.session?.user.email, "lmis@agency.com");
+      const loginCall = calls.findLast((c) => c.url.endsWith("/api/method/login"));
+      assert.deepEqual(loginCall?.body, { usr: "lmis@agency.com", pwd: "valid-pass" });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("tab handoff blocks non-completed Mode B packages and dry_run -> confirm preserves identical batch records", async () => {
+    const pendingScan = scanPageForApplicantDetail(
+      buildApplicantDetailMockDoc({
+        issuedMode: "pending",
+        includePassport: true,
+        includeExplicitLaborId: true,
+      })
+    );
+    const pendingPkg = buildUnifiedDetailPackage({
+      sourceHost: "lmis.gov.et",
+      scan: pendingScan,
+    });
+
+    const blockedTransfer = await sendPackageToAgencyImportPage({
+      session: {
+        agencyOrigin: "https://travel-agency-workflow-8n47.vercel.app",
+        user: { email: "lmis@agency.com", fullName: "LMIS Officer", roles: ["LMIS Officer"] },
+      },
+      pkg: pendingPkg,
+    });
+    assert.equal(blockedTransfer.ok, false);
+
+    // Dry-run preview followed by confirmation uses import_lmis_contracts identically without persistent draft ops
+    const calls: Array<{ url: string; body: any }> = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: any, init?: any) => {
+      const body = init?.body ? JSON.parse(init.body) : undefined;
+      if (String(url).includes("clearance")) calls.push({ url: String(url), body });
+      const message = body?.op
+        ? {
+            import: body?.dry_run ? null : "LMI-99",
+            batch_id: body.batch_id,
+            dry_run: Boolean(body.dry_run),
+            complete: true,
+            replayed: false,
+            summary: { total: 1, changed: 1, already_changed: 0, not_found: 0, needs_attention: 0 },
+            rows: [],
+          }
+        : { csrf_token: "t" };
+      return new Response(JSON.stringify({ message }), {
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const batchId = "lmis-test-batch-1";
+      await importLmisContractsV2({
+        batchId,
+        sourceMode: "applicant_detail",
+        records: [
+          {
+            labor_name: "SELAMAWIT BEKELE WORKU",
+            labor_id: "EF14009876",
+            job_position: "House Maid",
+            passport_number: "EQ7788990",
+            issued_date: "2026-12-10",
+          },
+        ],
+        dryRun: true,
+      });
+      await importLmisContractsV2({
+        batchId,
+        sourceMode: "applicant_detail",
+        records: [
+          {
+            labor_name: "SELAMAWIT BEKELE WORKU",
+            labor_id: "EF14009876",
+            job_position: "House Maid",
+            passport_number: "EQ7788990",
+            issued_date: "2026-12-10",
+          },
+        ],
+        dryRun: false,
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].body.dry_run, 1);
+    assert.equal("dry_run" in calls[1].body, false);
+    assert.equal("source_mode" in calls[0].body, false);
+    assert.deepEqual(calls[0].body.records, calls[1].body.records);
+    assert.equal(calls[0].body.records[0].issued_date, "2026-12-10");
   });
 });

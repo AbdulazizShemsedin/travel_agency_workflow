@@ -12,9 +12,22 @@ import {
   LMIS_CONTRACTS_FORMAT_VERSION,
   LMIS_CONTRACTS_SOURCE,
   type LmisContractImportRow,
+  type LmisImportSourceMode,
 } from "@/lib/lmis/contractsImport";
 
-export type LmisImportResult = "changed" | "already_changed" | "not_found" | "needs_attention";
+export type LmisImportResult =
+  | "changed"
+  | "updated"
+  | "already_changed"
+  | "already_issued"
+  | "not_found"
+  | "ambiguous"
+  | "needs_attention"
+  | "needs_review"
+  | "labor_id_conflict"
+  | "no_issued_evidence"
+  | "invalid"
+  | "failed";
 
 export interface V2LmisImportRow {
   line: number;
@@ -69,19 +82,30 @@ async function callLmisImport(endpoint: string, body: Record<string, unknown>): 
   return data;
 }
 
-/** Imports the copied contracts. With `dryRun` the server returns the same result and saves nothing. */
+/** Imports the extracted LMIS records. With `dryRun` the server returns the same result and saves nothing. */
 export function importLmisContractsV2(params: {
   batchId: string;
   extractedAt?: string;
+  sourceMode?: LmisImportSourceMode;
   records: LmisContractImportRow[];
   dryRun?: boolean;
 }): Promise<V2LmisImport> {
+  const sanitizedRecords = params.records.map((r) => ({
+    labor_name: r.labor_name,
+    labor_id: r.labor_id,
+    job_position: r.job_position,
+    passport_number: r.passport_number,
+    ...(params.sourceMode === "applicant_detail" && r.issued_date
+      ? { issued_date: r.issued_date }
+      : {}),
+  }));
+
   return callLmisImport("/api/method/agency_tracking.api.clearance.write?op=import_lmis_contracts", {
     source: LMIS_CONTRACTS_SOURCE,
     format_version: LMIS_CONTRACTS_FORMAT_VERSION,
     batch_id: params.batchId,
     ...(params.extractedAt ? { extracted_at: params.extractedAt } : {}),
-    records: params.records,
+    records: sanitizedRecords,
     ...(params.dryRun ? { dry_run: 1 } : {}),
   });
 }

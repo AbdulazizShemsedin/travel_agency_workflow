@@ -8,6 +8,10 @@
 
 export const LMIS_CONTRACTS_SOURCE = "ethiopian_lmis_contracts" as const;
 export const LMIS_CONTRACTS_FORMAT_VERSION = 1 as const;
+export type LmisImportSourceMode = "contracts_table" | "applicant_detail";
+/** Ephemeral browser handoff transport keys for extension -> web app delivery (no persistent storage). */
+export const LMIS_EXTENSION_HANDOFF_STORAGE_KEY = "lmis_extension_import_handoff_v1";
+export const LMIS_EXTENSION_HANDOFF_EVENT = "LMIS_EXTENSION_IMPORT_PACKAGE";
 /** The server refuses a call with more records than this. */
 export const LMIS_IMPORT_MAX_RECORDS = 1000;
 
@@ -16,12 +20,21 @@ export interface LmisContractImportRow {
   labor_id: string;
   job_position: string;
   passport_number: string;
+  issued_date?: string;
+  unclassified_reference?: string;
 }
 
 export interface ParsedLmisContractsInput {
   /** The id the extension gave this copy; absent for CSV/TSV and older copies. */
   batchId?: string;
   extractedAt?: string;
+  sourceMode: LmisImportSourceMode;
+  sourceEvidence?: {
+    issued_milestone_state?: "completed" | "pending" | "unknown";
+    issued_date?: string;
+    reasons?: string[];
+    needs_additional_verification?: boolean;
+  };
   rows: LmisContractImportRow[];
   parseErrors: string[];
 }
@@ -55,7 +68,7 @@ export function normalizeHeaderToken(header: unknown): string {
     .replace(/\s+/g, " ");
 }
 
-const COLUMN_FIELD_ALIASES: Record<keyof LmisContractImportRow, string[]> = {
+const COLUMN_FIELD_ALIASES: Partial<Record<keyof LmisContractImportRow, string[]>> = {
   labor_name: [
     "labor name",
     "labour name",
@@ -158,6 +171,7 @@ export function parseLmisContractsInput(rawInput: string): ParsedLmisContractsIn
   const trimmed = text.trim();
   if (!trimmed) {
     return {
+      sourceMode: "contracts_table",
       rows: [],
       parseErrors: ["Paste extracted records or upload a JSON/CSV file exported by the extension."],
     };
@@ -177,18 +191,62 @@ function parseJsonInput(trimmed: string): ParsedLmisContractsInput {
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    return { rows: [], parseErrors: ["Input looks like JSON but could not be parsed cleanly."] };
+    return {
+      sourceMode: "contracts_table",
+      rows: [],
+      parseErrors: ["Input looks like JSON but could not be parsed cleanly."],
+    };
   }
 
   let records: unknown[];
   let batchId: string | undefined;
   let extractedAt: string | undefined;
+  let sourceMode: LmisImportSourceMode = "contracts_table";
+  let sourceEvidence: ParsedLmisContractsInput["sourceEvidence"];
+
   if (Array.isArray(parsed)) {
     records = parsed;
   } else {
     const bundle = parsed as Record<string, unknown>;
-    if (bundle.confirmed_contracts_table === false) {
+    if (bundle.source_mode === "applicant_detail") {
+      sourceMode = "applicant_detail";
+    }
+    if (bundle.source_evidence && typeof bundle.source_evidence === "object") {
+      const ev = bundle.source_evidence as Record<string, unknown>;
+      sourceEvidence = {
+        issued_milestone_state:
+          ev.issued_milestone_state === "completed" ||
+          ev.issued_milestone_state === "pending" ||
+          ev.issued_milestone_state === "unknown"
+            ? ev.issued_milestone_state
+            : undefined,
+        issued_date: typeof ev.issued_date === "string" ? ev.issued_date : undefined,
+        reasons: Array.isArray(ev.reasons) ? ev.reasons.map(String) : undefined,
+        needs_additional_verification:
+          typeof ev.needs_additional_verification === "boolean"
+            ? ev.needs_additional_verification
+            : undefined,
+      };
+    }
+
+    if (
+      sourceMode === "applicant_detail" &&
+      sourceEvidence?.issued_milestone_state &&
+      sourceEvidence.issued_milestone_state !== "completed"
+    ) {
       return {
+        sourceMode,
+        sourceEvidence,
+        rows: [],
+        parseErrors: [
+          "The applicant's Issued milestone was not confirmed on the LMIS detail page.",
+        ],
+      };
+    }
+
+    if (sourceMode === "contracts_table" && bundle.confirmed_contracts_table === false) {
+      return {
+        sourceMode,
         rows: [],
         parseErrors: [
           "This extract was not confirmed as a valid Ethiopian LMIS Contracts table in the extension.",
@@ -196,7 +254,11 @@ function parseJsonInput(trimmed: string): ParsedLmisContractsInput {
       };
     }
     if (!Array.isArray(bundle.records)) {
-      return { rows: [], parseErrors: ["JSON object must contain a 'records' array."] };
+      return {
+        sourceMode,
+        rows: [],
+        parseErrors: ["JSON object must contain a 'records' array."],
+      };
     }
     records = bundle.records;
     if (typeof bundle.batch_id === "string") batchId = bundle.batch_id.trim() || undefined;
@@ -212,14 +274,21 @@ function parseJsonInput(trimmed: string): ParsedLmisContractsInput {
       return;
     }
     const rec = item as Record<string, unknown>;
-    rows.push({
+    const row: LmisContractImportRow = {
       labor_name: extractFieldFromObject(rec, "labor_name"),
       labor_id: normalizeLaborId(extractFieldFromObject(rec, "labor_id")),
       job_position: extractFieldFromObject(rec, "job_position"),
       passport_number: normalizePassportNumber(extractFieldFromObject(rec, "passport_number")),
-    });
+    };
+    if (typeof rec.issued_date === "string" && rec.issued_date.trim()) {
+      row.issued_date = rec.issued_date.trim();
+    }
+    if (typeof rec.unclassified_reference === "string" && rec.unclassified_reference.trim()) {
+      row.unclassified_reference = rec.unclassified_reference.trim();
+    }
+    rows.push(row);
   });
-  return { batchId, extractedAt, rows, parseErrors };
+  return { batchId, extractedAt, sourceMode, sourceEvidence, rows, parseErrors };
 }
 
 function parseDelimitedInput(text: string): ParsedLmisContractsInput {
@@ -227,6 +296,7 @@ function parseDelimitedInput(text: string): ParsedLmisContractsInput {
   const lines = text.split(/\r?\n/).filter((l) => l.trim());
   if (lines.length < 2) {
     return {
+      sourceMode: "contracts_table",
       rows: [],
       parseErrors: ["Tabular input must contain a header row and at least one data row."],
     };
@@ -238,6 +308,7 @@ function parseDelimitedInput(text: string): ParsedLmisContractsInput {
   const colMap = parseDelimitedLine(lines[0], delimiter).map((h) => mapCanonicalHeader(h));
   if (!colMap.includes("passport_number") || !colMap.includes("labor_id")) {
     return {
+      sourceMode: "contracts_table",
       rows: [],
       parseErrors: [
         "Could not recognize the Contracts table headers (expected Labor Name, Labor ID, Job Position, Passport No).",
@@ -261,5 +332,21 @@ function parseDelimitedInput(text: string): ParsedLmisContractsInput {
     row.passport_number = normalizePassportNumber(row.passport_number);
     rows.push(row);
   }
-  return { rows, parseErrors: [] };
+  return { sourceMode: "contracts_table", rows, parseErrors: [] };
+}
+
+export function formatReadOnlyLmisStatus(status?: string | null): string {
+  const clean = String(status ?? "").trim();
+  if (!clean || ["PENDING", "IN PROGRESS", "AWAITING LMIS IMPORT"].includes(clean.toUpperCase())) {
+    return "Awaiting LMIS import";
+  }
+  if (clean.toUpperCase() === "ISSUED" || clean.toUpperCase() === "COMPLETE" || clean.toUpperCase() === "COMPLETED") {
+    return "ISSUED";
+  }
+  return clean;
+}
+
+export function formatReadOnlyLaborId(laborId?: string | null): string {
+  const clean = String(laborId ?? "").trim();
+  return clean ? clean : "Not yet available";
 }

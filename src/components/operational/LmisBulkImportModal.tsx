@@ -28,7 +28,11 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import { newLmisBatchId, parseLmisContractsInput, type ParsedLmisContractsInput } from "@/lib/lmis/contractsImport";
+import {
+  newLmisBatchId,
+  parseLmisContractsInput,
+  type ParsedLmisContractsInput,
+} from "@/lib/lmis/contractsImport";
 import {
   getLmisImportV2,
   importLmisContractsV2,
@@ -44,18 +48,30 @@ interface LmisBulkImportModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialTab?: "import" | "history";
+  initialPackageText?: string | null;
+  onInitialPackageConsumed?: () => void;
   onImportCompleted?: () => void;
 }
 
 const RESULTS: ReadonlyArray<{ key: LmisImportResult; label: string; className: string }> = [
   {
     key: "changed",
-    label: "Changed",
+    label: "Updated",
+    className: "border-emerald-300 dark:border-emerald-800 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300",
+  },
+  {
+    key: "updated",
+    label: "Updated",
     className: "border-emerald-300 dark:border-emerald-800 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300",
   },
   {
     key: "already_changed",
-    label: "Already changed",
+    label: "Already Issued",
+    className: "border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 text-sky-800 dark:text-sky-300",
+  },
+  {
+    key: "already_issued",
+    label: "Already Issued",
     className: "border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 text-sky-800 dark:text-sky-300",
   },
   {
@@ -64,27 +80,75 @@ const RESULTS: ReadonlyArray<{ key: LmisImportResult; label: string; className: 
     className: "border-slate-300 dark:border-zinc-700 text-slate-700 dark:text-zinc-300",
   },
   {
-    key: "needs_attention",
-    label: "Needs attention",
+    key: "ambiguous",
+    label: "Ambiguous",
     className: "border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300",
+  },
+  {
+    key: "needs_attention",
+    label: "Needs review",
+    className: "border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300",
+  },
+  {
+    key: "needs_review",
+    label: "Needs review",
+    className: "border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300",
+  },
+  {
+    key: "labor_id_conflict",
+    label: "Labor ID conflict",
+    className: "border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-300",
+  },
+  {
+    key: "no_issued_evidence",
+    label: "No Issued evidence",
+    className: "border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300",
+  },
+  {
+    key: "invalid",
+    label: "Invalid",
+    className: "border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-300",
+  },
+  {
+    key: "failed",
+    label: "Failed",
+    className: "border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-300",
   },
 ];
 
 function ResultCounts({ summary }: { summary: V2LmisImportSummary }) {
+  const nonZero = RESULTS.filter((r) => (summary[r.key] ?? 0) > 0);
+  const shown =
+    nonZero.length > 0
+      ? nonZero
+      : RESULTS.filter((r) => ["changed", "already_changed", "not_found", "needs_attention"].includes(r.key));
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      {RESULTS.map((r) => (
+      {shown.map((r) => (
         <Badge key={r.key} variant="outline" className={cn("text-[10px] font-semibold", r.className)}>
-          {r.label}: {summary[r.key]}
+          {r.label}: {summary[r.key] ?? 0}
         </Badge>
       ))}
     </div>
   );
 }
 
-/** The rows in four groups, the ones that need a person first. */
+/** The rows grouped with action-needed outcomes first. */
 function ResultRows({ rows }: { rows: V2LmisImportRow[] }) {
-  const order: LmisImportResult[] = ["needs_attention", "not_found", "changed", "already_changed"];
+  const order: LmisImportResult[] = [
+    "needs_attention",
+    "needs_review",
+    "ambiguous",
+    "labor_id_conflict",
+    "no_issued_evidence",
+    "invalid",
+    "failed",
+    "not_found",
+    "changed",
+    "updated",
+    "already_changed",
+    "already_issued",
+  ];
   return (
     <div className="rounded-xl border border-slate-200 dark:border-[#26262f] overflow-auto max-h-72 bg-white dark:bg-[#101014]">
       <table className="w-full text-left border-collapse text-[11px]">
@@ -134,8 +198,14 @@ function ResultRows({ rows }: { rows: V2LmisImportRow[] }) {
                   </td>
                   <td className="py-1.5 px-2.5 max-w-xs text-slate-600 dark:text-zinc-300">
                     {r.reason ||
-                      (r.result === "not_found"
-                        ? "No applicant has this passport number."
+                      (r.result === "already_changed" || r.result === "already_issued"
+                        ? "This applicant is already marked as Issued. No update was necessary."
+                        : r.result === "not_found"
+                        ? "No matching applicant was found. Please verify the applicant information."
+                        : r.result === "ambiguous"
+                        ? "Multiple possible matches were found. This record requires review."
+                        : r.result === "labor_id_conflict"
+                        ? "Extracted Labor ID conflicts with an existing record; nothing was overwritten."
                         : r.previous_status
                           ? `LMIS: ${r.previous_status} → Issued`
                           : "—")}
@@ -170,13 +240,15 @@ export function LmisBulkImportModal({
   open,
   onOpenChange,
   initialTab = "import",
+  initialPackageText = null,
+  onInitialPackageConsumed,
   onImportCompleted,
 }: LmisBulkImportModalProps) {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = React.useState<"import" | "history">(initialTab);
   const [pasted, setPasted] = React.useState<ParsedLmisContractsInput | null>(null);
   const [pasteError, setPasteError] = React.useState<string | null>(null);
-  // The copy's own id, kept until the input changes, so a retry after a timeout is the same batch.
+  // Kept strictly in component memory until user confirms or cancels so confirmation replays the identical batch.
   const [batchId, setBatchId] = React.useState("");
   const [preview, setPreview] = React.useState<V2LmisImport | null>(null);
   const [importResult, setImportResult] = React.useState<V2LmisImport | null>(null);
@@ -212,6 +284,7 @@ export function LmisBulkImportModal({
       const res = await importLmisContractsV2({
         batchId: id,
         extractedAt: input.extractedAt,
+        sourceMode: input.sourceMode,
         records: input.rows,
         dryRun,
       });
@@ -222,10 +295,12 @@ export function LmisBulkImportModal({
       }
       setImportResult(res);
       if (res.replayed) {
-        toast.info("This copy was already imported. Nothing was changed.");
+        toast.info("This batch was already imported. Nothing was changed.");
       } else {
-        toast.success("LMIS Contracts import completed", {
-          description: res.message || `${res.summary.changed} changed, ${res.summary.already_changed} already changed, ${res.summary.not_found} not found.`,
+        const updatedCount = (res.summary.changed ?? 0) + (res.summary.updated ?? 0);
+        const alreadyCount = (res.summary.already_changed ?? 0) + (res.summary.already_issued ?? 0);
+        toast.success("LMIS import completed", {
+          description: res.message || `${updatedCount} updated, ${alreadyCount} already Issued, ${res.summary.not_found ?? 0} not found.`,
         });
       }
       await Promise.all(
@@ -241,26 +316,37 @@ export function LmisBulkImportModal({
     }
   };
 
-  const loadPasted = (text: string) => {
-    if (busy) return;
-    const input = parseLmisContractsInput(text);
-    setPreview(null);
-    setImportResult(null);
-    if (input.rows.length === 0 || input.parseErrors.length > 0) {
-      setPasted(null);
-      setPasteError(
-        input.rows.length > 0
-          ? input.parseErrors.join(" ")
-          : "No LMIS table has been copied. Open the Contracts page on the LMIS website, click the extension icon, then paste here again."
-      );
-      return;
-    }
-    const id = input.batchId || newLmisBatchId();
-    setPasted(input);
-    setBatchId(id);
-    setPasteError(null);
-    void run(true, input, id);
-  };
+  const loadPasted = React.useCallback(
+    (text: string) => {
+      if (busy) return;
+      const input = parseLmisContractsInput(text);
+      setPreview(null);
+      setImportResult(null);
+      if (input.rows.length === 0 || input.parseErrors.length > 0) {
+        setPasted(null);
+        setPasteError(
+          input.parseErrors.length > 0
+            ? input.parseErrors.join(" ")
+            : "No LMIS records found. Use the extension on the LMIS Contracts table or Applicant Detail page, then paste or transfer here."
+        );
+        return;
+      }
+      const id = input.batchId || newLmisBatchId();
+      setPasted(input);
+      setBatchId(id);
+      setPasteError(null);
+      void run(true, input, id);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [busy]
+  );
+
+  React.useEffect(() => {
+    if (!open || !initialPackageText) return;
+    setActiveTab("import");
+    loadPasted(initialPackageText);
+    onInitialPackageConsumed?.();
+  }, [open, initialPackageText, loadPasted, onInitialPackageConsumed]);
 
   const handlePasteFromClipboard = async () => {
     try {
@@ -335,6 +421,33 @@ export function LmisBulkImportModal({
                 </div>
               </div>
 
+              {/* Source Metadata Banner (Mode A / Mode B + Evidence held in memory for confirmation) */}
+              {pasted && (
+                <div className="p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/50 space-y-1 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-bold text-emerald-900 dark:text-emerald-200">
+                      <span>
+                        Source:{" "}
+                        {pasted.sourceMode === "applicant_detail"
+                          ? "LMIS Applicant Detail"
+                          : "LMIS Contracts Table"}
+                      </span>
+                    </div>
+                    {batchId && <span className="font-mono text-[10px] text-slate-500">Batch: {batchId}</span>}
+                  </div>
+                  {pasted.sourceEvidence?.issued_date && (
+                    <p className="text-emerald-800 dark:text-emerald-300">
+                      Issued milestone confirmed on {pasted.sourceEvidence.issued_date}.
+                    </p>
+                  )}
+                  {pasted.sourceEvidence?.needs_additional_verification && (
+                    <p className="text-amber-800 dark:text-amber-300 font-semibold">
+                      Some applicant identification information is missing. Additional verification is required before matching.
+                    </p>
+                  )}
+                </div>
+              )}
+
               {/* The one action: paste what the extension copied, which opens the preview */}
               <div className="flex flex-col items-center gap-2 text-center">
                 <Button
@@ -347,7 +460,11 @@ export function LmisBulkImportModal({
                   )}
                 >
                   {busy === "preview" ? <Loader2 className="h-5 w-5 animate-spin" /> : <ClipboardPaste className="h-5 w-5" />}
-                  {busy === "preview" ? "Checking records..." : pasted ? "Paste again" : "Paste copied LMIS table"}
+                  {busy === "preview"
+                    ? "Checking records..."
+                    : pasted
+                    ? "Paste again"
+                    : "Paste copied LMIS records"}
                 </Button>
                 {!pasted && (
                   <p className="text-[11px] text-slate-500 dark:text-zinc-400">
@@ -520,7 +637,7 @@ export function LmisBulkImportModal({
                 : busy === "import"
                   ? "Importing..."
                   : preview
-                    ? `Confirm Import (${preview.summary.changed} to change)`
+                    ? `Confirm Import (${(preview.summary.changed ?? 0) + (preview.summary.updated ?? 0)} to update)`
                     : "Preview again"}
             </Button>
           )}
