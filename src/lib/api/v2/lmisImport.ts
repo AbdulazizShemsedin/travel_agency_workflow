@@ -123,3 +123,166 @@ export async function listLmisImportsV2(): Promise<V2LmisImportListItem[]> {
 export function getLmisImportV2(name: string): Promise<V2LmisImport> {
   return callLmisImport("/api/method/agency_tracking.api.clearance.read?op=get_lmis_import", { import: name });
 }
+
+// ==========================================
+// 2. General LMIS Status Report Import
+// ==========================================
+
+export type LmisReportResult =
+  | "changed"
+  | "unchanged"
+  | "not_found"
+  | "issued_in_lmis"
+  | "needs_attention";
+
+export interface V2LmisReportRow {
+  line: number;
+  passport_number: string;
+  name?: string;
+  labor_id?: string;
+  source_text?: string;
+  report_status?: string;
+  report_reason?: string;
+  lmis_status?: string;
+  previous_lmis_status?: string;
+  lmis_check_status?: "checked" | "not_checked" | string;
+  result: LmisReportResult;
+  reason?: string;
+  warnings?: string[];
+  applicant?: string | null;
+  full_name?: string | null;
+  placement?: string | null;
+  clearance_step?: string | null;
+}
+
+export interface V2LmisReportSummary {
+  rows: number;
+  changed: number;
+  unchanged: number;
+  not_found: number;
+  issued_in_lmis: number;
+  needs_attention: number;
+  [key: string]: number;
+}
+
+export interface V2LmisReportImport {
+  dry_run: boolean;
+  format: "json" | "table" | "lines" | string;
+  unmapped_columns: string[];
+  summary: V2LmisReportSummary;
+  rows: V2LmisReportRow[];
+  message?: string | null;
+}
+
+/**
+ * Imports a copied LMIS page or structured JSON report to update working LMIS statuses
+ * (never marks steps Issued; issued/approved rows return `issued_in_lmis`).
+ * Pass `dryRun: true` for preview (`dry_run: 1`), then resend the exact same `report` without `dry_run`.
+ */
+export async function importLmisReportV2(params: {
+  report: string | unknown[] | Record<string, unknown>;
+  dryRun?: boolean;
+}): Promise<V2LmisReportImport> {
+  const payloadReport =
+    typeof params.report === "string"
+      ? params.report
+      : JSON.stringify(params.report);
+
+  const res = await requestV2<any>(
+    "/api/method/agency_tracking.api.clearance.write?op=import_lmis_report",
+    {
+      method: "POST",
+      legacy: true,
+      body: {
+        report: payloadReport,
+        ...(params.dryRun ? { dry_run: 1 } : {}),
+      },
+    }
+  );
+
+  const data = (res?.message && typeof res.message === "object" ? res.message : res) as V2LmisReportImport;
+  if (!data?.summary || !Array.isArray(data.rows)) {
+    throw new ApiV2Error("Unexpected LMIS report import response from server.", 500);
+  }
+  return {
+    ...data,
+    unmapped_columns: Array.isArray(data.unmapped_columns) ? data.unmapped_columns : [],
+  };
+}
+
+// ==========================================
+// 3. LMIS Checked / Not Checked Queue
+// ==========================================
+
+export interface V2LmisCheckRow {
+  clearance_step: string;
+  step_type: "LMIS Clearance" | "Kuwait LMIS" | string;
+  step_status: string;
+  lmis_status?: string | null;
+  lmis_rejection_reasons?: string | string[] | null;
+  lmis_other_status?: string | null;
+  lmis_check_status: "checked" | "not_checked" | string;
+  lmis_checked_on?: string | null;
+  lmis_checked_by?: string | null;
+  lmis_checked_via?: "lmis_report" | "lmis_contracts" | string | null;
+  date_started?: string | null;
+  lmis_issue_date?: string | null;
+  placement?: string | null;
+  placement_status?: string | null;
+  destination_country?: string | null;
+  applicant?: string | null;
+  full_name?: string | null;
+  passport_number?: string | null;
+  labor_id?: string | null;
+  days_open?: number | null;
+}
+
+export interface V2LmisCheckListResponse {
+  summary: {
+    total: number;
+    checked: number;
+    not_checked: number;
+  };
+  start: number;
+  length: number;
+  rows: V2LmisCheckRow[];
+}
+
+export async function listLmisChecksV2(params: {
+  check_status?: "checked" | "not_checked" | "all";
+  issued?: "1" | "0" | "all";
+  step_type?: "LMIS Clearance" | "Kuwait LMIS" | "";
+  search?: string;
+  include_departed?: 0 | 1 | boolean;
+  start?: number;
+  length?: number;
+} = {}): Promise<V2LmisCheckListResponse> {
+  const safeLength = Math.min(500, Math.max(1, Number(params.length ?? 100)));
+  const body: Record<string, unknown> = {
+    check_status: params.check_status || "not_checked",
+    issued: params.issued ?? "0",
+    search: (params.search || "").trim(),
+    include_departed: params.include_departed ? 1 : 0,
+    start: Math.max(0, Number(params.start ?? 0)),
+    length: safeLength,
+  };
+  if (params.step_type) {
+    body.step_type = params.step_type;
+  }
+
+  const res = await requestV2<any>(
+    "/api/method/agency_tracking.api.clearance.read?op=list_lmis_checks",
+    {
+      method: "POST",
+      legacy: true,
+      body,
+    }
+  );
+  const data = (res?.message && typeof res.message === "object" ? res.message : res) as V2LmisCheckListResponse;
+  return {
+    summary: data?.summary || { total: 0, checked: 0, not_checked: 0 },
+    start: Number(data?.start ?? body.start),
+    length: Number(data?.length ?? safeLength),
+    rows: Array.isArray(data?.rows) ? data.rows : [],
+  };
+}

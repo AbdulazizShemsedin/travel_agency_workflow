@@ -36,12 +36,15 @@ import {
 import {
   getLmisImportV2,
   importLmisContractsV2,
+  importLmisReportV2,
   listLmisImportsV2,
   type LmisImportResult,
   type V2LmisImport,
   type V2LmisImportRow,
   type V2LmisImportSummary,
+  type V2LmisReportImport,
 } from "@/lib/api/v2/lmisImport";
+import { Textarea } from "@/components/ui/textarea";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 
 interface LmisBulkImportModalProps {
@@ -245,13 +248,17 @@ export function LmisBulkImportModal({
   onImportCompleted,
 }: LmisBulkImportModalProps) {
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = React.useState<"import" | "history">(initialTab);
+  const [activeTab, setActiveTab] = React.useState<"import" | "report" | "history">(initialTab);
   const [pasted, setPasted] = React.useState<ParsedLmisContractsInput | null>(null);
   const [pasteError, setPasteError] = React.useState<string | null>(null);
   // Kept strictly in component memory until user confirms or cancels so confirmation replays the identical batch.
   const [batchId, setBatchId] = React.useState("");
   const [preview, setPreview] = React.useState<V2LmisImport | null>(null);
   const [importResult, setImportResult] = React.useState<V2LmisImport | null>(null);
+  const [reportText, setReportText] = React.useState("");
+  const [reportPreview, setReportPreview] = React.useState<V2LmisReportImport | null>(null);
+  const [reportResult, setReportResult] = React.useState<V2LmisReportImport | null>(null);
+  const [reportError, setReportError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState<"preview" | "import" | null>(null);
   const [expandedImport, setExpandedImport] = React.useState<string | null>(null);
 
@@ -304,9 +311,14 @@ export function LmisBulkImportModal({
         });
       }
       await Promise.all(
-        ["operational_workspace_v2", "v2_clearance_steps_queue", "v2_clearance_grid", "applicants", "v2_lmis_imports"].map(
-          (key) => queryClient.invalidateQueries({ queryKey: [key] })
-        )
+        [
+          "operational_workspace_v2",
+          "v2_clearance_steps_queue",
+          "v2_clearance_grid",
+          "applicants",
+          "v2_lmis_imports",
+          "v2_lmis_checks",
+        ].map((key) => queryClient.invalidateQueries({ queryKey: [key] }))
       );
       onImportCompleted?.();
     } catch (err) {
@@ -356,6 +368,41 @@ export function LmisBulkImportModal({
     }
   };
 
+  const runReport = async (dryRun: boolean) => {
+    const cleanReport = reportText.trim();
+    if (!cleanReport || busy) return;
+    setReportError(null);
+    setBusy(dryRun ? "preview" : "import");
+    try {
+      const res = await importLmisReportV2({ report: cleanReport, dryRun });
+      if (dryRun) {
+        setReportPreview(res);
+        setReportResult(null);
+      } else {
+        setReportResult(res);
+        toast.success("LMIS status report applied", {
+          description: `${res.summary.changed} changed, ${res.summary.unchanged} unchanged, ${res.summary.issued_in_lmis} issued in LMIS.`,
+        });
+        await Promise.all(
+          [
+            "operational_workspace_v2",
+            "v2_clearance_steps_queue",
+            "v2_clearance_grid",
+            "applicants",
+            "v2_lmis_checks",
+          ].map((key) => queryClient.invalidateQueries({ queryKey: [key] }))
+        );
+        onImportCompleted?.();
+      }
+    } catch (err) {
+      const msg = formatCleanErrorMessage(err);
+      setReportError(msg);
+      toast.error(msg);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -380,7 +427,7 @@ export function LmisBulkImportModal({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 pt-3">
+          <div className="flex items-center gap-2 pt-3 flex-wrap">
             <button
               type="button"
               onClick={() => setActiveTab("import")}
@@ -392,7 +439,20 @@ export function LmisBulkImportModal({
               )}
             >
               <Upload className="h-3.5 w-3.5" />
-              Bulk Import &amp; Preview
+              Contracts Import (Issued)
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("report")}
+              className={cn(
+                "px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer",
+                activeTab === "report"
+                  ? "bg-emerald-800 text-white shadow-xs"
+                  : "bg-slate-100 dark:bg-[#1d1d26] text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-[#252530]"
+              )}
+            >
+              <ClipboardPaste className="h-3.5 w-3.5" />
+              Status Report Import
             </button>
             <button
               type="button"
@@ -515,6 +575,163 @@ export function LmisBulkImportModal({
                 </div>
               ) : null}
             </>
+          ) : activeTab === "report" ? (
+            /* GENERAL LMIS STATUS REPORT IMPORT (`import_lmis_report`) */
+            <div className="space-y-3">
+              <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-sky-950/20 border border-sky-200 dark:border-sky-900/50 flex items-start gap-2.5">
+                <Info className="h-4 w-4 text-sky-700 dark:text-sky-400 shrink-0 mt-0.5" />
+                <div className="text-[11px] text-slate-700 dark:text-zinc-300 leading-relaxed">
+                  <strong>Status Report Import:</strong> Updates working LMIS statuses (Pending, Rejected, Taken, Payment, MOLS, etc.) and marks steps as <strong>Checked</strong>. It never marks steps Issued—use <strong>Contracts Import (Issued)</strong> for issued contracts.
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-700 dark:text-zinc-300">
+                    Copied LMIS Report Page (Text or JSON)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={Boolean(busy)}
+                      onClick={async () => {
+                        try {
+                          const txt = await navigator.clipboard.readText();
+                          setReportText(txt);
+                          setReportPreview(null);
+                          setReportResult(null);
+                        } catch {
+                          setReportError("Clipboard access blocked; paste directly into the box.");
+                        }
+                      }}
+                      className="h-7 px-2.5 text-[11px]"
+                    >
+                      <ClipboardPaste className="h-3 w-3 mr-1" />
+                      Paste Clipboard
+                    </Button>
+                  </div>
+                </div>
+                <Textarea
+                  rows={5}
+                  value={reportText}
+                  onChange={(e) => {
+                    setReportText(e.target.value);
+                    setReportPreview(null);
+                    setReportResult(null);
+                  }}
+                  placeholder="Paste full copied LMIS status report text or JSON rows here..."
+                  className="text-xs font-mono"
+                />
+              </div>
+
+              {reportError && (
+                <div role="alert" className="p-2.5 rounded-lg border border-rose-200 bg-rose-50/70 text-rose-800 text-[11px] flex items-start gap-2">
+                  <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{reportError}</span>
+                </div>
+              )}
+
+              {(reportResult || reportPreview) && (() => {
+                const activeRep = reportResult || reportPreview!;
+                return (
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-800 dark:text-zinc-200">
+                        {reportResult
+                          ? "Status report applied"
+                          : `Dry-Run Preview (${activeRep.summary.rows} row${activeRep.summary.rows === 1 ? "" : "s"}, format: ${activeRep.format})`}
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Badge variant="outline" className="text-[10px]">Changed: {activeRep.summary.changed}</Badge>
+                        <Badge variant="outline" className="text-[10px]">Unchanged: {activeRep.summary.unchanged}</Badge>
+                        <Badge variant="outline" className="text-[10px]">Not found: {activeRep.summary.not_found}</Badge>
+                        <Badge variant="outline" className="text-[10px] border-amber-300 text-amber-800">
+                          Issued in LMIS (use Contracts): {activeRep.summary.issued_in_lmis}
+                        </Badge>
+                        <Badge variant="outline" className="text-[10px] border-rose-300 text-rose-800">
+                          Needs attention: {activeRep.summary.needs_attention}
+                        </Badge>
+                      </div>
+                    </div>
+
+                    {activeRep.summary.issued_in_lmis > 0 && (
+                      <div className="p-2.5 rounded-lg border border-amber-300 bg-amber-50/80 text-amber-900 text-[11px]">
+                        One or more rows appear Issued in LMIS (<code>issued_in_lmis</code>). Status Report Import does not mark steps Issued—switch to <strong>Contracts Import (Issued)</strong> on the LMIS Contracts table.
+                      </div>
+                    )}
+
+                    {activeRep.unmapped_columns.length > 0 && (
+                      <div className="p-2 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-[#16161c] text-[10.5px] text-slate-600 dark:text-zinc-400">
+                        <strong>Ignored columns:</strong> {activeRep.unmapped_columns.join(", ")}
+                      </div>
+                    )}
+
+                    <div className="rounded-xl border border-slate-200 dark:border-[#26262f] overflow-auto max-h-64 bg-white dark:bg-[#101014]">
+                      <table className="w-full text-left border-collapse text-[11px]">
+                        <thead className="sticky top-0 bg-slate-50 dark:bg-[#191921] border-b border-slate-200 dark:border-zinc-800 text-[10px] uppercase text-slate-500">
+                          <tr>
+                            <th className="py-2 px-2">#</th>
+                            <th className="py-2 px-2">Passport / Applicant</th>
+                            <th className="py-2 px-2">Read from LMIS</th>
+                            <th className="py-2 px-2">Mapped Status</th>
+                            <th className="py-2 px-2">Check</th>
+                            <th className="py-2 px-2">Result</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
+                          {activeRep.rows.map((rr) => (
+                            <tr key={`${rr.line}-${rr.passport_number}`} className="align-top">
+                              <td className="py-1.5 px-2 font-mono text-slate-400">{rr.line}</td>
+                              <td className="py-1.5 px-2">
+                                <div className="font-mono font-semibold">{rr.passport_number || "—"}</div>
+                                <div className="text-[10px] text-slate-600 dark:text-zinc-300">
+                                  {rr.full_name || rr.name || "—"}
+                                </div>
+                              </td>
+                              <td className="py-1.5 px-2 max-w-[180px]">
+                                <div className="font-medium text-slate-800 dark:text-zinc-200">
+                                  {rr.report_status || "—"}
+                                </div>
+                                {rr.report_reason && (
+                                  <div className="text-[10px] text-slate-500">{rr.report_reason}</div>
+                                )}
+                                {rr.source_text && (
+                                  <div className="text-[10px] font-mono text-slate-400 truncate" title={rr.source_text}>
+                                    {rr.source_text}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-1.5 px-2">
+                                <span className="font-semibold">{rr.lmis_status || "—"}</span>
+                                {rr.previous_lmis_status && (
+                                  <span className="block text-[10px] text-slate-400">
+                                    prev: {rr.previous_lmis_status}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-1.5 px-2">
+                                <Badge variant="outline" className="text-[10px]">
+                                  {rr.lmis_check_status === "checked" ? "Checked" : "Not checked"}
+                                </Badge>
+                              </td>
+                              <td className="py-1.5 px-2 max-w-xs">
+                                <Badge variant="outline" className="text-[10px] mb-0.5">{rr.result}</Badge>
+                                {rr.reason && <div className="text-[10px] text-slate-600 dark:text-zinc-300">{rr.reason}</div>}
+                                {(rr.warnings || []).map((w) => (
+                                  <div key={w} className="text-[10px] text-amber-700">{w}</div>
+                                ))}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
           ) : (
             /* IMPORT HISTORY TAB */
             <div className="space-y-3">
@@ -640,6 +857,33 @@ export function LmisBulkImportModal({
                     ? `Confirm Import (${(preview.summary.changed ?? 0) + (preview.summary.updated ?? 0)} to update)`
                     : "Preview again"}
             </Button>
+          )}
+          {activeTab === "report" && !reportResult && reportText.trim() && (
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={Boolean(busy)}
+                onClick={() => runReport(true)}
+                className="h-8 px-3 text-xs"
+              >
+                {busy === "preview" && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />}
+                Preview Report
+              </Button>
+              {reportPreview && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={Boolean(busy)}
+                  onClick={() => runReport(false)}
+                  className="h-8 px-4 text-xs font-semibold bg-emerald-800 hover:bg-emerald-900 text-white"
+                >
+                  {busy === "import" && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />}
+                  Confirm Report Import ({reportPreview.summary.changed} to update)
+                </Button>
+              )}
+            </div>
           )}
         </DialogFooter>
       </DialogContent>

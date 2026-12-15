@@ -41,6 +41,7 @@ import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useAuth } from "@/components/providers/AuthProvider";
+import { ReminderSettingsPanel } from "@/components/settings/ReminderSettingsPanel";
 import { isAdminUser } from "@/lib/auth/permissions";
 import { getFileDownloadUrl } from "@/lib/api/v2/documents";
 import {
@@ -1401,6 +1402,9 @@ export default function SettingsPage() {
               </div>
             </CardContent>
           </Card>
+
+          {/* Centralized Reminder Schedule Settings (Backend Registry) */}
+          <ReminderSettingsPanel isAdmin={isAdmin} />
 
           {/* VAPID Key Regeneration Confirmation Dialog */}
           <Dialog open={isVapidWarningOpen} onOpenChange={setIsVapidWarningOpen}>

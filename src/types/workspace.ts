@@ -119,6 +119,10 @@ export interface WorkspaceApplicantRow {
   company?: string;
   lmisStatus?: string;
   lmisRejectionReasons?: string;
+  lmisCheckStatus?: "checked" | "not_checked" | string;
+  lmisCheckedOn?: string;
+  lmisCheckedBy?: string;
+  lmisCheckedVia?: string;
   issueDate?: string;
   ticketStatus?: string;
   ticketNumber?: string;

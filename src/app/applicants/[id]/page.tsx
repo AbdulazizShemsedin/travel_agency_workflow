@@ -496,6 +496,21 @@ export default function ApplicantDetailPage() {
                   </div>
                 </>
               )}
+              {Boolean((applicant as any).from_musaned) &&
+                (!(applicant as any).passport_scan ||
+                  !(applicant as any).place_of_issue ||
+                  (!(applicant as any).photo_passport && !(applicant as any).profile_photo_url && !(applicant as any).photo_full_body)) && (
+                  <>
+                    <span className="text-slate-300 dark:text-zinc-700">•</span>
+                    <Badge
+                      variant="outline"
+                      className="text-xs font-semibold border-amber-400 text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30"
+                      title="Registered via Musaned report: add photo, passport scan, and passport issue place"
+                    >
+                      Documents missing
+                    </Badge>
+                  </>
+                )}
               {currentStage === "Cancelled" && (
                 <>
                   <span className="text-slate-300 dark:text-zinc-700">•</span>

@@ -499,7 +499,7 @@ export function ApplicantFollowUpWorkspace({
       };
 
       syncStr(currentRow.lmisRemark || currentRow.lms?.remarks, lmisRemarkVal, setLmisRemarkVal);
-      syncDate(currentRow.issueDate || currentRow.lms?.date_completed, lmisIssueDateVal, setLmisIssueDateVal);
+      syncDate(currentRow.issueDate || (currentRow.lms as any)?.lmis_issue_date, lmisIssueDateVal, setLmisIssueDateVal);
       syncStr(currentRow.teshirRemark || currentRow.injaz?.remarks, teshirRemarkVal, setTeshirRemarkVal);
       syncStr(currentRow.embassyRemarks || currentRow.embassy?.remarks, embassyRemarkVal, setEmbassyRemarkVal);
       syncStr(currentRow.ticketRemark || (currentRow.plc as any)?.remarks, ticketRemarkVal, setTicketRemarkVal);
@@ -1355,24 +1355,28 @@ export function ApplicantFollowUpWorkspace({
 
   const handleSaveLmisIssueDate = async () => {
     if (!lmsStepName || !canEditLmis) return;
+    const isIssuedStep =
+      String(currentRow?.lmisStatus || "").toUpperCase() === "ISSUED" || isLmisComplete;
+    if (!isIssuedStep) return;
+
     const val = lmisIssueDateVal.trim();
-    const currentVal = String(currentRow?.issueDate || currentRow?.lms?.date_completed || "")
+    const currentVal = String(currentRow?.issueDate || (currentRow?.lms as any)?.lmis_issue_date || "")
       .split(" ")[0]
       .trim();
     if (val === currentVal) return;
     if (!val && !currentVal) return;
     try {
       setSavingField((prev) => ({ ...prev, lmisIssueDate: true }));
-      const result = await updateLmisIssueDateV2(lmsStepName, val, currentRow?.lms?.modified);
+      const result = await updateLmisIssueDateV2(lmsStepName, val);
       setCurrentRow((prev) =>
         prev
           ? {
               ...prev,
-              issueDate: result.date_completed,
+              issueDate: result.lmis_issue_date,
               lms: prev.lms
                 ? {
                     ...prev.lms,
-                    date_completed: result.date_completed || null,
+                    lmis_issue_date: result.lmis_issue_date || null,
                     modified: result.step?.modified || prev.lms.modified,
                   }
                 : prev.lms,
@@ -1879,20 +1883,42 @@ export function ApplicantFollowUpWorkspace({
                       const headerLmisLabel = formatReadOnlyLmisStatus(currentRow.lmisStatus);
                       const isHeaderIssued = headerLmisLabel.toUpperCase() === "ISSUED";
                       const isHeaderAwaiting = headerLmisLabel === "Awaiting LMIS import";
+                      const isChecked =
+                        String(currentRow.lmisCheckStatus || currentRow.lms?.lmis_check_status || "").toLowerCase() ===
+                          "checked" ||
+                        isHeaderIssued ||
+                        isLmisComplete;
+                      const checkTitle = isChecked && currentRow.lmisCheckedOn
+                        ? `Checked on ${currentRow.lmisCheckedOn}${currentRow.lmisCheckedVia ? ` via ${currentRow.lmisCheckedVia}` : ""}`
+                        : "Whether LMIS status was synchronized via the extension";
                       return (
-                        <Badge
-                          variant="outline"
-                          className={cn(
-                            "text-[10px] font-bold py-0 h-4.5 px-2",
-                            isHeaderIssued
-                              ? "border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-400 bg-white dark:bg-[#16161d]"
-                              : isHeaderAwaiting
-                              ? "border-slate-300 text-slate-600 dark:text-zinc-400 bg-slate-50 dark:bg-[#16161d]"
-                              : "border-blue-300 text-blue-800 dark:text-blue-300 bg-blue-50/50"
-                          )}
-                        >
-                          {headerLmisLabel}
-                        </Badge>
+                        <div className="flex items-center gap-1.5">
+                          <Badge
+                            variant="outline"
+                            title={checkTitle}
+                            className={cn(
+                              "text-[9.5px] font-semibold py-0 h-4.5 px-1.5",
+                              isChecked
+                                ? "border-sky-300 dark:border-sky-800 text-sky-800 dark:text-sky-300 bg-sky-50/70 dark:bg-sky-950/30"
+                                : "border-slate-200 dark:border-zinc-700 text-slate-500 dark:text-zinc-400 bg-slate-50 dark:bg-[#16161d]"
+                            )}
+                          >
+                            {isChecked ? "Checked" : "Not checked"}
+                          </Badge>
+                          <Badge
+                            variant="outline"
+                            className={cn(
+                              "text-[10px] font-bold py-0 h-4.5 px-2",
+                              isHeaderIssued
+                                ? "border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-400 bg-white dark:bg-[#16161d]"
+                                : isHeaderAwaiting
+                                ? "border-slate-300 text-slate-600 dark:text-zinc-400 bg-slate-50 dark:bg-[#16161d]"
+                                : "border-blue-300 text-blue-800 dark:text-blue-300 bg-blue-50/50"
+                            )}
+                          >
+                            {headerLmisLabel}
+                          </Badge>
+                        </div>
                       );
                     })()}
                   </div>
@@ -1989,9 +2015,13 @@ export function ApplicantFollowUpWorkspace({
                             </span>
                           )}
                         </div>
-                        {canEditLmis && lmsStepName ? (
+                        {canEditLmis &&
+                        lmsStepName &&
+                        (String(currentRow.lmisStatus || "").toUpperCase() === "ISSUED" ||
+                          isLmisComplete) ? (
                           <Input
                             type="date"
+                            max={new Date().toISOString().split("T")[0]}
                             value={lmisIssueDateVal}
                             onChange={(e) => setLmisIssueDateVal(e.target.value)}
                             onBlur={handleSaveLmisIssueDate}
@@ -2009,9 +2039,19 @@ export function ApplicantFollowUpWorkspace({
                             )}
                           />
                         ) : (
-                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between font-mono text-slate-800 dark:text-zinc-200">
+                          <div
+                            title={
+                              canEditLmis && lmsStepName
+                                ? "Available once LMIS status is Issued"
+                                : undefined
+                            }
+                            className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between font-mono text-slate-800 dark:text-zinc-200"
+                          >
                             <span className="truncate">
-                              {lmisIssueDateVal || currentRow.issueDate || currentRow.lms?.date_completed || "—"}
+                              {lmisIssueDateVal ||
+                                currentRow.issueDate ||
+                                (currentRow.lms as any)?.lmis_issue_date ||
+                                "—"}
                             </span>
                             <Lock className="h-3 w-3 text-slate-400 shrink-0" />
                           </div>

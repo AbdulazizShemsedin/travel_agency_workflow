@@ -2,8 +2,8 @@
  * Extension Authentication — Standard Agency Session & Login
  *
  * Uses the Travel Agency System's normal session endpoints:
- * - GET  /api/method/agency_tracking.api.auth.read?op=get_current_user (reuses existing browser session)
- * - GET  /api/method/agency_tracking.api.auth.read?op=get_csrf_token
+ * - POST /api/method/agency_tracking.api.auth.read?op=get_current_user (reuses existing browser session)
+ * - POST /api/method/agency_tracking.api.auth.read?op=get_csrf_token
  * - POST /api/method/login  ({ usr, pwd })
  * - POST /api/method/logout
  *
@@ -181,7 +181,11 @@ function unwrapCurrentUser(data: Record<string, any> | null): ExtensionUserIdent
 async function fetchSessionCsrfToken(agencyOrigin: string): Promise<string | undefined> {
   const res = await fetchJsonWithSession(
     `${agencyOrigin}/api/method/agency_tracking.api.auth.read?op=get_csrf_token`,
-    { method: "GET" }
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ op: "get_csrf_token" }),
+    }
   );
   if (!res.ok || !res.data) return undefined;
   const msg = res.data.message;
@@ -213,7 +217,9 @@ function classifyFailure(status: number, data: Record<string, any> | null): Exte
     session: null,
     message:
       serverMsg ||
-      "Unable to reach the Travel Agency System. Check your network connection and try again.",
+      (status > 0
+        ? `Unable to verify your session (server returned status ${status}). Please try again.`
+        : "Unable to reach the Travel Agency System. Check your network connection and try again."),
   };
 }
 
@@ -261,7 +267,11 @@ export async function detectExistingSession(
   for (const origin of candidates) {
     const res = await fetchJsonWithSession(
       `${origin}/api/method/agency_tracking.api.auth.read?op=get_current_user`,
-      { method: "GET" }
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "get_current_user" }),
+      }
     );
 
     if (res.ok) {
@@ -407,4 +417,22 @@ export async function signOutExtensionSession(
   });
 
   return { ok: true, message: "Signed out of your Travel Agency System session." };
+}
+
+export async function ensureSessionCsrfToken(
+  session: ExtensionAuthSession
+): Promise<string | undefined> {
+  if (session.csrfToken) return session.csrfToken;
+  const fresh = await fetchSessionCsrfToken(session.agencyOrigin);
+  if (fresh) {
+    session.csrfToken = fresh;
+  }
+  return fresh;
+}
+
+export function extractBackendErrorMessage(
+  data: Record<string, any> | null,
+  fallback = "Request failed."
+): string {
+  return extractFriendlyMessage(data) || fallback;
 }

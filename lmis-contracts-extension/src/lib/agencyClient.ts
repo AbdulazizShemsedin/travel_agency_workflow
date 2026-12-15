@@ -1,14 +1,22 @@
 /**
- * Extension -> Travel Agency System Package Builder & Delivery Client
+ * Extension -> Travel Agency Backend API Client & Optional Modal Handoff
  *
- * Delivers extracted Mode A (Contracts Table) or Mode B (Applicant Detail) JSON packages
- * directly into the web application's dedicated LMIS Import review modal without creating
- * persistent backend drafts or touching LMIS cookies/credentials.
+ * Uses the two official backend LMIS import endpoints directly via the user's
+ * browser session cookies + X-Frappe-CSRF-Token:
+ * 1. POST /api/method/agency_tracking.api.clearance.write?op=import_lmis_contracts
+ *    (Contracts table ONLY; marks LMIS steps Issued after dry_run=1 preview + confirmation)
+ * 2. POST /api/method/agency_tracking.api.clearance.write?op=import_lmis_report
+ *    (General status report tables OR Applicant Detail fallback pages; NEVER marks Issued)
  */
 
 import type { CollectedContractRow } from "./contractsDomScanner";
 import type { ApplicantDetailScanResult } from "./applicantDetailScanner";
-import { isApprovedAgencyOrigin, type ExtensionAuthSession } from "./extensionAuth";
+import {
+  ensureSessionCsrfToken,
+  extractBackendErrorMessage,
+  isApprovedAgencyOrigin,
+  type ExtensionAuthSession,
+} from "./extensionAuth";
 
 export type LmisSourceMode = "contracts_table" | "applicant_detail";
 
@@ -38,6 +46,83 @@ export interface UnifiedLmisPackage {
     needs_additional_verification?: boolean;
   };
   records: UnifiedLmisRecord[];
+}
+
+export interface ContractsImportSummary {
+  total: number;
+  changed: number;
+  already_changed: number;
+  not_found: number;
+  needs_attention: number;
+}
+
+export interface ContractsImportRowResult {
+  line: number;
+  passport_number: string;
+  labor_name: string;
+  labor_id: string;
+  job_position: string;
+  result: "changed" | "already_changed" | "not_found" | "needs_attention" | string;
+  reason?: string;
+  warnings?: string[];
+  applicant?: string | null;
+  full_name?: string | null;
+  placement?: string | null;
+  clearance_step?: string | null;
+  previous_status?: string | null;
+}
+
+export interface ContractsImportResponse {
+  import: string | null;
+  batch_id: string;
+  dry_run: boolean;
+  replayed: boolean;
+  complete: boolean;
+  message: string | null;
+  summary: ContractsImportSummary;
+  rows: ContractsImportRowResult[];
+}
+
+export interface ReportImportRowResult {
+  line: number;
+  passport_number: string;
+  name?: string;
+  labor_id?: string;
+  source_text?: string;
+  report_status?: string;
+  report_reason?: string;
+  lmis_status?: string;
+  previous_lmis_status?: string;
+  lmis_check_status?: string;
+  result: "changed" | "unchanged" | "not_found" | "issued_in_lmis" | "needs_attention" | string;
+  reason?: string;
+  warnings?: string[];
+  applicant?: string | null;
+  full_name?: string | null;
+  placement?: string | null;
+  clearance_step?: string | null;
+}
+
+export interface ReportImportResponse {
+  dry_run: boolean;
+  format: "json" | "table" | "lines" | string;
+  unmapped_columns: string[];
+  summary: {
+    rows: number;
+    changed: number;
+    unchanged: number;
+    not_found: number;
+    issued_in_lmis: number;
+    needs_attention: number;
+  };
+  rows: ReportImportRowResult[];
+}
+
+export interface ApiCallResult<T> {
+  ok: boolean;
+  statusCode: number;
+  data?: T;
+  message: string;
 }
 
 export interface AgencyDeliveryResult {
@@ -123,9 +208,140 @@ export function buildUnifiedDetailPackage(params: {
   };
 }
 
+async function postClearanceWrite<T>(
+  session: ExtensionAuthSession,
+  op: string,
+  body: Record<string, unknown>
+): Promise<ApiCallResult<T>> {
+  if (!isApprovedAgencyOrigin(session.agencyOrigin)) {
+    return {
+      ok: false,
+      statusCode: 0,
+      message: "Unapproved Travel Agency System origin.",
+    };
+  }
+
+  try {
+    const csrfToken = await ensureSessionCsrfToken(session);
+    const res = await fetch(
+      `${session.agencyOrigin}/api/method/agency_tracking.api.clearance.write?op=${encodeURIComponent(op)}`,
+      {
+        method: "POST",
+        credentials: "include",
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          ...(csrfToken ? { "X-Frappe-CSRF-Token": csrfToken } : {}),
+        },
+        body: JSON.stringify(body),
+      }
+    );
+
+    const text = await res.text();
+    let parsed: any = null;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      parsed = null;
+    }
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        statusCode: res.status,
+        message: extractBackendErrorMessage(
+          parsed,
+          res.status === 401
+            ? "Your session expired. Please sign in again."
+            : res.status === 403
+            ? "You do not have permission for this LMIS operation."
+            : `Request failed (HTTP ${res.status}).`
+        ),
+      };
+    }
+
+    const payload =
+      parsed && typeof parsed === "object" && "message" in parsed && parsed.message
+        ? parsed.message
+        : parsed;
+
+    return {
+      ok: true,
+      statusCode: res.status,
+      data: payload as T,
+      message: "OK",
+    };
+  } catch {
+    return {
+      ok: false,
+      statusCode: 0,
+      message: "Unable to connect to the Travel Agency System.",
+    };
+  }
+}
+
 /**
- * Validates and delivers the extracted package directly to the agency system's Follow-up
- * LMIS import modal via background tab delivery (no persistent backend draft required).
+ * Directly invokes `import_lmis_contracts` (Contracts Table ONLY).
+ * Pass `dryRun: true` for preview, then resend identical batch without `dry_run`.
+ */
+export async function submitLmisContractsImport(params: {
+  session: ExtensionAuthSession;
+  pkg: UnifiedLmisPackage;
+  dryRun: boolean;
+}): Promise<ApiCallResult<ContractsImportResponse>> {
+  if (params.pkg.source_mode !== "contracts_table" || !params.pkg.confirmed_contracts_table) {
+    return {
+      ok: false,
+      statusCode: 400,
+      message: "Only confirmed LMIS Contracts tables can use Contracts Import (Issued).",
+    };
+  }
+  if (params.pkg.records.length === 0) {
+    return { ok: false, statusCode: 400, message: "No contract records to import." };
+  }
+  if (params.pkg.records.length > 1000) {
+    return { ok: false, statusCode: 400, message: "Maximum 1000 records per call." };
+  }
+
+  return postClearanceWrite<ContractsImportResponse>(params.session, "import_lmis_contracts", {
+    source: "ethiopian_lmis_contracts",
+    format_version: 1,
+    batch_id: params.pkg.batch_id,
+    extracted_at: params.pkg.extracted_at,
+    records: params.pkg.records.map((r) => ({
+      labor_name: r.labor_name,
+      labor_id: r.labor_id,
+      job_position: r.job_position,
+      passport_number: r.passport_number,
+    })),
+    ...(params.dryRun ? { dry_run: 1 } : {}),
+  });
+}
+
+/**
+ * Directly invokes `import_lmis_report` for ordinary LMIS status tables or
+ * Applicant Detail page text fallback. Never marks clearance steps Issued.
+ */
+export async function submitLmisReportImport(params: {
+  session: ExtensionAuthSession;
+  report: string;
+  dryRun: boolean;
+}): Promise<ApiCallResult<ReportImportResponse>> {
+  const cleanReport = String(params.report || "").trim();
+  if (!cleanReport) {
+    return { ok: false, statusCode: 400, message: "No LMIS report content to submit." };
+  }
+
+  return postClearanceWrite<ReportImportResponse>(params.session, "import_lmis_report", {
+    report: cleanReport,
+    ...(params.dryRun ? { dry_run: 1 } : {}),
+  });
+}
+
+/**
+ * Optional manual handoff: sends an extracted Contracts Table package to the web app's
+ * Follow-up Contracts Import modal when the user chooses web review.
  */
 export async function sendPackageToAgencyImportPage(params: {
   session: ExtensionAuthSession;
@@ -139,19 +355,16 @@ export async function sendPackageToAgencyImportPage(params: {
       message: "Unapproved Travel Agency System origin.",
     };
   }
+  if (pkg.source_mode !== "contracts_table") {
+    return {
+      ok: false,
+      message: "Use Preview Status Report directly for non-Contracts pages.",
+    };
+  }
   if (pkg.records.length === 0) {
     return {
       ok: false,
-      message: "No Issued record is eligible for transfer.",
-    };
-  }
-  if (
-    pkg.source_mode === "applicant_detail" &&
-    pkg.source_evidence.issued_milestone_state !== "completed"
-  ) {
-    return {
-      ok: false,
-      message: "Issued on milestone is not confirmed completed. Cannot send as Issued.",
+      message: "No Contracts records are eligible for transfer.",
     };
   }
 

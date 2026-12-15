@@ -18,7 +18,7 @@
       </div>
       <div class="header-titles">
         <h1>LMIS Contracts</h1>
-        <span class="subtitle">Authenticated extraction to Agency System</span>
+        <span class="subtitle">Send records to Travel Agency System</span>
       </div>
       <select id="agency-origin-select" class="origin-pill" title="Travel Agency System environment">
         <option value="https://travel-agency-workflow-8n47.vercel.app">Production</option>
@@ -74,10 +74,11 @@
         </button>
       </section>
 
-      <!-- Mode Switcher when both Contracts Table and Applicant Detail markers appear -->
+      <!-- Mode Switcher when multiple scan views apply -->
       <div id="mode-switch-bar" class="mode-switch-bar" style="display: none;">
         <button type="button" id="btn-mode-table" class="btn btn-outline btn-sm">Contracts Table</button>
-        <button type="button" id="btn-mode-detail" class="btn btn-outline btn-sm">Applicant Detail</button>
+        <button type="button" id="btn-mode-report" class="btn btn-outline btn-sm">Status Report</button>
+        <button type="button" id="btn-mode-detail" class="btn btn-outline btn-sm">Detail Page</button>
       </div>
 
       <!-- Mode A: Grid Picker & Pagination -->
@@ -133,7 +134,7 @@
       <!-- Extraction Preview Card (Shared for Mode A & Mode B) -->
       <section id="preview-section" class="panel-card" style="display: none;">
         <div class="preview-header-row">
-          <span id="preview-mode-badge" class="mode-pill">MODE A • CONTRACTS TABLE</span>
+          <span id="preview-mode-badge" class="mode-pill">CONTRACTS TABLE</span>
           <span id="preview-counts" class="preview-counts"></span>
         </div>
 
@@ -154,16 +155,27 @@
           </table>
         </div>
 
-        <!-- Mode B Detail Summary -->
+        <!-- Mode B Detail / Status Report Text Summary -->
         <div id="preview-detail-wrap" class="detail-grid" style="display: none;"></div>
 
-        <!-- Explicit User Transfer Actions -->
+        <!-- Backend Dry-Run Preview & Final Result Box -->
+        <div id="backend-result-box" class="backend-result-box" style="display: none;">
+          <div id="backend-result-header" class="backend-result-header"></div>
+          <div id="backend-result-counts" class="backend-result-counts"></div>
+          <div id="backend-result-note" class="backend-result-note" style="display: none;"></div>
+          <div id="backend-result-rows" class="backend-result-rows"></div>
+        </div>
+
+        <!-- Explicit User Backend Import Actions -->
         <div class="transfer-actions">
           <button type="button" id="btn-send-to-system" class="btn btn-primary">
-            Send to Agency System
+            Preview Import
+          </button>
+          <button type="button" id="btn-confirm-import" class="btn btn-primary" style="display: none;">
+            Confirm &amp; Apply Import
           </button>
           <button type="button" id="btn-copy-fallback" class="btn btn-outline btn-sm">
-            Copy for Manual Paste
+            Copy Data
           </button>
         </div>
 

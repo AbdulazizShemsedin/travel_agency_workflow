@@ -47,6 +47,20 @@ function getRowStatusBadge(status?: string) {
       </Badge>
     );
   }
+  if (s === "created") {
+    return (
+      <Badge className="bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 border border-teal-300 dark:border-teal-800 text-[10px]">
+        created
+      </Badge>
+    );
+  }
+  if (s === "would_create") {
+    return (
+      <Badge className="bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-300 dark:border-blue-800 text-[10px]">
+        would create
+      </Badge>
+    );
+  }
   if (s === "not_found") {
     return (
       <Badge variant="outline" className="border-amber-300 text-amber-800 dark:text-amber-300 text-[10px]">
@@ -358,10 +372,11 @@ export function MusanedExtractorWorkspace() {
                 Import Rules
               </p>
               <ul className="list-disc pl-5 space-y-1 text-[11px]">
-                <li>Rows match candidates by passport number. The Musaned report is the source of truth: empty fields are filled and conflicting values are replaced with the value in the file.</li>
-                <li>Missing partner agencies from the PRO column are auto-registered for authorized roles (Admin / Manager / edit-agency roles), or flagged as <code>not_registered</code> otherwise.</li>
-                <li>Confirming also selects each matched <strong>CV Generated</strong> Saudi applicant for the agency in their row.</li>
-                <li>Departed/cancelled placements and non-Saudi cases are left untouched; no new placements are created for unmatched candidates.</li>
+                <li>Rows match applicants by passport number, fill empty fields, and never overwrite existing values (differences appear in Conflicts).</li>
+                <li>New candidates (passport not in system) with required details are registered as Saudi Muayena workers with their PRO agency and opened at Selected (<code>from_musaned=1</code>; photo, passport scan, and issue place are added later).</li>
+                <li>Registered Muayena workers without a case open at Selected; Standard/Draft workers stay without an open case.</li>
+                <li>Missing partner agencies from the PRO column are registered automatically for Admin / Manager / edit-agency roles, or flagged as <code>not_registered</code>.</li>
+                <li>Cases at Selected move to Processing automatically when FIT medical and contract requirements are met; Departed/Cancelled and non-Saudi cases stay unchanged.</li>
               </ul>
             </div>
           </div>
@@ -431,7 +446,7 @@ export function MusanedExtractorWorkspace() {
             )}
 
             {/* Summary KPI Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 text-xs">
               <div className="p-3 rounded-lg border border-slate-200 dark:border-[#24242c] bg-slate-50/70 dark:bg-[#16161c]">
                 <div className="text-[10px] uppercase font-bold text-slate-500">Total Rows</div>
                 <div className="text-lg font-bold font-mono text-slate-900 dark:text-white mt-0.5">
@@ -444,6 +459,26 @@ export function MusanedExtractorWorkspace() {
                   {summary.matched ?? 0}
                 </div>
               </div>
+              <div className="p-3 rounded-lg border border-teal-200 dark:border-teal-900/60 bg-teal-50/60 dark:bg-teal-950/20">
+                <div className="text-[10px] uppercase font-bold text-teal-700 dark:text-teal-400">
+                  {step === "review" ? "Would Create" : "Created"}
+                </div>
+                <div className="text-lg font-bold font-mono text-teal-900 dark:text-teal-200 mt-0.5">
+                  {step === "review" ? (summary.would_create ?? 0) : (summary.created ?? 0)}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/60 dark:bg-indigo-950/20">
+                <div className="text-[10px] uppercase font-bold text-indigo-700 dark:text-indigo-400">Cases Opened</div>
+                <div className="text-lg font-bold font-mono text-indigo-900 dark:text-indigo-200 mt-0.5">
+                  {summary.cases_opened ?? 0}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg border border-sky-200 dark:border-sky-900/60 bg-sky-50/60 dark:bg-sky-950/20">
+                <div className="text-[10px] uppercase font-bold text-sky-700 dark:text-sky-400">To Processing</div>
+                <div className="text-lg font-bold font-mono text-sky-900 dark:text-sky-200 mt-0.5">
+                  {summary.moved_to_processing ?? 0}
+                </div>
+              </div>
               <div className="p-3 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/20">
                 <div className="text-[10px] uppercase font-bold text-amber-700 dark:text-amber-400">Not Found</div>
                 <div className="text-lg font-bold font-mono text-amber-900 dark:text-amber-200 mt-0.5">
@@ -451,21 +486,15 @@ export function MusanedExtractorWorkspace() {
                 </div>
               </div>
               <div className="p-3 rounded-lg border border-orange-200 dark:border-orange-900/60 bg-orange-50/60 dark:bg-orange-950/20">
-                <div className="text-[10px] uppercase font-bold text-orange-700 dark:text-orange-400">Ambiguous</div>
+                <div className="text-[10px] uppercase font-bold text-orange-700 dark:text-orange-400">Ambiguous / Held</div>
                 <div className="text-lg font-bold font-mono text-orange-900 dark:text-orange-200 mt-0.5">
-                  {summary.ambiguous ?? 0}
+                  {(summary.ambiguous ?? 0) + (summary.held_at_selected ?? 0)}
                 </div>
               </div>
               <div className="p-3 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/20">
-                <div className="text-[10px] uppercase font-bold text-rose-700 dark:text-rose-400">Duplicate / Invalid</div>
+                <div className="text-[10px] uppercase font-bold text-rose-700 dark:text-rose-400">Dup / Inv • Agencies</div>
                 <div className="text-lg font-bold font-mono text-rose-900 dark:text-rose-200 mt-0.5">
-                  {(summary.duplicate ?? 0) + (summary.invalid ?? 0)}
-                </div>
-              </div>
-              <div className="p-3 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/60 dark:bg-blue-950/20">
-                <div className="text-[10px] uppercase font-bold text-blue-700 dark:text-blue-400">Agencies Created</div>
-                <div className="text-lg font-bold font-mono text-blue-900 dark:text-blue-200 mt-0.5">
-                  {agenciesCreated.length}
+                  {(summary.duplicate ?? 0) + (summary.invalid ?? 0)} • {agenciesCreated.length}
                 </div>
               </div>
             </div>
@@ -553,6 +582,9 @@ export function MusanedExtractorWorkspace() {
                 {[
                   { id: "all", label: `All (${rows.length})` },
                   { id: "matched", label: `Matched (${summary.matched ?? 0})` },
+                  ...(step === "review"
+                    ? [{ id: "would_create", label: `Would Create (${summary.would_create ?? 0})` }]
+                    : [{ id: "created", label: `Created (${summary.created ?? 0})` }]),
                   { id: "not_found", label: `Not Found (${summary.not_found ?? 0})` },
                   { id: "ambiguous", label: `Ambiguous (${summary.ambiguous ?? 0})` },
                   { id: "duplicate", label: `Duplicate (${summary.duplicate ?? 0})` },
@@ -620,8 +652,32 @@ export function MusanedExtractorWorkspace() {
                               </div>
                             )}
                           </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap">
-                            {getRowStatusBadge(row.status)}
+                          <td className="px-3 py-2.5 whitespace-nowrap space-y-1">
+                            <div>{getRowStatusBadge(row.status)}</div>
+                            {row.opens_case && (
+                              <Badge variant="outline" className="text-[9.5px] border-indigo-300 text-indigo-800 dark:text-indigo-300 block w-fit">
+                                {step === "review" ? "Would open case" : "Opened case"}
+                              </Badge>
+                            )}
+                            {row.stage && (
+                              <div className="text-[10px] text-slate-600 dark:text-zinc-300 max-w-[140px] whitespace-normal">
+                                {row.stage.moved ? (
+                                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                                    {row.stage.from} → {row.stage.to}
+                                  </span>
+                                ) : (
+                                  <span className="text-amber-700 dark:text-amber-400">
+                                    Held at {row.stage.from || "Selected"}
+                                    {row.stage.reason ? `: ${row.stage.reason}` : ""}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            {(row.status === "created" || row.status === "would_create") && (
+                              <div className="text-[9.5px] text-amber-700 dark:text-amber-400 whitespace-normal">
+                                Documents missing (add on applicant page)
+                              </div>
+                            )}
                           </td>
                           <td className="px-3 py-2.5 space-y-1 min-w-[160px]">
                             <div className="font-medium text-slate-800 dark:text-zinc-200">

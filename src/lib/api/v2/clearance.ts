@@ -47,6 +47,11 @@ export interface V2ClearanceStepItem {
   rejection_remark?: string;
   lmis_status?: string | null;
   lmis_rejection_reasons?: string | string[] | null;
+  lmis_issue_date?: string | null;
+  lmis_check_status?: "not_checked" | "checked" | string | null;
+  lmis_checked_on?: string | null;
+  lmis_checked_by?: string | null;
+  lmis_checked_via?: string | null;
   step_name?: string;
   applicant?: string;
   applicant_name?: string;
@@ -870,56 +875,42 @@ export async function setStepRemarksV2(
 }
 
 /**
- * Updates LMIS Issue Date (date_completed) on an LMIS Clearance / Kuwait LMIS step
- * without triggering manual LMIS status changes or manual Issued transitions.
+ * Sets or clears `lmis_issue_date` on an Issued LMIS clearance step via `set_lmis_issue_date`.
+ * Rules (Backend Part 8.1):
+ * - Allowed only on Issued LMIS steps.
+ * - Future dates are rejected.
+ * - Empty string (`""`) clears the stored value.
  */
 export async function updateLmisIssueDateV2(
   clearanceStepName: string,
-  dateCompleted: string,
-  knownModified?: string
-): Promise<{ date_completed: string; step?: V2ClearanceStepItem | null }> {
-  const step = await getClearanceStepDocV2(clearanceStepName);
-  const cleanDate = String(dateCompleted || "").trim();
-  const isAlreadyIssued =
-    String(step?.status || "").toLowerCase() === "issued" ||
-    String(step?.status || "").toLowerCase() === "complete" ||
-    String(step?.lmis_status || "").toUpperCase() === "ISSUED";
-
-  if (isAlreadyIssued) {
-    const res = await completeClearanceStepV2(
-      clearanceStepName,
-      undefined,
-      undefined,
-      cleanDate || undefined
-    );
-    return {
-      date_completed: cleanDate,
-      step: unwrapClearanceStepPayload(res) || step,
-    };
+  lmisIssueDate: string
+): Promise<{ lmis_issue_date: string; step?: V2ClearanceStepItem | null }> {
+  const cleanDate = String(lmisIssueDate || "").trim();
+  if (cleanDate) {
+    const todayIso = new Date().toISOString().split("T")[0];
+    if (/^\d{4}-\d{2}-\d{2}$/.test(cleanDate) && cleanDate > todayIso) {
+      throw new ApiV2Error("LMIS Issue Date cannot be in the future.", 400);
+    }
   }
 
-  const { saveClearanceGridV2 } = await import("./clearance_grid");
-  const modified = step?.modified || knownModified || "";
-  const results = await saveClearanceGridV2([
+  const res = await requestV2<any>(
+    "/api/method/agency_tracking.api.clearance.write?op=set_lmis_issue_date",
     {
-      name: clearanceStepName,
-      modified,
-      fields: {
-        date_completed: cleanDate || null,
+      method: "POST",
+      legacy: true,
+      body: {
+        clearance_step_name: clearanceStepName,
+        lmis_issue_date: cleanDate,
       },
-    },
-  ]);
+    }
+  );
 
-  const firstResult = results[0];
-  if (firstResult && firstResult.ok === false) {
-    throw new ApiV2Error(
-      firstResult.error || "Could not update LMIS Issue Date.",
-      firstResult.conflict ? 409 : 400
-    );
-  }
-
+  const unwrapped = unwrapClearanceStepPayload(res);
   return {
-    date_completed: cleanDate,
-    step: (firstResult?.row as unknown as V2ClearanceStepItem) || step,
+    lmis_issue_date:
+      unwrapped?.lmis_issue_date !== undefined && unwrapped?.lmis_issue_date !== null
+        ? String(unwrapped.lmis_issue_date).split(" ")[0]
+        : cleanDate,
+    step: unwrapped,
   };
 }

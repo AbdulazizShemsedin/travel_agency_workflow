@@ -21,7 +21,6 @@ export const MUSANED_CASE_FIELD_SPECS: ReadonlyArray<{
   { key: "musaned_issuing_authority", label: "Issuing Authority" },
   { key: "musaned_payment_status", label: "Payment Status" },
   { key: "musaned_request_status", label: "Request Status" },
-  { key: "musaned_epro", label: "Musaned ePRO", isMono: true },
   { key: "embassy_approval_date", label: "Embassy Approval Date", isDate: true },
   { key: "epro_approval_date", label: "ePRO Approval Date", isDate: true },
   { key: "fmol_approval_date", label: "FMOL Approval Date", isDate: true },

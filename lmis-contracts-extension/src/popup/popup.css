@@ -420,6 +420,64 @@ body {
   border: 1px solid var(--line-border);
 }
 
+.backend-result-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 7px;
+  background: var(--surface-main);
+  border: 1px solid var(--line-border);
+  font-size: 11px;
+}
+
+.backend-result-header {
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.backend-result-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.result-chip {
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line-border);
+  background: var(--surface-card);
+  color: var(--ink-primary);
+}
+
+.backend-result-note {
+  font-size: 10.5px;
+  color: var(--warn-ink);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  padding: 4px 6px;
+  border-radius: 5px;
+}
+
+.backend-result-rows {
+  max-height: 140px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.backend-row-item {
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line-border);
+  background: var(--surface-card);
+  color: var(--ink-primary);
+  font-size: 10.5px;
+}
+
 .detail-label {
   color: var(--ink-muted);
   font-weight: 600;

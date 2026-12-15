@@ -241,3 +241,91 @@ export async function updateCorridorFeesV2(
     }
   );
 }
+
+// ==========================================
+// 6. Centralized Reminder Settings (Backend Dynamic Registry)
+// ==========================================
+
+export interface V2ReminderDefinition {
+  key: string;
+  label: string;
+  counts: "before" | "after" | string;
+  explain?: string;
+  also_notified?: string;
+  enabled: number | boolean;
+  days: number[];
+  roles: string[];
+  default_enabled: number | boolean;
+  default_days: number[];
+  default_roles: string[];
+}
+
+export interface V2ReminderSettingsResponse {
+  reminders: V2ReminderDefinition[];
+  roles: string[];
+  max_days: number;
+}
+
+export function validateReminderDays(
+  days: number[],
+  counts: "before" | "after" | string,
+  maxDays = 3650
+): string | null {
+  if (days.length > 12) {
+    return "At most 12 reminder days can be configured per reminder.";
+  }
+  const minDay = String(counts).toLowerCase() === "after" ? 1 : 0;
+  for (const d of days) {
+    if (!Number.isInteger(d)) {
+      return "Reminder days must be whole numbers.";
+    }
+    if (d < minDay) {
+      return minDay === 1
+        ? "Days after an event must be 1 or greater."
+        : "Days before an event must be 0 or greater.";
+    }
+    if (d > maxDays) {
+      return `Reminder days cannot exceed ${maxDays}.`;
+    }
+  }
+  return null;
+}
+
+export async function getReminderSettingsV2(): Promise<V2ReminderSettingsResponse> {
+  const res = await requestV2<any>(
+    "/api/method/agency_tracking.api.settings.read?op=get_reminder_settings",
+    { method: "POST", legacy: true, body: {} }
+  );
+  const payload = (res?.message && typeof res.message === "object" ? res.message : res) || {};
+  return {
+    reminders: Array.isArray(payload.reminders) ? payload.reminders : [],
+    roles: Array.isArray(payload.roles) ? payload.roles : [],
+    max_days: Number(payload.max_days ?? 3650),
+  };
+}
+
+export async function updateReminderSettingsV2(
+  reminders: Record<
+    string,
+    {
+      enabled?: 0 | 1 | boolean;
+      days?: number[];
+      roles?: string[];
+    }
+  >
+): Promise<V2ReminderSettingsResponse> {
+  const res = await requestV2<any>(
+    "/api/method/agency_tracking.api.settings.write?op=update_reminder_settings",
+    {
+      method: "POST",
+      legacy: true,
+      body: { reminders },
+    }
+  );
+  const payload = (res?.message && typeof res.message === "object" ? res.message : res) || {};
+  return {
+    reminders: Array.isArray(payload.reminders) ? payload.reminders : [],
+    roles: Array.isArray(payload.roles) ? payload.roles : [],
+    max_days: Number(payload.max_days ?? 3650),
+  };
+}

@@ -136,7 +136,7 @@ describe("Internal Backend Integration Rules", () => {
     assert.equal(withSheet.allowed, true);
   });
 
-  test("4. MUSANED_CASE_FIELD_SPECS exposes all 15 read-only case fields", () => {
+  test("4. MUSANED_CASE_FIELD_SPECS exposes the 14 read-only case fields (excluding deprecated musaned_epro)", () => {
     const expectedKeys = [
       "musaned_contract_number",
       "etawtheeq_contract_number",
@@ -146,7 +146,6 @@ describe("Internal Backend Integration Rules", () => {
       "musaned_issuing_authority",
       "musaned_payment_status",
       "musaned_request_status",
-      "musaned_epro",
       "embassy_approval_date",
       "epro_approval_date",
       "fmol_approval_date",

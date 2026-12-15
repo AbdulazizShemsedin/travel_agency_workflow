@@ -778,7 +778,16 @@ export async function fetchOperationalWorkspaceDataV2(
             : Array.isArray(lmisRejectionReasons)
             ? lmisRejectionReasons.join(", ")
             : "",
-        issueDate: lmsStep?.date_completed || (lmsStep?.creation ? lmsStep.creation.split(" ")[0] : undefined),
+        lmisCheckStatus:
+          lmsStep?.lmis_check_status ||
+          (lmisStatus === "ISSUED" ? "checked" : "not_checked"),
+        lmisCheckedOn: lmsStep?.lmis_checked_on ? String(lmsStep.lmis_checked_on) : "",
+        lmisCheckedBy: lmsStep?.lmis_checked_by ? String(lmsStep.lmis_checked_by) : "",
+        lmisCheckedVia: lmsStep?.lmis_checked_via ? String(lmsStep.lmis_checked_via) : "",
+        // Strictly display `lmis_issue_date` (empty when unset; never substitute `date_completed`)
+        issueDate: lmsStep?.lmis_issue_date
+          ? String(lmsStep.lmis_issue_date).split(" ")[0]
+          : "",
         ticketStatus,
         ticketNumber,
         flightDate: plc?.flight_date ? plc.flight_date.split(" ")[0] : "",

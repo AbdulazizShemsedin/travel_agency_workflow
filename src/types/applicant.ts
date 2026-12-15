@@ -279,6 +279,7 @@ export interface Applicant {
   photo_passport?: string;
   photo_full_body?: string;
   passport_scan?: string;
+  from_musaned?: number | boolean;
 
   monthly_salary?: string;
   height?: string;

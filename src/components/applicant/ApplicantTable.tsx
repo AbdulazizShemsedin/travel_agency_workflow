@@ -1394,6 +1394,17 @@ export function ApplicantTable() {
                                 M
                               </span>
                             )}
+                            {Boolean(applicant.from_musaned) &&
+                              (!applicant.passport_scan ||
+                                !applicant.place_of_issue ||
+                                (!applicant.photo_passport && !applicant.profile_photo_url && !applicant.photo_full_body)) && (
+                                <span
+                                  className="px-1.5 py-0.2 rounded text-[8.5px] font-semibold bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-800 shrink-0"
+                                  title="Imported from Musaned: upload photo, passport scan, and place of issue"
+                                >
+                                  Documents missing
+                                </span>
+                              )}
                             {isBanned && (
                               <span
                                 className="px-1.5 py-0.2 rounded text-[8.5px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300 border border-rose-300 dark:border-rose-800 shrink-0 flex items-center gap-0.5"

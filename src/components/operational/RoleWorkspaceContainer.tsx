@@ -18,6 +18,7 @@ import { OperationalStreamType } from "@/types/workspace";
 import { fetchOperationalWorkspaceDataV2 } from "@/lib/api/v2/operational";
 import { listEmployeeRosterV2 } from "@/lib/api/v2/employees";
 import { FollowUpWorkspace } from "./workspaces/FollowUpWorkspace";
+import { LmisChecksWorkspace } from "./workspaces/LmisChecksWorkspace";
 import { CVWorkspace } from "./workspaces/CVWorkspace";
 import { MedicalWorkspace } from "./workspaces/MedicalWorkspace";
 import { CountryBanRequestsWorkspace } from "./workspaces/CountryBanRequestsWorkspace";
@@ -55,6 +56,7 @@ export function RoleWorkspaceContainer() {
   const allTabsConfig = [
     { id: "directory", label: "Applicant List", icon: Users, desc: "All Candidates" },
     { id: "follow_up", label: "Follow-up", icon: ClipboardList, desc: "Milestones & Progress" },
+    { id: "lmis_checks", label: "LMIS Checks", icon: ShieldCheck, desc: "Checked / Not checked Audit" },
     { id: "cv", label: "CV", icon: FileSpreadsheet, desc: "Candidate Profiles & Bio" },
     { id: "medical", label: "Medical Clearance", icon: HeartPulse, desc: "FIT / UNFIT Determinations" },
     { id: "ban_requests", label: "Ban Requests", icon: ShieldAlert, desc: "Exception Approval Queue" },
@@ -98,7 +100,10 @@ export function RoleWorkspaceContainer() {
       if (prefTab === "directory") prefTab = "medical";
     }
 
-    // 1. LMIS, Te'shir, Embassy and Ticketing roles do their work in Follow-up
+    // 1. LMIS, Te'shir, Embassy and Ticketing roles do their work in Follow-up (+ LMIS Checks for LMIS/Manager/Clearance roles)
+    if (can("editLms") || can("manageClearances") || hasRoleKeyword(["lms", "lmis", "clearance", "manager"])) {
+      allowed.push("lmis_checks");
+    }
     if (hasRoleKeyword(["lms", "lmis"])) {
       prefTab = "follow_up";
     }
@@ -323,6 +328,12 @@ export function RoleWorkspaceContainer() {
               employees={employees}
               availableCorridors={discoveredCorridors}
             />
+          </div>
+        )}
+
+        {activeTab === "lmis_checks" && isTabAllowed && (
+          <div className="w-full h-full min-h-0 flex flex-col">
+            <LmisChecksWorkspace corridorFilter={corridorFilter} />
           </div>
         )}
 

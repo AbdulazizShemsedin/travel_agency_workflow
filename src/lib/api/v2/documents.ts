@@ -74,17 +74,26 @@ export interface V2MusanedConflictItem {
   [key: string]: any;
 }
 
+export interface V2MusanedStageMove {
+  from?: string;
+  to?: string;
+  moved?: boolean;
+  reason?: string | null;
+}
+
 export interface V2MusanedImportRow {
   line?: number;
   passport_number?: string;
   candidate_name?: string;
-  status?: "matched" | "not_found" | "ambiguous" | "duplicate" | "invalid" | string;
+  status?: "matched" | "created" | "would_create" | "not_found" | "ambiguous" | "duplicate" | "invalid" | string;
+  opens_case?: boolean;
   applicant?: string;
   full_name?: string;
   placement?: string;
   agency?: V2MusanedAgencyMatchInfo;
   applicant_updates?: Record<string, unknown>;
   placement_updates?: Record<string, unknown>;
+  stage?: V2MusanedStageMove | null;
   conflicts?: V2MusanedConflictItem[];
   warnings?: string[];
   [key: string]: any;
@@ -93,12 +102,17 @@ export interface V2MusanedImportRow {
 export interface V2MusanedImportSummary {
   rows?: number;
   matched?: number;
+  created?: number;
+  would_create?: number;
+  cases_opened?: number;
   not_found?: number;
   ambiguous?: number;
   duplicate?: number;
   invalid?: number;
   agencies_created?: string[];
   agencies_not_registered?: string[];
+  moved_to_processing?: number;
+  held_at_selected?: number;
   [key: string]: any;
 }
 

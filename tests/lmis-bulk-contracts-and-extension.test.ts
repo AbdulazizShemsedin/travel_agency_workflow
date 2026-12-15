@@ -11,8 +11,16 @@ import {
 import {
   getLmisImportV2,
   importLmisContractsV2,
+  importLmisReportV2,
+  listLmisChecksV2,
   listLmisImportsV2,
 } from "../src/lib/api/v2/lmisImport";
+import { updateLmisIssueDateV2 } from "../src/lib/api/v2/clearance";
+import {
+  getReminderSettingsV2,
+  updateReminderSettingsV2,
+  validateReminderDays,
+} from "../src/lib/api/v2/settings";
 import {
   isAuthorizedPortalDomain,
   extractPortalHostname,
@@ -27,10 +35,13 @@ import {
   stepContractsGridPage,
 } from "../lmis-contracts-extension/src/lib/contractsDomScanner";
 import { scanPageForApplicantDetail } from "../lmis-contracts-extension/src/lib/applicantDetailScanner";
+import { scanPageForLmisReport } from "../lmis-contracts-extension/src/lib/statusReportScanner";
 import {
   buildUnifiedContractsPackage,
   buildUnifiedDetailPackage,
   sendPackageToAgencyImportPage,
+  submitLmisContractsImport,
+  submitLmisReportImport,
 } from "../lmis-contracts-extension/src/lib/agencyClient";
 import {
   detectExistingSession,
@@ -895,12 +906,16 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
     }) as typeof fetch;
 
     try {
-      // 1. Existing active browser session is reused automatically without password entry
+      // 1. Existing active browser session is reused automatically via POST auth.read
       const autoDetected = await detectExistingSession("https://travel-agency-workflow-8n47.vercel.app");
       assert.equal(autoDetected.state, "authenticated");
       assert.equal(autoDetected.reusedExistingSession, true);
       assert.equal(autoDetected.session?.user.email, "lmis@agency.com");
       assert.equal(calls[0].credentials, "include");
+      assert.equal(calls[0].method, "POST");
+      assert.deepEqual(calls[0].body, { op: "get_current_user" });
+      assert.equal(calls[1].method, "POST");
+      assert.deepEqual(calls[1].body, { op: "get_csrf_token" });
 
       // 2. Logout clears session with X-Frappe-CSRF-Token
       await signOutExtensionSession(autoDetected.session);
@@ -1019,5 +1034,233 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
     assert.equal("source_mode" in calls[0].body, false);
     assert.deepEqual(calls[0].body.records, calls[1].body.records);
     assert.equal(calls[0].body.records[0].issued_date, "2026-12-10");
+  });
+
+  test("scanPageForLmisReport, extension direct import_lmis_contracts / import_lmis_report, list_lmis_checks, set_lmis_issue_date, and centralized reminders conform to backend spec", async () => {
+    // 1. Report scanner extracts structured rows on status tables & falls back to page text on detail views
+    const reportTableDoc = makeDoc({
+      href: "https://lmis.gov.et/reports",
+      title: "LMIS Status Report",
+      bodyChildren: [
+        el("table", {}, [
+          el("thead", {}, [
+            el("tr", {}, [
+              el("th", {}, ["Labor Name"]),
+              el("th", {}, ["Passport No"]),
+              el("th", {}, ["Application Status"]),
+              el("th", {}, ["Remark"]),
+            ]),
+          ]),
+          el("tbody", {}, [
+            el("tr", {}, [
+              el("td", {}, ["AYELECH BEKELE"]),
+              el("td", {}, ["EQ4455661"]),
+              el("td", {}, ["Rejected"]),
+              el("td", {}, ["Missing Insurance"]),
+            ]),
+          ]),
+        ]),
+      ],
+    });
+    const tableScan = scanPageForLmisReport(reportTableDoc);
+    assert.equal(tableScan.hasReportTable, true);
+    assert.equal(tableScan.structuredRows.length, 1);
+    assert.equal(tableScan.structuredRows[0]["Passport No"], "EQ4455661");
+
+    const detailReportScan = scanPageForLmisReport(
+      buildApplicantDetailMockDoc({
+        issuedMode: "completed",
+        includePassport: true,
+        includeExplicitLaborId: true,
+      })
+    );
+    assert.equal(detailReportScan.hasReportTable, false);
+    assert.ok(detailReportScan.reportPayload.includes("SELAMAWIT BEKELE WORKU"));
+
+    // 2. Reminder validation enforces backend boundaries
+    assert.equal(validateReminderDays([3, 2, 1, 0], "before", 3650), null);
+    assert.ok(validateReminderDays([0, 7], "after", 3650)); // after must start at 1
+    assert.ok(validateReminderDays([1.5], "before", 3650)); // whole numbers only
+    assert.ok(validateReminderDays(Array.from({ length: 13 }, (_, i) => i + 1), "before", 3650));
+
+    // 3. Extension direct import_lmis_contracts blocks non-contracts packages and runs dry_run -> confirm cleanly
+    const detailPkg = buildUnifiedDetailPackage({
+      sourceHost: "lmis.gov.et",
+      scan: scanPageForApplicantDetail(
+        buildApplicantDetailMockDoc({ issuedMode: "completed", includePassport: true })
+      ),
+    });
+    const session = {
+      agencyOrigin: "https://travel-agency-workflow-8n47.vercel.app",
+      user: { email: "lmis@agency.com", fullName: "LMIS Officer", roles: ["LMIS Officer"] },
+      csrfToken: "csrf-ext-1",
+    };
+    const blockedDetailAsContracts = await submitLmisContractsImport({
+      session,
+      pkg: detailPkg,
+      dryRun: true,
+    });
+    assert.equal(blockedDetailAsContracts.ok, false);
+
+    // 4. End-to-end backend endpoint wiring for extension + web client
+    const recordedCalls: Array<{ url: string; body: any }> = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: any, init?: any) => {
+      const urlStr = String(url);
+      const body = init?.body ? JSON.parse(init.body) : undefined;
+      recordedCalls.push({ url: urlStr, body });
+
+      if (urlStr.includes("import_lmis_report") || body?.op === "import_lmis_report") {
+        return new Response(
+          JSON.stringify({
+            message: {
+              dry_run: Boolean(body?.dry_run),
+              format: "json",
+              unmapped_columns: ["Extra"],
+              summary: { rows: 1, changed: 1, unchanged: 0, not_found: 0, issued_in_lmis: 0, needs_attention: 0 },
+              rows: [
+                {
+                  line: 1,
+                  passport_number: "EQ4455661",
+                  report_status: "Rejected",
+                  lmis_status: "REJECTED",
+                  lmis_check_status: body?.dry_run ? "not_checked" : "checked",
+                  result: "changed",
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+
+      if (urlStr.includes("list_lmis_checks") || body?.op === "list_lmis_checks") {
+        return new Response(
+          JSON.stringify({
+            message: {
+              summary: { total: 10, checked: 4, not_checked: 6 },
+              start: 0,
+              length: 50,
+              rows: [],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+
+      if (urlStr.includes("set_lmis_issue_date") || body?.op === "set_lmis_issue_date") {
+        return new Response(
+          JSON.stringify({
+            message: { name: "CLR-1", lmis_issue_date: body?.lmis_issue_date || null },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+
+      if (
+        urlStr.includes("get_reminder_settings") ||
+        urlStr.includes("update_reminder_settings") ||
+        body?.op === "get_reminder_settings" ||
+        body?.op === "update_reminder_settings"
+      ) {
+        return new Response(
+          JSON.stringify({
+            message: { reminders: [], roles: ["Admin", "Manager"], max_days: 3650 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+
+      if (urlStr.includes("import_lmis_contracts") || body?.op === "import_lmis_contracts") {
+        return new Response(
+          JSON.stringify({
+            message: {
+              import: body?.dry_run ? null : "LMI-100",
+              batch_id: body?.batch_id,
+              dry_run: Boolean(body?.dry_run),
+              replayed: false,
+              complete: true,
+              message: null,
+              summary: { total: 1, changed: 1, already_changed: 0, not_found: 0, needs_attention: 0 },
+              rows: [],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+
+      return new Response(JSON.stringify({ message: { csrf_token: "t" } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const contractsPkg = buildUnifiedContractsPackage({
+        sourceHost: "lmis.gov.et",
+        sourceUrl: "https://lmis.gov.et/contracts",
+        mappingMode: "auto",
+        records: [
+          {
+            line: 1,
+            labor_name: "TEST WORKER",
+            labor_id: "EF13195427",
+            job_position: "House Maid",
+            passport_no: "EQ1881726",
+            return_status: "Returned",
+          },
+        ],
+      });
+      await submitLmisContractsImport({ session, pkg: contractsPkg, dryRun: true });
+      await submitLmisContractsImport({ session, pkg: contractsPkg, dryRun: false });
+
+      await submitLmisReportImport({ session, report: tableScan.reportPayload, dryRun: true });
+      await importLmisReportV2({ report: tableScan.reportPayload, dryRun: false });
+
+      const checks = await listLmisChecksV2({ check_status: "not_checked", issued: "0", length: 50 });
+      assert.equal(checks.summary.not_checked, 6);
+
+      await assert.rejects(
+        () => updateLmisIssueDateV2("CLR-1", "2099-01-01"),
+        /future/i
+      );
+      const issueRes = await updateLmisIssueDateV2("CLR-1", "2026-12-10");
+      assert.equal(issueRes.lmis_issue_date, "2026-12-10");
+      const clearedRes = await updateLmisIssueDateV2("CLR-1", "");
+      assert.equal(clearedRes.lmis_issue_date, "");
+
+      const rem = await getReminderSettingsV2();
+      assert.equal(rem.max_days, 3650);
+      await updateReminderSettingsV2({ lmis_not_checked: { enabled: 1, days: [3, 7, 14], roles: ["Manager"] } });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    const contractCalls = recordedCalls.filter(
+      (c) => c.url.includes("import_lmis_contracts") || c.body?.op === "import_lmis_contracts"
+    );
+    assert.equal(contractCalls.length, 2);
+    assert.equal(contractCalls[0].body.dry_run, 1);
+    assert.equal("dry_run" in contractCalls[1].body, false);
+    assert.equal(contractCalls[0].body.records[0].return_status, undefined);
+
+    const reportCalls = recordedCalls.filter(
+      (c) => c.url.includes("import_lmis_report") || c.body?.op === "import_lmis_report"
+    );
+    assert.equal(reportCalls.length, 2);
+    assert.equal(reportCalls[0].body.dry_run, 1);
+    assert.equal("dry_run" in reportCalls[1].body, false);
+
+    const issueCalls = recordedCalls.filter(
+      (c) => c.url.includes("set_lmis_issue_date") || c.body?.op === "set_lmis_issue_date"
+    );
+    assert.equal(issueCalls.length, 2);
+    assert.equal(issueCalls[0].body.lmis_issue_date, "2026-12-10");
+    assert.equal(issueCalls[1].body.lmis_issue_date, "");
+
+    const reminderCalls = recordedCalls.filter(
+      (c) => c.url.includes("update_reminder_settings") || c.body?.op === "update_reminder_settings"
+    );
+    assert.equal(reminderCalls.length, 1);
   });
 });

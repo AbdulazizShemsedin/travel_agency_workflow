@@ -75,7 +75,6 @@ export interface V2PlacementRecord {
   musaned_issuing_authority?: string;
   musaned_payment_status?: string;
   musaned_request_status?: string;
-  musaned_epro?: string;
   embassy_approval_date?: string;
   epro_approval_date?: string;
   fmol_approval_date?: string;
