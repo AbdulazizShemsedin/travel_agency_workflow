@@ -211,7 +211,8 @@ export function buildUnifiedDetailPackage(params: {
 async function postClearanceWrite<T>(
   session: ExtensionAuthSession,
   op: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  isCsrfRetry = false
 ): Promise<ApiCallResult<T>> {
   if (!isApprovedAgencyOrigin(session.agencyOrigin)) {
     return {
@@ -222,7 +223,8 @@ async function postClearanceWrite<T>(
   }
 
   try {
-    const csrfToken = await ensureSessionCsrfToken(session);
+    const csrfToken = await ensureSessionCsrfToken(session, isCsrfRetry);
+    // Keep op exclusively in query string (?op=<op>) so it is never duplicated in JSON body.
     const res = await fetch(
       `${session.agencyOrigin}/api/method/agency_tracking.api.clearance.write?op=${encodeURIComponent(op)}`,
       {
@@ -246,18 +248,31 @@ async function postClearanceWrite<T>(
       parsed = null;
     }
 
+    const rawMsg = extractBackendErrorMessage(parsed, "");
+    const isCsrfError =
+      res.status === 400 &&
+      (parsed?.exc_type === "CSRFTokenError" || rawMsg.toLowerCase().includes("invalid request"));
+
+    if (isCsrfError && !isCsrfRetry) {
+      session.csrfToken = undefined;
+      return postClearanceWrite<T>(session, op, body, true);
+    }
+
     if (!res.ok) {
       return {
         ok: false,
         statusCode: res.status,
-        message: extractBackendErrorMessage(
-          parsed,
-          res.status === 401
+        message:
+          rawMsg ||
+          (res.status === 400
+            ? "Invalid request or missing security token. Try signing out and back in."
+            : res.status === 401
             ? "Your session expired. Please sign in again."
             : res.status === 403
             ? "You do not have permission for this LMIS operation."
-            : `Request failed (HTTP ${res.status}).`
-        ),
+            : res.status >= 500
+            ? `Travel Agency System backend is unavailable (HTTP ${res.status}).`
+            : `Request failed (HTTP ${res.status}).`),
       };
     }
 
@@ -276,7 +291,7 @@ async function postClearanceWrite<T>(
     return {
       ok: false,
       statusCode: 0,
-      message: "Unable to connect to the Travel Agency System.",
+      message: "Unable to connect to the Travel Agency System. Check your network connection.",
     };
   }
 }

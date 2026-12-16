@@ -862,7 +862,16 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
         body,
       });
 
-      if (urlStr.includes("op=get_current_user")) {
+      const op = new URLSearchParams(urlStr.split("?")[1] || "").get("op") || body?.op;
+
+      if (op === "get_current_user") {
+        // Simulate real Frappe behavior: authenticated POST without CSRF throws 400 Invalid Request!
+        if (method === "POST" && isLoggedIn && !headers["X-Frappe-CSRF-Token"]) {
+          return new Response(
+            JSON.stringify({ exc_type: "CSRFTokenError", message: "Invalid Request" }),
+            { status: 400, headers: { "content-type": "application/json" } }
+          );
+        }
         return new Response(
           JSON.stringify(
             isLoggedIn
@@ -879,7 +888,13 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
         );
       }
 
-      if (urlStr.includes("op=get_csrf_token")) {
+      if (op === "get_csrf_token") {
+        if (method === "POST" && isLoggedIn && !headers["X-Frappe-CSRF-Token"]) {
+          return new Response(
+            JSON.stringify({ exc_type: "CSRFTokenError", message: "Invalid Request" }),
+            { status: 400, headers: { "content-type": "application/json" } }
+          );
+        }
         return new Response(
           JSON.stringify({ message: { csrf_token: "csrf_session_token" } }),
           { status: 200, headers: { "content-type": "application/json" } }
@@ -906,16 +921,16 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
     }) as typeof fetch;
 
     try {
-      // 1. Existing active browser session is reused automatically via POST auth.read
+      // 1. Existing active browser session is reused automatically via GET (never hitting 400 CSRFTokenError)
       const autoDetected = await detectExistingSession("https://travel-agency-workflow-8n47.vercel.app");
       assert.equal(autoDetected.state, "authenticated");
       assert.equal(autoDetected.reusedExistingSession, true);
       assert.equal(autoDetected.session?.user.email, "lmis@agency.com");
       assert.equal(calls[0].credentials, "include");
-      assert.equal(calls[0].method, "POST");
-      assert.deepEqual(calls[0].body, { op: "get_current_user" });
-      assert.equal(calls[1].method, "POST");
-      assert.deepEqual(calls[1].body, { op: "get_csrf_token" });
+      assert.equal(calls[0].method, "GET");
+      assert.equal(calls[0].url, "https://travel-agency-workflow-8n47.vercel.app/api/method/agency_tracking.api.auth.read?op=get_current_user");
+      assert.equal(calls[1].method, "GET");
+      assert.equal(calls[1].url, "https://travel-agency-workflow-8n47.vercel.app/api/method/agency_tracking.api.auth.read?op=get_csrf_token");
 
       // 2. Logout clears session with X-Frappe-CSRF-Token
       await signOutExtensionSession(autoDetected.session);
@@ -935,7 +950,7 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
       assert.equal(badLogin.state, "sign_in_required");
       assert.equal(badLogin.session, null);
 
-      // 4. Valid staff credentials authenticate via /api/method/login and verify get_current_user
+      // 4. Valid staff credentials authenticate via /api/method/login and verify get_current_user via GET
       const goodLogin = await signInExtensionWithCredentials({
         agencyOrigin: "https://travel-agency-workflow-8n47.vercel.app",
         email: "lmis@agency.com",
@@ -945,6 +960,18 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
       assert.equal(goodLogin.session?.user.email, "lmis@agency.com");
       const loginCall = calls.findLast((c) => c.url.endsWith("/api/method/login"));
       assert.deepEqual(loginCall?.body, { usr: "lmis@agency.com", pwd: "valid-pass" });
+
+      // 5. Proxy 404 on GET falls back to POST without duplicating op; HTTP 400 never reports "service_unavailable"
+      globalThis.fetch = (async (_u: any, init?: any) => {
+        if ((init?.method || "GET") === "GET") return new Response("404 page not found", { status: 404 });
+        return new Response(JSON.stringify({ exc_type: "CSRFTokenError", message: "Invalid Request" }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        });
+      }) as typeof fetch;
+      const csrf400Res = await detectExistingSession("https://travel-agency-workflow-8n47.vercel.app");
+      assert.equal(csrf400Res.state, "invalid_request");
+      assert.match(csrf400Res.message, /400 Invalid Request/);
     } finally {
       globalThis.fetch = originalFetch;
     }

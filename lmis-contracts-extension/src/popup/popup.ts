@@ -151,6 +151,7 @@ function renderAuthState(res: {
     authenticated: "Signed in",
     sign_in_required: "Sign-in required",
     unauthorized: "Unauthorized",
+    invalid_request: "Request error",
     service_unavailable: "Service unavailable",
   };
 

@@ -2,8 +2,8 @@
  * Extension Authentication — Standard Agency Session & Login
  *
  * Uses the Travel Agency System's normal session endpoints:
- * - POST /api/method/agency_tracking.api.auth.read?op=get_current_user (reuses existing browser session)
- * - POST /api/method/agency_tracking.api.auth.read?op=get_csrf_token
+ * - GET  /api/method/agency_tracking.api.auth.read?op=get_current_user (reuses existing browser session)
+ * - GET  /api/method/agency_tracking.api.auth.read?op=get_csrf_token
  * - POST /api/method/login  ({ usr, pwd })
  * - POST /api/method/logout
  *
@@ -27,6 +27,7 @@ export type ExtensionAuthStateKind =
   | "authenticated"
   | "sign_in_required"
   | "unauthorized"
+  | "invalid_request"
   | "service_unavailable";
 
 export interface ExtensionUserIdentity {
@@ -179,14 +180,24 @@ function unwrapCurrentUser(data: Record<string, any> | null): ExtensionUserIdent
 }
 
 async function fetchSessionCsrfToken(agencyOrigin: string): Promise<string | undefined> {
-  const res = await fetchJsonWithSession(
+  // Read endpoints use GET (?op in query) so Frappe never triggers CSRFTokenError on the token fetch itself.
+  let res = await fetchJsonWithSession(
     `${agencyOrigin}/api/method/agency_tracking.api.auth.read?op=get_csrf_token`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ op: "get_csrf_token" }),
-    }
+    { method: "GET" }
   );
+
+  // Fallback for proxies redirecting GET to an unimplemented /v1 route: POST with op in JSON body only.
+  if (res.status === 404) {
+    res = await fetchJsonWithSession(
+      `${agencyOrigin}/api/method/agency_tracking.api.auth.read`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "get_csrf_token" }),
+      }
+    );
+  }
+
   if (!res.ok || !res.data) return undefined;
   const msg = res.data.message;
   const token =
@@ -209,7 +220,35 @@ function classifyFailure(status: number, data: Record<string, any> | null): Exte
     return {
       state: "sign_in_required",
       session: null,
-      message: serverMsg || "Your agency session expired. Please sign in with your staff account.",
+      message: serverMsg || "Invalid credentials or expired session. Please sign in again.",
+    };
+  }
+  if (status === 400 || status === 417 || status === 422) {
+    const isCsrf =
+      data?.exc_type === "CSRFTokenError" ||
+      serverMsg.toLowerCase().includes("invalid request");
+    return {
+      state: "invalid_request",
+      session: null,
+      message: isCsrf
+        ? "Session security token rejected (HTTP 400 Invalid Request). Sign in again or reload."
+        : serverMsg || `Invalid API request (HTTP ${status}).`,
+    };
+  }
+  if (status === 404) {
+    return {
+      state: "invalid_request",
+      session: null,
+      message: "Session check endpoint returned HTTP 404. Verify the selected environment deployment.",
+    };
+  }
+  if (status >= 500) {
+    return {
+      state: "service_unavailable",
+      session: null,
+      message:
+        serverMsg ||
+        `Travel Agency System backend is unavailable (HTTP ${status}). Please try again.`,
     };
   }
   return {
@@ -217,9 +256,7 @@ function classifyFailure(status: number, data: Record<string, any> | null): Exte
     session: null,
     message:
       serverMsg ||
-      (status > 0
-        ? `Unable to verify your session (server returned status ${status}). Please try again.`
-        : "Unable to reach the Travel Agency System. Check your network connection and try again."),
+      "Unable to reach the Travel Agency System. Check your network connection or host permissions and try again.",
   };
 }
 
@@ -240,6 +277,51 @@ function extractFriendlyMessage(data: Record<string, any> | null): string {
   return typeof candidate === "string" ? candidate.replace(/<[^>]*>/g, " ").trim() : "";
 }
 
+async function probeOriginSession(origin: string): Promise<ExtensionAuthResult> {
+  // Primary check uses GET (?op in query) so an active session cookie never hits Frappe's POST CSRF gate.
+  let res = await fetchJsonWithSession(
+    `${origin}/api/method/agency_tracking.api.auth.read?op=get_current_user`,
+    { method: "GET" }
+  );
+
+  // Fallback ONLY if GET hits 404 (e.g., an older proxy redirecting GET to /v1/me): POST with op in JSON body only.
+  if (res.status === 404) {
+    res = await fetchJsonWithSession(
+      `${origin}/api/method/agency_tracking.api.auth.read`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "get_current_user" }),
+      }
+    );
+  }
+
+  if (res.ok) {
+    const identity = unwrapCurrentUser(res.data);
+    if (identity) {
+      const csrfToken = await fetchSessionCsrfToken(origin);
+      await writeLocalPref(AGENCY_ORIGIN_PREF_KEY, origin);
+      return {
+        state: "authenticated",
+        session: {
+          agencyOrigin: origin,
+          user: identity,
+          csrfToken,
+        },
+        reusedExistingSession: true,
+        message: `Signed in as ${identity.fullName || identity.email}.`,
+      };
+    }
+    return {
+      state: "sign_in_required",
+      session: null,
+      message: "Sign in with your Travel Agency staff email and password.",
+    };
+  }
+
+  return classifyFailure(res.status, res.data);
+}
+
 /**
  * Checks if the browser profile already has a valid authenticated session for the
  * Travel Agency System and reuses it automatically via browser session cookies.
@@ -247,69 +329,36 @@ function extractFriendlyMessage(data: Record<string, any> | null): string {
 export async function detectExistingSession(
   originOverride?: string
 ): Promise<ExtensionAuthResult> {
+  if (originOverride) {
+    const target = normalizeAgencyOrigin(originOverride);
+    if (!isApprovedAgencyOrigin(target)) {
+      return {
+        state: "invalid_request",
+        session: null,
+        message: "Selected Travel Agency System URL is not an approved origin.",
+      };
+    }
+    return probeOriginSession(target);
+  }
+
+  // Always check the configured/selected environment first so another tab's error never masks it.
   const configured = await getConfiguredAgencyOrigin();
-  const openOrigins = originOverride ? [] : await findOpenApprovedOrigins();
+  const primaryResult = await probeOriginSession(configured);
+  if (primaryResult.state === "authenticated") {
+    return primaryResult;
+  }
 
-  // Order candidates: explicit override > open browser tab > saved/default origin > remaining approved origins
-  const candidates: string[] = [];
-  for (const cand of [
-    originOverride ? normalizeAgencyOrigin(originOverride) : "",
-    ...openOrigins,
-    configured,
-  ]) {
-    if (cand && isApprovedAgencyOrigin(cand) && !candidates.includes(cand)) {
-      candidates.push(cand);
+  // If not signed in on the configured environment, adopt an open browser tab ONLY if it is authenticated.
+  const openOrigins = await findOpenApprovedOrigins();
+  for (const openOrigin of openOrigins) {
+    if (openOrigin === configured) continue;
+    const tabResult = await probeOriginSession(openOrigin);
+    if (tabResult.state === "authenticated") {
+      return tabResult;
     }
   }
 
-  let firstFailure: ExtensionAuthResult | null = null;
-
-  for (const origin of candidates) {
-    const res = await fetchJsonWithSession(
-      `${origin}/api/method/agency_tracking.api.auth.read?op=get_current_user`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ op: "get_current_user" }),
-      }
-    );
-
-    if (res.ok) {
-      const identity = unwrapCurrentUser(res.data);
-      if (identity) {
-        const csrfToken = await fetchSessionCsrfToken(origin);
-        await writeLocalPref(AGENCY_ORIGIN_PREF_KEY, origin);
-        return {
-          state: "authenticated",
-          session: {
-            agencyOrigin: origin,
-            user: identity,
-            csrfToken,
-          },
-          reusedExistingSession: true,
-          message: `Signed in as ${identity.fullName || identity.email}.`,
-        };
-      }
-      // Valid server response, currently Guest (not signed in on this origin)
-      if (!firstFailure) {
-        firstFailure = {
-          state: "sign_in_required",
-          session: null,
-          message: "Sign in with your Travel Agency staff email and password.",
-        };
-      }
-    } else if (!firstFailure) {
-      firstFailure = classifyFailure(res.status, res.data);
-    }
-  }
-
-  return (
-    firstFailure || {
-      state: "sign_in_required",
-      session: null,
-      message: "Sign in with your Travel Agency staff email and password.",
-    }
-  );
+  return primaryResult;
 }
 
 /**
@@ -386,12 +435,12 @@ export async function signInExtensionWithCredentials(params: {
   }
 
   return {
-    state: verified.state === "service_unavailable" ? "service_unavailable" : "sign_in_required",
+    state: verified.state,
     session: null,
     message:
-      verified.state === "service_unavailable"
-        ? verified.message
-        : "Login succeeded, but your browser did not establish a session cookie for this origin.",
+      verified.state === "sign_in_required"
+        ? "Login succeeded, but your browser did not establish a session cookie for this origin."
+        : verified.message,
   };
 }
 
@@ -420,12 +469,15 @@ export async function signOutExtensionSession(
 }
 
 export async function ensureSessionCsrfToken(
-  session: ExtensionAuthSession
+  session: ExtensionAuthSession,
+  forceRefresh = false
 ): Promise<string | undefined> {
-  if (session.csrfToken) return session.csrfToken;
+  if (!forceRefresh && session.csrfToken) return session.csrfToken;
   const fresh = await fetchSessionCsrfToken(session.agencyOrigin);
   if (fresh) {
     session.csrfToken = fresh;
+  } else if (forceRefresh) {
+    session.csrfToken = undefined;
   }
   return fresh;
 }

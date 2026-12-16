@@ -151,6 +151,7 @@ body {
 
 .auth-sign_in_required,
 .auth-session_expired,
+.auth-invalid_request,
 .auth-unauthorized {
   background: var(--warn-bg);
   color: var(--warn-ink);
