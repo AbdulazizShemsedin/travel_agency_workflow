@@ -68,6 +68,11 @@ const RESULTS: ReadonlyArray<{ key: LmisImportResult; label: string; className: 
     className: "border-emerald-300 dark:border-emerald-800 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300",
   },
   {
+    key: "labor_id_replaced",
+    label: "Updated — Labor ID replaced",
+    className: "border-emerald-300 dark:border-emerald-800 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300",
+  },
+  {
     key: "already_changed",
     label: "Already Issued",
     className: "border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 text-sky-800 dark:text-sky-300",
@@ -149,6 +154,7 @@ function ResultRows({ rows }: { rows: V2LmisImportRow[] }) {
     "not_found",
     "changed",
     "updated",
+    "labor_id_replaced",
     "already_changed",
     "already_issued",
   ];
@@ -179,12 +185,19 @@ function ResultRows({ rows }: { rows: V2LmisImportRow[] }) {
                   </Badge>
                 </th>
               </tr>
-              {group.map((r) => (
+              {group.map((r) => {
+                const prevLaborId = (r.previous_labor_id || r.old_labor_id || "").trim();
+                const hasLaborIdReplacement = Boolean(
+                  prevLaborId && r.labor_id && prevLaborId !== r.labor_id
+                );
+                return (
                 <tr key={r.line}>
                   <td className="py-1.5 px-2.5 font-mono text-slate-400">{r.line}</td>
                   <td className="py-1.5 px-2.5 font-mono font-semibold">{r.passport_number || "—"}</td>
                   <td className="py-1.5 px-2.5">{r.labor_name || "—"}</td>
-                  <td className="py-1.5 px-2.5 font-mono">{r.labor_id || "—"}</td>
+                  <td className="py-1.5 px-2.5 font-mono">
+                    {hasLaborIdReplacement ? `${prevLaborId} → ${r.labor_id}` : r.labor_id || "—"}
+                  </td>
                   <td className="py-1.5 px-2.5">{r.job_position || "—"}</td>
                   <td className="py-1.5 px-2.5">
                     {r.applicant ? (
@@ -200,6 +213,11 @@ function ResultRows({ rows }: { rows: V2LmisImportRow[] }) {
                     )}
                   </td>
                   <td className="py-1.5 px-2.5 max-w-xs text-slate-600 dark:text-zinc-300">
+                    {hasLaborIdReplacement && (
+                      <span className="block font-medium text-emerald-700 dark:text-emerald-300">
+                        Labor ID updated from {prevLaborId} to {r.labor_id}.
+                      </span>
+                    )}
                     {r.reason ||
                       (r.result === "already_changed" || r.result === "already_issued"
                         ? "This applicant is already marked as Issued. No update was necessary."
@@ -208,7 +226,7 @@ function ResultRows({ rows }: { rows: V2LmisImportRow[] }) {
                         : r.result === "ambiguous"
                         ? "Multiple possible matches were found. This record requires review."
                         : r.result === "labor_id_conflict"
-                        ? "Extracted Labor ID conflicts with an existing record; nothing was overwritten."
+                        ? "Extracted Labor ID belongs to a different applicant; nothing was transferred."
                         : r.previous_status
                           ? `LMIS: ${r.previous_status} → Issued`
                           : "—")}
@@ -219,7 +237,8 @@ function ResultRows({ rows }: { rows: V2LmisImportRow[] }) {
                     ))}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           );
         })}
@@ -304,7 +323,10 @@ export function LmisBulkImportModal({
       if (res.replayed) {
         toast.info("This batch was already imported. Nothing was changed.");
       } else {
-        const updatedCount = (res.summary.changed ?? 0) + (res.summary.updated ?? 0);
+        const updatedCount =
+          (res.summary.changed ?? 0) +
+          (res.summary.updated ?? 0) +
+          (res.summary.labor_id_replaced ?? 0);
         const alreadyCount = (res.summary.already_changed ?? 0) + (res.summary.already_issued ?? 0);
         toast.success("LMIS import completed", {
           description: res.message || `${updatedCount} updated, ${alreadyCount} already Issued, ${res.summary.not_found ?? 0} not found.`,
@@ -314,8 +336,15 @@ export function LmisBulkImportModal({
         [
           "operational_workspace_v2",
           "v2_clearance_steps_queue",
+          "v2_clearance_queue",
           "v2_clearance_grid",
           "applicants",
+          "applicant",
+          "placements",
+          "placement",
+          "clearance_steps_for_applicant",
+          "placement_clearance_steps",
+          "applicants-placement-join",
           "v2_lmis_imports",
           "v2_lmis_checks",
         ].map((key) => queryClient.invalidateQueries({ queryKey: [key] }))
@@ -387,8 +416,15 @@ export function LmisBulkImportModal({
           [
             "operational_workspace_v2",
             "v2_clearance_steps_queue",
+            "v2_clearance_queue",
             "v2_clearance_grid",
             "applicants",
+            "applicant",
+            "placements",
+            "placement",
+            "clearance_steps_for_applicant",
+            "placement_clearance_steps",
+            "applicants-placement-join",
             "v2_lmis_checks",
           ].map((key) => queryClient.invalidateQueries({ queryKey: [key] }))
         );
@@ -477,7 +513,7 @@ export function LmisBulkImportModal({
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#181820] border border-slate-200 dark:border-[#26262f] flex items-start gap-2.5">
                 <Info className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
                 <div className="text-[11px] text-slate-600 dark:text-zinc-300 leading-relaxed">
-                  <strong>How this works:</strong> Membership in the LMIS <strong>Contracts</strong> table indicates the applicant&apos;s LMIS clearance is <strong>Issued</strong>. Rows are matched by <strong>Passport No</strong>. The Labor ID is saved on the applicant and never overwrites a different one.
+                  <strong>How this works:</strong> Membership in the LMIS <strong>Contracts</strong> table indicates the applicant&apos;s Ethiopian LMIS clearance is <strong>Issued</strong>. Rows are matched by <strong>Passport No</strong>. Ethiopian LMIS is authoritative for matched applicants (updating new or changed Labor IDs and mapped LMIS fields), while cross-applicant Labor ID conflicts are blocked for review.
                 </div>
               </div>
 
@@ -854,7 +890,7 @@ export function LmisBulkImportModal({
                 : busy === "import"
                   ? "Importing..."
                   : preview
-                    ? `Confirm Import (${(preview.summary.changed ?? 0) + (preview.summary.updated ?? 0)} to update)`
+                    ? `Confirm Import (${(preview.summary.changed ?? 0) + (preview.summary.updated ?? 0) + (preview.summary.labor_id_replaced ?? 0)} to update)`
                     : "Preview again"}
             </Button>
           )}

@@ -603,10 +603,19 @@ describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
       path.join(process.cwd(), "travel-agency-extension/manifest.json"),
       "utf8"
     );
+    const bulkModalSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/components/operational/LmisBulkImportModal.tsx"),
+      "utf8"
+    );
     const oldPopupSrc = fs.readFileSync(
       path.join(process.cwd(), "travel-agency-extension/src/popup/popup.html"),
       "utf8"
     );
+
+    assert.equal(bulkModalSrc.includes("never overwrites a different one"), false);
+    assert.ok(bulkModalSrc.includes("labor_id_replaced"));
+    assert.ok(bulkModalSrc.includes("\"applicant\""));
+    assert.ok(bulkModalSrc.includes("\"v2_clearance_queue\""));
 
     assert.ok(followUpSrc.includes("Import Issued Records from LMIS"));
     assert.equal(followUpSrc.includes("LMIS_SELECTABLE_WORKING_STATUSES"), false);

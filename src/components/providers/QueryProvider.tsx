@@ -108,9 +108,33 @@ export function QueryProvider({ children }: { children: React.ReactNode }) {
       clearTimeout(timer);
       timer = setTimeout(() => queryClient.invalidateQueries({ queryKey: ["undoable_step"] }), 200);
     });
+
+    const handleExtensionLmisImport = () => {
+      const refreshKeys = [
+        "operational_workspace_v2",
+        "v2_clearance_steps_queue",
+        "v2_clearance_queue",
+        "v2_clearance_grid",
+        "applicants",
+        "applicant",
+        "placements",
+        "placement",
+        "clearance_steps_for_applicant",
+        "placement_clearance_steps",
+        "applicants-placement-join",
+        "v2_lmis_imports",
+        "v2_lmis_checks",
+      ];
+      refreshKeys.forEach((key) => {
+        void queryClient.invalidateQueries({ queryKey: [key] });
+      });
+    };
+    window.addEventListener("LMIS_IMPORT_COMPLETED", handleExtensionLmisImport);
+
     return () => {
       clearTimeout(timer);
       unsubscribe();
+      window.removeEventListener("LMIS_IMPORT_COMPLETED", handleExtensionLmisImport);
     };
   }, [queryClient]);
 

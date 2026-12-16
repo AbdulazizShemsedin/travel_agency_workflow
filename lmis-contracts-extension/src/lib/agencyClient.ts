@@ -52,9 +52,17 @@ export interface UnifiedLmisPackage {
 export interface ContractsImportSummary {
   total: number;
   changed: number;
+  updated?: number;
+  labor_id_replaced?: number;
   already_changed: number;
+  already_issued?: number;
   not_found: number;
+  ambiguous?: number;
+  labor_id_conflict?: number;
   needs_attention: number;
+  needs_review?: number;
+  invalid?: number;
+  failed?: number;
 }
 
 export interface ContractsImportRowResult {
@@ -62,8 +70,25 @@ export interface ContractsImportRowResult {
   passport_number: string;
   labor_name: string;
   labor_id: string;
+  previous_labor_id?: string | null;
+  old_labor_id?: string | null;
+  labor_id_replaced?: boolean;
+  updated_fields?: string[];
   job_position: string;
-  result: "changed" | "already_changed" | "not_found" | "needs_attention" | string;
+  result:
+    | "changed"
+    | "updated"
+    | "labor_id_replaced"
+    | "already_changed"
+    | "already_issued"
+    | "not_found"
+    | "ambiguous"
+    | "labor_id_conflict"
+    | "needs_attention"
+    | "needs_review"
+    | "invalid"
+    | "failed"
+    | string;
   reason?: string;
   warnings?: string[];
   applicant?: string | null;

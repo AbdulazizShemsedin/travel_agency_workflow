@@ -18,6 +18,7 @@ import {
 export type LmisImportResult =
   | "changed"
   | "updated"
+  | "labor_id_replaced"
   | "already_changed"
   | "already_issued"
   | "not_found"
@@ -34,6 +35,10 @@ export interface V2LmisImportRow {
   passport_number: string;
   labor_name: string;
   labor_id: string;
+  previous_labor_id?: string | null;
+  old_labor_id?: string | null;
+  labor_id_replaced?: boolean;
+  updated_fields?: string[];
   job_position: string;
   result: LmisImportResult;
   reason: string;
@@ -45,7 +50,7 @@ export interface V2LmisImportRow {
   previous_status: string | null;
 }
 
-export type V2LmisImportSummary = Record<"total" | LmisImportResult, number>;
+export type V2LmisImportSummary = { total: number } & Partial<Record<LmisImportResult, number>>;
 
 export interface V2LmisImport {
   /** The saved import's name; null for a dry run. */
