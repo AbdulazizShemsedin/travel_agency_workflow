@@ -332,7 +332,12 @@ function parseDelimitedInput(text: string): ParsedLmisContractsInput {
   return { sourceMode: "contracts_table", rows, parseErrors: [] };
 }
 
-const VERIFICATION_ONLY_TOKENS = new Set(["CHECKED", "NOT CHECKED", "NOT_CHECKED"]);
+const VERIFICATION_ONLY_TOKENS = new Set([
+  "CHECKED",
+  "UNCHECKED",
+  "NOT CHECKED",
+  "NOT_CHECKED",
+]);
 
 function stripVerificationToken(value?: string | null): string {
   const clean = String(value ?? "").trim();

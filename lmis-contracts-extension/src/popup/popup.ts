@@ -27,12 +27,10 @@ import {
   type LmisReportScanResult,
 } from "../lib/statusReportScanner";
 import {
-  clearAuthDiagnostics,
   DEFAULT_AGENCY_ORIGIN,
   detectExistingSession,
   getAuthDiagnostics,
   getConfiguredAgencyOrigin,
-  setConfiguredAgencyOrigin,
   signInExtensionWithCredentials,
   signOutExtensionSession,
   type ExtensionAuthResult,
@@ -41,18 +39,14 @@ import {
 import {
   buildStructuredDetailReportPayload,
   buildUnifiedContractsPackage,
-  submitLmisContractsImport,
-  submitLmisReportImport,
-  type ContractsImportResponse,
-  type ReportImportResponse,
   type UnifiedLmisPackage,
 } from "../lib/agencyClient";
 
 const chromeExt = (globalThis as any).chrome;
 
 // Header & Auth DOM elements
-const agencyOriginSelect = document.getElementById("agency-origin-select") as HTMLSelectElement;
 const headerUserSub = document.getElementById("header-user-sub") as HTMLSpanElement;
+const btnSigninToggle = document.getElementById("btn-signin-toggle") as HTMLButtonElement;
 const btnLogout = document.getElementById("btn-logout") as HTMLButtonElement;
 const authPanel = document.getElementById("auth-panel") as HTMLElement;
 const authBadge = document.getElementById("auth-badge") as HTMLDivElement;
@@ -99,32 +93,6 @@ const chkVerifyContracts = document.getElementById("chk-verify-contracts") as HT
 const chkSaveLayout = document.getElementById("chk-save-layout") as HTMLInputElement;
 const btnConfirmMapping = document.getElementById("btn-confirm-mapping") as HTMLButtonElement;
 
-// Workspace Views (Screen 1 Summary vs Screen 2 Preview)
-const previewSection = document.getElementById("preview-section") as HTMLElement;
-const previewWarnings = document.getElementById("preview-warnings") as HTMLDivElement;
-const summaryView = document.getElementById("summary-view") as HTMLDivElement;
-const summaryModePill = document.getElementById("summary-mode-pill") as HTMLDivElement;
-const summaryCountNum = document.getElementById("summary-count-num") as HTMLDivElement;
-const summaryHeadline = document.getElementById("summary-headline") as HTMLDivElement;
-const summarySubtext = document.getElementById("summary-subtext") as HTMLDivElement;
-
-const previewView = document.getElementById("preview-view") as HTMLDivElement;
-const previewModeBadge = document.getElementById("preview-mode-badge") as HTMLSpanElement;
-const previewCounts = document.getElementById("preview-counts") as HTMLSpanElement;
-const btnPreviewBack = document.getElementById("btn-preview-back") as HTMLButtonElement;
-const previewTableWrap = document.getElementById("preview-table-wrap") as HTMLDivElement;
-const previewTableBody = document.getElementById("preview-table-body") as HTMLTableSectionElement;
-const previewDetailWrap = document.getElementById("preview-detail-wrap") as HTMLDivElement;
-
-const backendResultBox = document.getElementById("backend-result-box") as HTMLDivElement;
-const backendResultHeader = document.getElementById("backend-result-header") as HTMLDivElement;
-const backendResultCounts = document.getElementById("backend-result-counts") as HTMLDivElement;
-const backendResultNote = document.getElementById("backend-result-note") as HTMLDivElement;
-const backendResultRows = document.getElementById("backend-result-rows") as HTMLDivElement;
-
-const btnSaveImport = document.getElementById("btn-save-import") as HTMLButtonElement;
-const btnPreviewToggle = document.getElementById("btn-preview-toggle") as HTMLButtonElement;
-
 type FrameCandidate = ContractGridCandidate & { frameId: number };
 
 let activeTabId: number | null = null;
@@ -134,6 +102,7 @@ let domainAuthorized = false;
 
 let agencyOrigin = DEFAULT_AGENCY_ORIGIN;
 let authSession: ExtensionAuthSession | null = null;
+let isAuthPanelOpen = false;
 type UiAuthState = ExtensionAuthResult["state"] | "connecting";
 
 let lastScan: FrameCandidate[] = [];
@@ -141,16 +110,9 @@ let currentCandidate: FrameCandidate | null = null;
 let lastDetailScan: ApplicantDetailScanResult | null = null;
 let lastReportScan: LmisReportScanResult | null = null;
 let activeMode: "contracts_table" | "status_report" | "applicant_detail" | null = null;
-let isPreviewViewOpen = false;
 let blockedFrameUrl = "";
 let activeMappingMode: "auto" | "remembered" | "manual_confirmed" = "auto";
 let collectedRows: CollectedContractRow[] = [];
-
-// Preserved in memory between Dry-Run check and Commit so Save/Preview send the identical batch_id
-let pendingContractsPkg: UnifiedLmisPackage | null = null;
-let pendingReportText = "";
-let hasDryRunPreview = false;
-let isSubmittingBackend = false;
 
 function showStatus(kind: "working" | "success" | "error" | "hidden", title = "", detail = "") {
   if (kind === "hidden") {
@@ -165,17 +127,22 @@ function showStatus(kind: "working" | "success" | "error" | "hidden", title = ""
   statusDetail.textContent = detail;
 }
 
-function setPreviewView(open: boolean) {
-  isPreviewViewOpen = open;
-  summaryView.style.display = open ? "none" : "flex";
-  previewView.style.display = open ? "flex" : "none";
-  btnPreviewToggle.style.display = open ? "none" : "inline-flex";
-}
-
 function updateModeTabsUI() {
   btnModeTable?.classList.toggle("active", activeMode === "contracts_table");
   btnModeReport?.classList.toggle("active", activeMode === "status_report");
   btnModeDetail?.classList.toggle("active", activeMode === "applicant_detail");
+}
+
+function syncAuthPanelVisibility(resState: UiAuthState) {
+  if (resState === "authenticated") {
+    isAuthPanelOpen = false;
+    authPanel.style.display = "none";
+    return;
+  }
+  authPanel.style.display = isAuthPanelOpen ? "flex" : "none";
+  if (btnSigninToggle) {
+    btnSigninToggle.textContent = isAuthPanelOpen ? "Close" : "Sign in";
+  }
 }
 
 function renderAuthState(res: {
@@ -195,14 +162,15 @@ function renderAuthState(res: {
   };
 
   if (res.state === "authenticated" && res.session) {
-    headerUserSub.textContent = `Connected • ${res.session.user.email}`;
+    headerUserSub.textContent = `Signed in • ${res.session.user.email}`;
+    btnSigninToggle.style.display = "none";
     btnLogout.style.display = "inline-flex";
-    authPanel.style.display = "none";
+    syncAuthPanelVisibility(res.state);
   } else {
     headerUserSub.textContent =
-      res.state === "connecting" ? "Checking session…" : "Sign in to save to Travel Agency";
+      res.state === "connecting" ? "Checking agency session…" : "Not signed in";
     btnLogout.style.display = "none";
-    authPanel.style.display = "flex";
+    btnSigninToggle.style.display = "inline-flex";
 
     const cssSuffix = res.state;
     authBadge.textContent = badgeLabels[res.state];
@@ -212,6 +180,7 @@ function renderAuthState(res: {
     const showForms = res.state !== "connecting";
     authHandoffRow.style.display = showForms ? "flex" : "none";
     authLoginForm.style.display = showForms ? "flex" : "none";
+    syncAuthPanelVisibility(res.state);
   }
 
   const diags = getAuthDiagnostics();
@@ -227,13 +196,6 @@ function renderAuthState(res: {
   }
 
   updateActionButtonsState();
-}
-
-function resetBackendPreviewState() {
-  pendingContractsPkg = null;
-  pendingReportText = "";
-  hasDryRunPreview = false;
-  if (backendResultBox) backendResultBox.style.display = "none";
 }
 
 function getActiveReportPayload(): string {
@@ -258,12 +220,8 @@ function isCurrentExtractionReady(): { contracts: boolean; report: boolean; any:
 
 function updateActionButtonsState() {
   const ready = isCurrentExtractionReady();
-  const canSubmit = Boolean(authSession) && !isSubmittingBackend && ready.any;
-
-  btnSaveImport.disabled = !canSubmit;
-  btnPreviewToggle.disabled = isSubmittingBackend || !ready.any;
   btnCopyFallback.disabled = !ready.any;
-  btnRetry.disabled = isSubmittingBackend;
+  btnRetry.disabled = false;
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -293,460 +251,69 @@ function buildCurrentContractsPackage(): UnifiedLmisPackage | null {
   return null;
 }
 
-function formatContractResultLabel(result: string, isPreview: boolean): string {
-  switch (result) {
-    case "changed":
-    case "updated":
-      return isPreview ? "Ready to update" : "Updated";
-    case "labor_id_replaced":
-      return isPreview ? "Will replace Labor ID" : "Updated — Labor ID replaced";
-    case "already_changed":
-    case "already_issued":
-      return "Already Issued";
-    case "not_found":
-      return "Not found";
-    case "ambiguous":
-      return "Ambiguous";
-    case "labor_id_conflict":
-      return "Labor ID conflict";
-    case "needs_attention":
-    case "needs_review":
-      return "Needs attention";
-    case "invalid":
-      return "Invalid";
-    case "failed":
-      return "Failed";
-    default:
-      return result.replace(/_/g, " ");
-  }
-}
-
-function formatReportResultLabel(result: string): string {
-  switch (result) {
-    case "changed":
-      return "Updated";
-    case "unchanged":
-      return "No change";
-    case "not_found":
-      return "Not found";
-    case "issued_in_lmis":
-      return "Already Issued (open Contracts table to import)";
-    case "needs_attention":
-      return "Needs attention";
-    default:
-      return result.replace(/_/g, " ");
-  }
-}
-
-function clearElement(el: HTMLElement) {
-  while (el.firstChild) el.removeChild(el.firstChild);
-}
-
-function renderContractsBackendResult(res: ContractsImportResponse) {
-  backendResultBox.style.display = "flex";
-  backendResultHeader.textContent = res.dry_run
-    ? `Preview check (${res.summary.total} record${res.summary.total === 1 ? "" : "s"}) — Not saved yet`
-    : res.replayed
-    ? "Already saved — No duplicate changes made"
-    : `Saved (${res.import || res.batch_id})`;
-
-  clearElement(backendResultCounts);
-  const updatedCount = (res.summary.changed ?? 0) + (res.summary.updated ?? 0);
-  const rowReplacedCount = res.rows.filter(
-    (r) =>
-      r.labor_id_replaced ||
-      Boolean(
-        (r.previous_labor_id || r.old_labor_id) &&
-          r.labor_id &&
-          String(r.previous_labor_id || r.old_labor_id).trim() !== r.labor_id
-      )
-  ).length;
-  const replacedCount = res.summary.labor_id_replaced ?? rowReplacedCount;
-  const conflictCount =
-    res.summary.labor_id_conflict ??
-    res.rows.filter((r) => r.labor_id_conflict || r.result === "labor_id_conflict").length;
-  const alreadyCount = (res.summary.already_changed ?? 0) + (res.summary.already_issued ?? 0);
-  const reviewCount = (res.summary.needs_attention ?? 0) + (res.summary.needs_review ?? 0);
-
-  const chipTexts: string[] = [
-    `${res.dry_run ? "Ready to update" : "Changed"}: ${updatedCount}`,
-    ...(replacedCount > 0
-      ? [`${res.dry_run ? "Labor ID to replace" : "Labor ID corrected"}: ${replacedCount}`]
-      : []),
-    `Already Issued: ${alreadyCount}`,
-    `Not found: ${res.summary.not_found ?? 0}`,
-    ...((res.summary.ambiguous ?? 0) > 0 ? [`Ambiguous: ${res.summary.ambiguous}`] : []),
-    ...(conflictCount > 0 ? [`Labor ID conflict: ${conflictCount}`] : []),
-    ...((res.summary.invalid ?? 0) > 0 ? [`Invalid: ${res.summary.invalid}`] : []),
-    ...((res.summary.failed ?? 0) > 0 ? [`Failed: ${res.summary.failed}`] : []),
-    `Needs attention: ${reviewCount}`,
-  ];
-  chipTexts.forEach((txt) => {
-    const span = document.createElement("span");
-    span.className = "result-chip";
-    span.textContent = txt;
-    backendResultCounts.appendChild(span);
-  });
-
-  if (res.message) {
-    backendResultNote.style.display = "block";
-    backendResultNote.textContent = res.message;
-  } else {
-    backendResultNote.style.display = "none";
-  }
-
-  clearElement(backendResultRows);
-  res.rows.slice(0, 30).forEach((r) => {
-    const item = document.createElement("div");
-    item.className = "backend-row-item";
-    const summaryLine = document.createElement("div");
-    const rowLabel =
-      r.labor_id_conflict
-        ? "Labor ID conflict"
-        : r.result === "changed" && r.already_issued && !r.issued_now
-        ? res.dry_run
-          ? "Already Issued (will correct Labor ID)"
-          : "Already Issued — Labor ID corrected"
-        : formatContractResultLabel(r.result, res.dry_run);
-    summaryLine.textContent = `#${r.line} ${r.passport_number || "—"} • ${r.full_name || r.labor_name || "—"} — ${rowLabel}`;
-    item.appendChild(summaryLine);
-    const prevLaborId = String(r.previous_labor_id || r.old_labor_id || "").trim();
-    if (
-      (r.labor_id_replaced || (prevLaborId && r.labor_id && prevLaborId !== r.labor_id)) &&
-      prevLaborId &&
-      r.labor_id
-    ) {
-      const replaceEl = document.createElement("div");
-      replaceEl.textContent = res.dry_run
-        ? `Will update Labor ID: ${prevLaborId} → ${r.labor_id}`
-        : `Labor ID corrected: ${prevLaborId} → ${r.labor_id}`;
-      item.appendChild(replaceEl);
-    }
-    if (r.reason) {
-      const reasonEl = document.createElement("div");
-      reasonEl.textContent = r.reason;
-      item.appendChild(reasonEl);
-    }
-    if (Array.isArray(r.warnings) && r.warnings.length > 0) {
-      r.warnings.forEach((w) => {
-        const warnEl = document.createElement("div");
-        warnEl.textContent = w;
-        item.appendChild(warnEl);
-      });
-    }
-    backendResultRows.appendChild(item);
-  });
-}
-
-function renderStatusReportBackendResult(res: ReportImportResponse) {
-  backendResultBox.style.display = "flex";
-  backendResultHeader.textContent = res.dry_run
-    ? `Status report check (${res.summary.rows} row${res.summary.rows === 1 ? "" : "s"}) — Not saved yet`
-    : `Status report saved (${res.summary.rows} row${res.summary.rows === 1 ? "" : "s"})`;
-
-  clearElement(backendResultCounts);
-  [
-    `${res.dry_run ? "Ready to update" : "Updated"}: ${res.summary.changed ?? 0}`,
-    `No change: ${res.summary.unchanged ?? 0}`,
-    `Not found: ${res.summary.not_found ?? 0}`,
-    `Issued in LMIS: ${res.summary.issued_in_lmis ?? 0}`,
-    `Needs attention: ${res.summary.needs_attention ?? 0}`,
-  ].forEach((txt) => {
-    const span = document.createElement("span");
-    span.className = "result-chip";
-    span.textContent = txt;
-    backendResultCounts.appendChild(span);
-  });
-
-  const notes: string[] = [];
-  if ((res.summary.issued_in_lmis ?? 0) > 0) {
-    notes.push("Rows showing Issued in LMIS were not marked Issued. Open the LMIS Contracts table to save Issued records.");
-  }
-  if (res.unmapped_columns?.length > 0) {
-    notes.push(`Skipped columns: ${res.unmapped_columns.join(", ")}`);
-  }
-  if (notes.length > 0) {
-    backendResultNote.style.display = "block";
-    backendResultNote.textContent = notes.join(" ");
-  } else {
-    backendResultNote.style.display = "none";
-  }
-
-  clearElement(backendResultRows);
-  res.rows.slice(0, 30).forEach((r) => {
-    const item = document.createElement("div");
-    item.className = "backend-row-item";
-    const line1 = document.createElement("div");
-    const checkText = r.lmis_check_status === "not_checked" ? "Not checked" : "Checked";
-    line1.textContent = `#${r.line} ${r.passport_number || "—"} • ${r.full_name || r.name || "—"} — ${formatReportResultLabel(r.result)} (${checkText})`;
-    item.appendChild(line1);
-    const line2 = document.createElement("div");
-    const nextLmisStatus = r.lmis_status || r.report_status || "—";
-    const statusText =
-      r.previous_lmis_status &&
-      r.lmis_status &&
-      r.previous_lmis_status.trim().toLowerCase() !== r.lmis_status.trim().toLowerCase()
-        ? `${r.previous_lmis_status} → ${nextLmisStatus}`
-        : nextLmisStatus;
-    line2.textContent = `LMIS: ${statusText}${r.reason ? ` — ${r.reason}` : ""}`;
-    item.appendChild(line2);
-    if (r.source_text) {
-      const src = document.createElement("div");
-      src.textContent = `Page text: ${r.source_text.slice(0, 120)}`;
-      item.appendChild(src);
-    }
-    backendResultRows.appendChild(item);
-  });
-}
-
-function appendWarnings(messages: string[]) {
-  clearElement(previewWarnings);
-  if (messages.length === 0) {
-    previewWarnings.style.display = "none";
-    return;
-  }
-  messages.forEach((msg) => {
-    const item = document.createElement("div");
-    item.textContent = `• ${msg}`;
-    previewWarnings.appendChild(item);
-  });
-  previewWarnings.style.display = "flex";
-}
-
-function renderModeAPreview() {
+function renderAutoFetchedContractsStatus() {
   activeMode = "contracts_table";
   updateModeTabsUI();
-  resetBackendPreviewState();
-  previewSection.style.display = "flex";
-  previewDetailWrap.style.display = "none";
-  previewTableWrap.style.display = "block";
-  setPreviewView(false);
 
   let valid = 0;
   let incomplete = 0;
-  const dupKeys = new Set<string>();
-  const seenKeys = new Set<string>();
-
   collectedRows.forEach((r) => {
-    const complete = Boolean(r.labor_name && r.labor_id && r.passport_no);
-    if (complete) valid++;
+    if (r.labor_name && r.labor_id && r.passport_no) valid++;
     else incomplete++;
-    const key = `${r.passport_no.toUpperCase()}|${r.labor_id}`;
-    if (r.passport_no && seenKeys.has(key)) dupKeys.add(key);
-    if (r.passport_no) seenKeys.add(key);
   });
 
-  // Screen 1 Summary Hero Card
   const count = collectedRows.length;
-  summaryModePill.textContent = "CONTRACTS TABLE";
-  summaryCountNum.textContent = String(count);
-  summaryHeadline.textContent =
-    count === 1 ? "RECORD HAS BEEN CAPTURED" : "RECORDS HAVE BEEN CAPTURED";
-  summarySubtext.textContent =
+  const title =
+    count === 1
+      ? "1 contract record fetched"
+      : `${count} contract records fetched`;
+  const detail =
     incomplete > 0
-      ? `${valid} valid • ${incomplete} incomplete • Ready to preview or save`
-      : `All ${count} valid from LMIS Contracts • Ready to save`;
+      ? `${valid} valid • ${incomplete} incomplete • Click Copy to use in the Agency Portal.`
+      : `Ready to copy • Click Copy and paste into Import Issued Records.`;
 
-  // Screen 2 Two-Column Applicant Name | Labour ID Table
-  previewModeBadge.textContent = "CONTRACTS TABLE";
-  previewCounts.textContent = `${count} record${count === 1 ? "" : "s"}`;
-
-  const warnings: string[] = [];
-  if (incomplete > 0) {
-    warnings.push(`${incomplete} row(s) are missing required fields.`);
-  }
-  if (dupKeys.size > 0) {
-    warnings.push(`${dupKeys.size} duplicate passport/Labor ID key(s) detected.`);
-  }
-  appendWarnings(warnings);
-
-  clearElement(previewTableBody);
-  collectedRows.slice(0, 100).forEach((r) => {
-    const tr = document.createElement("tr");
-
-    const nameTd = document.createElement("td");
-    const nameDiv = document.createElement("div");
-    nameDiv.className = "applicant-name-cell";
-    nameDiv.textContent = r.labor_name || "—";
-    nameTd.appendChild(nameDiv);
-    if (r.passport_no) {
-      const passDiv = document.createElement("div");
-      passDiv.className = "applicant-passport-sub";
-      passDiv.textContent = r.passport_no;
-      nameTd.appendChild(passDiv);
-    }
-
-    const idTd = document.createElement("td");
-    idTd.className = "col-right labor-id-cell";
-    idTd.textContent = r.labor_id || "—";
-
-    tr.appendChild(nameTd);
-    tr.appendChild(idTd);
-    previewTableBody.appendChild(tr);
-  });
-
-  showStatus("hidden");
+  showStatus("success", title, detail);
   updateActionButtonsState();
 }
 
-function renderModeBPreview(scan: ApplicantDetailScanResult) {
+function renderAutoFetchedDetailStatus(scan: ApplicantDetailScanResult) {
   activeMode = "applicant_detail";
   updateModeTabsUI();
   lastDetailScan = scan;
-  resetBackendPreviewState();
   gridPickerSection.style.display = "none";
   columnMapperSection.style.display = "none";
   btnNextPage.style.display = "none";
 
-  previewSection.style.display = "flex";
-  previewTableWrap.style.display = "none";
-  previewDetailWrap.style.display = "grid";
-  setPreviewView(false);
+  const who = scan.applicant.fullName || scan.applicant.laborId || scan.applicant.passportNumber;
+  const statusLabel = scan.issuedMilestoneState === "completed" ? "Issued" : "Pending";
+  const parts = [
+    who ? `${who}` : "",
+    scan.applicant.laborId ? scan.applicant.laborId : "",
+    `Status: ${statusLabel}`,
+    "Ready to copy.",
+  ].filter(Boolean);
 
-  summaryModePill.textContent = "APPLICANT DETAIL";
-  summaryCountNum.textContent = "1";
-  summaryHeadline.textContent = "APPLICANT PAGE CAPTURED";
-  summarySubtext.textContent = scan.applicant.fullName
-    ? `${scan.applicant.fullName} • Status report check`
-    : "Ready to preview or save status check";
-
-  previewModeBadge.textContent = "APPLICANT DETAIL";
-  const stateLabel =
-    scan.issuedMilestoneState === "completed"
-      ? "Issued milestone shown (use Contracts table to mark Issued)"
-      : scan.issuedMilestoneState === "pending"
-      ? "Issued status pending"
-      : "Status check";
-  previewCounts.textContent = stateLabel;
-
-  appendWarnings(scan.warnings);
-
-  clearElement(previewDetailWrap);
-  const issuedStateText =
-    scan.issuedMilestoneState === "completed"
-      ? "Completed"
-      : scan.issuedMilestoneState === "pending"
-      ? "Pending"
-      : "Unknown";
-  const rows: Array<[string, string]> = [
-    ["Applicant Name", scan.applicant.fullName || "—"],
-    ["Labour ID", scan.applicant.laborId || "Not labeled"],
-    ["Passport No", scan.applicant.passportNumber || "Not visible"],
-    ["Job Position", scan.applicant.jobPosition || "—"],
-    ["Issued Milestone", issuedStateText],
-    ["Issued Date", scan.issuedDate || "—"],
-  ];
-  if (scan.applicant.unclassifiedReference && !scan.applicant.laborId) {
-    rows.push(["Profile Ref", `${scan.applicant.unclassifiedReference} (unlabeled)`]);
-  }
-
-  rows.forEach(([label, value]) => {
-    const kEl = document.createElement("div");
-    kEl.className = "detail-label";
-    kEl.textContent = label;
-    const vEl = document.createElement("div");
-    vEl.className = "detail-value";
-    vEl.textContent = value;
-    previewDetailWrap.appendChild(kEl);
-    previewDetailWrap.appendChild(vEl);
-  });
-
-  showStatus("hidden");
+  showStatus("success", "Applicant detail fetched", parts.join(" • "));
   updateActionButtonsState();
 }
 
-function renderStatusReportPreview(reportScan: LmisReportScanResult) {
+function renderAutoFetchedReportStatus(reportScan: LmisReportScanResult) {
   activeMode = "status_report";
   updateModeTabsUI();
   lastReportScan = reportScan;
-  resetBackendPreviewState();
   gridPickerSection.style.display = "none";
   columnMapperSection.style.display = "none";
   btnNextPage.style.display = "none";
 
-  previewSection.style.display = "flex";
-  previewTableWrap.style.display = reportScan.hasReportTable ? "block" : "none";
-  previewDetailWrap.style.display = reportScan.hasReportTable ? "none" : "grid";
-  setPreviewView(false);
-
   const rowCount = reportScan.hasReportTable ? reportScan.structuredRows.length : 1;
-  summaryModePill.textContent = "STATUS REPORT";
-  summaryCountNum.textContent = String(rowCount);
-  summaryHeadline.textContent =
-    rowCount === 1 ? "REPORT RECORD CAPTURED" : "REPORT RECORDS CAPTURED";
-  summarySubtext.textContent = "LMIS Status Report • Ready to preview or save";
+  const title = reportScan.hasReportTable
+    ? rowCount === 1
+      ? "1 status report row fetched"
+      : `${rowCount} status report rows fetched`
+    : "Page status text fetched";
+  const detail = "Ready to copy • Click Copy to paste into Status Report Import.";
 
-  previewModeBadge.textContent = "STATUS REPORT";
-  previewCounts.textContent = reportScan.hasReportTable
-    ? `${reportScan.structuredRows.length} row(s)`
-    : "Page text";
-
-  appendWarnings(
-    reportScan.hasReportTable
-      ? []
-      : ["No report table was found, so visible page text will be checked."]
-  );
-
-  if (reportScan.hasReportTable) {
-    clearElement(previewTableBody);
-    reportScan.structuredRows.slice(0, 100).forEach((row) => {
-      const tr = document.createElement("tr");
-      const nameVal =
-        row["Labor Name"] ||
-        row["Worker Name"] ||
-        row["Applicant Name"] ||
-        row["Full Name"] ||
-        row["Name"] ||
-        Object.values(row)[0] ||
-        "—";
-      const idOrStatusVal =
-        row["Labor ID"] ||
-        row["Labour ID"] ||
-        row["Status"] ||
-        row["Passport No"] ||
-        "—";
-
-      const nameTd = document.createElement("td");
-      const nameDiv = document.createElement("div");
-      nameDiv.className = "applicant-name-cell";
-      nameDiv.textContent = String(nameVal);
-      nameTd.appendChild(nameDiv);
-      const passVal = row["Passport No"] || row["Passport Number"] || row["Passport"];
-      if (passVal) {
-        const passDiv = document.createElement("div");
-        passDiv.className = "applicant-passport-sub";
-        passDiv.textContent = String(passVal);
-        nameTd.appendChild(passDiv);
-      }
-
-      const rightTd = document.createElement("td");
-      rightTd.className = "col-right labor-id-cell";
-      rightTd.textContent = String(idOrStatusVal);
-
-      tr.appendChild(nameTd);
-      tr.appendChild(rightTd);
-      previewTableBody.appendChild(tr);
-    });
-  } else {
-    clearElement(previewDetailWrap);
-    const items: Array<[string, string]> = [
-      ["Report Type", "Status Report (updates working LMIS statuses)"],
-      ["Source", "Page Text"],
-      ["Sample", (reportScan.reportPayload || "").slice(0, 140) || "—"],
-    ];
-    items.forEach(([label, value]) => {
-      const kEl = document.createElement("div");
-      kEl.className = "detail-label";
-      kEl.textContent = label;
-      const vEl = document.createElement("div");
-      vEl.className = "detail-value";
-      vEl.textContent = value;
-      previewDetailWrap.appendChild(kEl);
-      previewDetailWrap.appendChild(vEl);
-    });
-  }
-
-  showStatus("hidden");
+  showStatus("success", title, detail);
   updateActionButtonsState();
 }
 
@@ -760,7 +327,6 @@ async function checkBrowserAgencySession(openLoginIfMissing = false) {
   const detected = await detectExistingSession(agencyOrigin);
   if (detected.session?.agencyOrigin) {
     agencyOrigin = detected.session.agencyOrigin;
-    if (agencyOriginSelect) agencyOriginSelect.value = agencyOrigin;
   }
   renderAuthState(detected);
 
@@ -785,9 +351,9 @@ async function refreshPortalAccessState() {
 
   if (!activeDomain) {
     domainUnapprovedBox.style.display = "none";
-    previewSection.style.display = "none";
     domainAuthorized = false;
-    showStatus("error", "Open an LMIS website tab first", "Then click this extension to scan contracts or status pages.");
+    updateActionButtonsState();
+    showStatus("error", "Open an LMIS website tab first", "Then click this extension to fetch contracts or status pages.");
     return;
   }
 
@@ -808,8 +374,8 @@ async function refreshPortalAccessState() {
   domainAuthorized = domainAuthorized && hasBrowserPermission;
   domainUnapprovedBox.style.display = domainAuthorized ? "none" : "flex";
   if (!domainAuthorized) {
-    previewSection.style.display = "none";
-    showStatus("error", "Website permission needed", "Allow this website below to scan LMIS records.");
+    updateActionButtonsState();
+    showStatus("error", "Website permission needed", "Allow this website below to fetch LMIS records.");
   }
 }
 
@@ -854,12 +420,11 @@ async function applySelectedCandidate(candidate: FrameCandidate, appendMode = fa
     collectedRows = appendMode ? mergeContractRowBatches(collectedRows, records).merged : records;
     btnNextPage.style.display =
       candidate.paginationDetected || candidate.virtualScrollDetected ? "inline-flex" : "none";
-    renderModeAPreview();
+    renderAutoFetchedContractsStatus();
     return;
   }
 
   if (!appendMode) collectedRows = [];
-  previewSection.style.display = "none";
   columnMapperSection.style.display = "flex";
   chkVerifyContracts.checked =
     candidate.hasContractsContext && candidate.unresolvedRequiredFields.length === 0;
@@ -946,7 +511,7 @@ async function scanReportAllFrames(): Promise<LmisReportScanResult | null> {
 async function runPageDetection(appendMode = false) {
   if (!activeTabId || !domainAuthorized) return;
 
-  showStatus("working", "Scanning LMIS page…");
+  showStatus("working", "Fetching LMIS records…");
   try {
     const [candidates, detailScan, reportScan] = await Promise.all([
       scanAllFrames(),
@@ -972,7 +537,7 @@ async function runPageDetection(appendMode = false) {
     if (hasStatusReportTable && !strongContractsTable && reportScan) {
       if (!appendMode) collectedRows = [];
       lastScan = candidates;
-      renderStatusReportPreview(reportScan);
+      renderAutoFetchedReportStatus(reportScan);
       return;
     }
 
@@ -995,20 +560,20 @@ async function runPageDetection(appendMode = false) {
     }
 
     if (!appendMode) collectedRows = [];
-    if (detailScan?.isApplicantDetailPage && reportScan) {
-      renderModeBPreview(detailScan);
+    if (detailScan?.isApplicantDetailPage) {
+      renderAutoFetchedDetailStatus(detailScan);
       return;
     }
 
     if (reportScan && reportScan.pageText.length > 0) {
-      renderStatusReportPreview(reportScan);
+      renderAutoFetchedReportStatus(reportScan);
       return;
     }
 
     gridPickerSection.style.display = "none";
     columnMapperSection.style.display = "none";
-    previewSection.style.display = "none";
     btnNextPage.style.display = "none";
+    activeMode = null;
     updateActionButtonsState();
 
     blockedFrameUrl = await findBlockedFrame();
@@ -1029,240 +594,12 @@ async function runPageDetection(appendMode = false) {
   }
 }
 
-async function notifyOpenAgencyTabsOfImport(origin: string) {
-  try {
-    const tabs: any[] = await chromeExt?.tabs?.query?.({ url: [`${origin}/*`] });
-    if (!Array.isArray(tabs)) return;
-    for (const tab of tabs) {
-      if (!tab?.id) continue;
-      await chromeExt?.scripting?.executeScript?.({
-        target: { tabId: tab.id },
-        func: () => {
-          window.dispatchEvent(new CustomEvent("LMIS_IMPORT_COMPLETED"));
-        },
-      }).catch(() => {});
-    }
-  } catch {
-    // Non-blocking cache refresh hint for open web app tabs
-  }
-}
-
-async function runBackendPreviewCheck(): Promise<boolean> {
-  if (!authSession) return false;
-
-  if (activeMode === "contracts_table") {
-    const pkg = pendingContractsPkg || buildCurrentContractsPackage();
-    if (!pkg) return false;
-    pendingContractsPkg = pkg;
-
-    showStatus("working", "Checking contracts against system…");
-    const res = await submitLmisContractsImport({ session: authSession, pkg, dryRun: true });
-    if (!res.ok || !res.data) {
-      if (res.statusCode === 401) {
-        renderAuthState({ state: "sign_in_required", session: null, message: res.message });
-      }
-      showStatus("error", "Preview check failed", res.message);
-      return false;
-    }
-
-    renderContractsBackendResult(res.data);
-    if (res.data.replayed) {
-      hasDryRunPreview = false;
-      showStatus(
-        "success",
-        "Already saved previously",
-        res.data.message || "This batch was already imported. The existing result is shown below."
-      );
-      return false;
-    }
-
-    hasDryRunPreview = true;
-    showStatus(
-      "success",
-      "Preview ready — nothing saved yet",
-      "Review matched records below, then click Save."
-    );
-    return true;
-  }
-
-  const reportPayload = pendingReportText || getActiveReportPayload();
-  if (!reportPayload.trim()) return false;
-  pendingReportText = reportPayload;
-
-  showStatus("working", "Checking status report…");
-  const res = await submitLmisReportImport({ session: authSession, report: reportPayload, dryRun: true });
-  if (!res.ok || !res.data) {
-    if (res.statusCode === 401) {
-      renderAuthState({ state: "sign_in_required", session: null, message: res.message });
-    }
-    showStatus("error", "Report preview failed", res.message);
-    return false;
-  }
-
-  renderStatusReportBackendResult(res.data);
-  hasDryRunPreview = true;
-  showStatus(
-    "success",
-    "Report preview ready",
-    res.data.summary.rows === 0
-      ? "No matching records found on this page."
-      : "Review matched records below, then click Save."
-  );
-  return true;
-}
-
-async function handleSaveToSystem() {
-  if (!authSession) {
-    authPanel.style.display = "flex";
-    loginEmailInput?.focus();
-    showStatus("error", "Sign in required", "Sign in with your agency account first, then click Save.");
-    return;
-  }
-  if (isSubmittingBackend) return;
-
-  isSubmittingBackend = true;
-  updateActionButtonsState();
-
-  try {
-    // Ensure a dry-run validation precedes commit using the identical batch_id
-    if (!hasDryRunPreview) {
-      const okToProceed = await runBackendPreviewCheck();
-      if (!okToProceed) return;
-    }
-
-    if (activeMode === "contracts_table") {
-      const pkg = pendingContractsPkg;
-      if (!pkg) return;
-
-      showStatus("working", "Saving contracts to Travel Agency System…");
-      const res = await submitLmisContractsImport({ session: authSession, pkg, dryRun: false });
-      if (!res.ok || !res.data) {
-        if (res.statusCode === 401) {
-          renderAuthState({ state: "sign_in_required", session: null, message: res.message });
-        }
-        showStatus("error", "Save failed", res.message);
-        return;
-      }
-
-      renderContractsBackendResult(res.data);
-      hasDryRunPreview = false;
-
-      if (res.data.replayed) {
-        showStatus(
-          "success",
-          "Batch already saved",
-          res.data.message || "This batch was already imported. The existing result is shown below."
-        );
-        return;
-      }
-
-      const statusChangeCount = res.data.rows.filter(
-        (r) =>
-          r.issued_now === true ||
-          ((r.result === "changed" || r.result === "updated") &&
-            r.issued_now !== false &&
-            !(r.already_issued && !r.issued_now) &&
-            !(
-              r.labor_id_replaced &&
-              (!r.previous_status ||
-                String(r.previous_status).trim().toLowerCase() ===
-                  String(r.lmis_status || "Issued").trim().toLowerCase())
-            ))
-      ).length;
-      const alreadyCount =
-        (res.data.summary.already_changed ?? 0) + (res.data.summary.already_issued ?? 0);
-      const notFoundCount = res.data.summary.not_found ?? 0;
-      const issueCount =
-        (res.data.summary.needs_attention ?? 0) +
-        (res.data.summary.needs_review ?? 0) +
-        (res.data.summary.labor_id_conflict ?? 0) +
-        (res.data.summary.failed ?? 0) +
-        (res.data.summary.invalid ?? 0);
-      const summaryParts = [
-        `${statusChangeCount} status change(s)`,
-        `${alreadyCount} already Issued`,
-        ...(notFoundCount > 0 ? [`${notFoundCount} not found`] : []),
-        ...(issueCount > 0 ? [`${issueCount} need attention`] : []),
-      ];
-
-      showStatus(
-        "success",
-        issueCount > 0 && statusChangeCount === 0
-          ? "Saved with attention needed"
-          : "Saved to Travel Agency System",
-        res.data.message || summaryParts.join(" • ")
-      );
-      void notifyOpenAgencyTabsOfImport(authSession.agencyOrigin);
-      return;
-    }
-
-    const reportPayload = pendingReportText || getActiveReportPayload();
-    if (!reportPayload.trim()) return;
-
-    showStatus("working", "Saving status report…");
-    const res = await submitLmisReportImport({
-      session: authSession,
-      report: reportPayload,
-      dryRun: false,
-    });
-    if (!res.ok || !res.data) {
-      if (res.statusCode === 401) {
-        renderAuthState({ state: "sign_in_required", session: null, message: res.message });
-      }
-      showStatus("error", "Report save failed", res.message);
-      return;
-    }
-
-    renderStatusReportBackendResult(res.data);
-    hasDryRunPreview = false;
-
-    const changed = res.data.summary.changed ?? 0;
-    const unchanged = res.data.summary.unchanged ?? 0;
-    const notFound = res.data.summary.not_found ?? 0;
-    const issuedInLmis = res.data.summary.issued_in_lmis ?? 0;
-    showStatus(
-      "success",
-      "Status report saved",
-      `${changed} status change(s) • ${unchanged} unchanged • ${notFound} not found${issuedInLmis > 0 ? ` • ${issuedInLmis} issued in LMIS` : ""}`
-    );
-    void notifyOpenAgencyTabsOfImport(authSession.agencyOrigin);
-  } finally {
-    isSubmittingBackend = false;
-    updateActionButtonsState();
-  }
-}
-
-async function handleOpenPreview() {
-  setPreviewView(true);
-  if (!authSession || isSubmittingBackend || hasDryRunPreview) return;
-
-  isSubmittingBackend = true;
-  updateActionButtonsState();
-  try {
-    await runBackendPreviewCheck();
-  } finally {
-    isSubmittingBackend = false;
-    updateActionButtonsState();
-  }
-}
-
 // Event Listeners
-agencyOriginSelect?.addEventListener("change", async () => {
-  try {
-    authSession = null;
-    loginPasswordInput.value = "";
-    resetBackendPreviewState();
-    clearAuthDiagnostics();
-    agencyOrigin = await setConfiguredAgencyOrigin(agencyOriginSelect.value);
-    renderAuthState({
-      state: "connecting",
-      session: null,
-      message: "Checking agency session…",
-    });
-    const current = await detectExistingSession(agencyOrigin);
-    renderAuthState(current);
-  } catch {
-    showStatus("error", "Invalid server selection");
+btnSigninToggle?.addEventListener("click", () => {
+  isAuthPanelOpen = !isAuthPanelOpen;
+  syncAuthPanelVisibility(authSession ? "authenticated" : "sign_in_required");
+  if (isAuthPanelOpen) {
+    loginEmailInput?.focus();
   }
 });
 
@@ -1297,6 +634,9 @@ authLoginForm?.addEventListener("submit", async (e) => {
     password: pwd,
   });
   btnLoginSubmit.disabled = false;
+  if (res.state !== "authenticated") {
+    isAuthPanelOpen = true;
+  }
   renderAuthState(res);
 });
 
@@ -1304,7 +644,7 @@ btnLogout?.addEventListener("click", async () => {
   btnLogout.disabled = true;
   const logoutRes = await signOutExtensionSession(authSession);
   btnLogout.disabled = false;
-  resetBackendPreviewState();
+  isAuthPanelOpen = false;
   renderAuthState({
     state: "sign_in_required",
     session: null,
@@ -1322,13 +662,13 @@ btnModeTable?.addEventListener("click", () => {
 
 btnModeReport?.addEventListener("click", () => {
   if (lastReportScan) {
-    renderStatusReportPreview(lastReportScan);
+    renderAutoFetchedReportStatus(lastReportScan);
   }
 });
 
 btnModeDetail?.addEventListener("click", () => {
   if (lastDetailScan?.isApplicantDetailPage) {
-    renderModeBPreview(lastDetailScan);
+    renderAutoFetchedDetailStatus(lastDetailScan);
   }
 });
 
@@ -1353,7 +693,6 @@ btnAuthorizeDomain?.addEventListener("click", async () => {
 });
 
 btnRetry?.addEventListener("click", () => {
-  setPreviewView(false);
   void runPageDetection(false);
 });
 
@@ -1374,7 +713,7 @@ btnNextPage?.addEventListener("click", async () => {
     await new Promise((r) => setTimeout(r, 750));
     await runPageDetection(true);
   } catch {
-    showStatus("error", "Could not load next page", "Already captured rows remain ready.");
+    showStatus("error", "Could not load next page", "Already fetched rows remain ready to copy.");
   } finally {
     btnNextPage.disabled = false;
   }
@@ -1417,22 +756,18 @@ btnConfirmMapping?.addEventListener("click", async () => {
   }
 
   columnMapperSection.style.display = "none";
-  renderModeAPreview();
+  renderAutoFetchedContractsStatus();
 });
-
-btnPreviewToggle?.addEventListener("click", () => void handleOpenPreview());
-btnPreviewBack?.addEventListener("click", () => setPreviewView(false));
-btnSaveImport?.addEventListener("click", () => void handleSaveToSystem());
 
 btnCopyFallback?.addEventListener("click", async () => {
   if (activeMode === "contracts_table") {
-    const pkg = pendingContractsPkg || buildCurrentContractsPackage();
+    const pkg = buildCurrentContractsPackage();
     if (!pkg) return;
     const copied = await copyText(JSON.stringify(pkg, null, 2));
     showStatus(
       copied ? "success" : "error",
       copied ? `${pkg.records.length} record(s) copied` : "Could not copy",
-      copied ? "Copied to clipboard for manual paste." : "Clipboard access failed."
+      copied ? "Copied to clipboard. Paste into Import Issued Records." : "Clipboard access failed."
     );
     return;
   }
@@ -1443,21 +778,21 @@ btnCopyFallback?.addEventListener("click", async () => {
   showStatus(
     copied ? "success" : "error",
     copied ? "Report data copied" : "Could not copy",
-    copied ? "Copied to clipboard for manual paste." : "Clipboard access failed."
+    copied ? "Copied to clipboard. Paste into Status Report Import." : "Clipboard access failed."
   );
 });
 
 document.addEventListener("DOMContentLoaded", async () => {
   agencyOrigin = await getConfiguredAgencyOrigin();
-  if (agencyOriginSelect) agencyOriginSelect.value = agencyOrigin;
 
-  const detected = await detectExistingSession();
-  if (detected.session?.agencyOrigin) {
-    agencyOrigin = detected.session.agencyOrigin;
-    if (agencyOriginSelect) agencyOriginSelect.value = agencyOrigin;
-  }
-  renderAuthState(detected);
-
-  await refreshPortalAccessState();
-  await runPageDetection(false);
+  const [, portalScanDone] = await Promise.all([
+    detectExistingSession(agencyOrigin).then((detected) => {
+      if (detected.session?.agencyOrigin) {
+        agencyOrigin = detected.session.agencyOrigin;
+      }
+      renderAuthState(detected);
+    }),
+    refreshPortalAccessState().then(() => runPageDetection(false)),
+  ]);
+  void portalScanDone;
 });

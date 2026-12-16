@@ -48,7 +48,7 @@ export interface V2ClearanceStepItem {
   lmis_status?: string | null;
   lmis_rejection_reasons?: string | string[] | null;
   lmis_issue_date?: string | null;
-  lmis_check_status?: "not_checked" | "checked" | string | null;
+  lmis_check_status?: "unchecked" | "checked" | string | null;
   lmis_checked_on?: string | null;
   lmis_checked_by?: string | null;
   lmis_checked_via?: string | null;

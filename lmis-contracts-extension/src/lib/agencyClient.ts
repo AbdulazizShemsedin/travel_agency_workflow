@@ -118,13 +118,30 @@ export interface ReportImportRowResult {
   passport_number: string;
   name?: string;
   labor_id?: string;
+  previous_labor_id?: string | null;
+  labor_id_replaced?: boolean;
+  labor_id_conflict?: boolean;
+  updated_fields?: string[];
   source_text?: string;
   report_status?: string;
+  report_date?: string | null;
   report_reason?: string;
   lmis_status?: string;
   previous_lmis_status?: string;
-  lmis_check_status?: string;
-  result: "changed" | "unchanged" | "not_found" | "issued_in_lmis" | "needs_attention" | string;
+  lmis_issue_date?: string | null;
+  lmis_check_status?: "checked" | "unchecked" | string;
+  was_checked?: boolean;
+  issued_now?: boolean;
+  already_issued?: boolean;
+  result:
+    | "checked"
+    | "issued"
+    | "issued_in_lmis"
+    | "not_found"
+    | "needs_attention"
+    | "changed"
+    | "unchanged"
+    | string;
   reason?: string;
   warnings?: string[];
   applicant?: string | null;
@@ -139,11 +156,13 @@ export interface ReportImportResponse {
   unmapped_columns: string[];
   summary: {
     rows: number;
-    changed: number;
-    unchanged: number;
-    not_found: number;
+    checked: number;
+    issued: number;
     issued_in_lmis: number;
+    not_found: number;
     needs_attention: number;
+    changed?: number;
+    unchanged?: number;
   };
   rows: ReportImportRowResult[];
 }
@@ -461,11 +480,9 @@ export function buildStructuredDetailReportPayload(params: {
 
   if (detailScan.issuedMilestoneState === "completed") {
     row.status = "Issued";
-  } else if (detailScan.issuedMilestoneState === "pending") {
+    if (issuedDate) row.date = issuedDate;
+  } else {
     row.status = "Pending";
-  }
-  if (issuedDate) {
-    row.date = issuedDate;
   }
 
   return JSON.stringify([row], null, 2);

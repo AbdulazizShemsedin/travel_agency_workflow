@@ -37,7 +37,7 @@ export function LmisChecksWorkspace({
   corridorFilter?: string;
 }) {
   const router = useRouter();
-  const [checkTab, setCheckTab] = React.useState<"not_checked" | "checked" | "all">("all");
+  const [checkTab, setCheckTab] = React.useState<"unchecked" | "checked" | "all">("all");
   const [issuedFilter, setIssuedFilter] = React.useState<"0" | "1" | "all">("all");
   const [stepTypeFilter, setStepTypeFilter] = React.useState<"" | "LMIS Clearance" | "Kuwait LMIS">(
     () =>
@@ -97,7 +97,7 @@ export function LmisChecksWorkspace({
     retry: false,
   });
 
-  const summary = query.data?.summary || { total: 0, checked: 0, not_checked: 0 };
+  const summary = query.data?.summary || { total: 0, checked: 0, unchecked: 0 };
   const rows = query.data?.rows || [];
   const hasPrev = pageIndex > 0;
   const hasNext = rows.length === PAGE_SIZE;
@@ -139,11 +139,11 @@ export function LmisChecksWorkspace({
           </Button>
         </div>
 
-        {/* Checked / Not Checked / All Tabs driven by summary counts */}
+        {/* Checked / Unchecked / All Tabs driven by summary counts */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <div className="flex items-center gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-[#1b1b22] border border-slate-200 dark:border-zinc-800">
             {[
-              { id: "not_checked" as const, label: "Not checked", count: summary.not_checked },
+              { id: "unchecked" as const, label: "Unchecked", count: summary.unchecked ?? summary.not_checked ?? 0 },
               { id: "checked" as const, label: "Checked", count: summary.checked },
               { id: "all" as const, label: "All", count: summary.total },
             ].map((t) => (
@@ -326,7 +326,7 @@ export function LmisChecksWorkspace({
                           ) : (
                             <Clock className="h-3 w-3" />
                           )}
-                          {isChecked ? "Checked" : "Not checked"}
+                          {isChecked ? "Checked" : "Unchecked"}
                         </Badge>
                         {r.lmis_checked_on && (
                           <div className="text-[10px] text-slate-500 mt-0.5 font-mono">

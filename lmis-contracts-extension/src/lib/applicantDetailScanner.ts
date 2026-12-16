@@ -5,7 +5,7 @@
  * `func.toString()` directly via `chrome.scripting.executeScript` without missing closures.
  */
 
-export type IssuedMilestoneState = "completed" | "pending" | "unknown";
+export type IssuedMilestoneState = "completed" | "pending";
 
 export interface ApplicantDetailExtractedFields {
   fullName: string;
@@ -50,7 +50,7 @@ export function scanPageForApplicantDetail(rootDoc?: Document): ApplicantDetailS
     pageUrl,
     pageTitle,
     sourceMode: "applicant_detail",
-    issuedMilestoneState: "unknown",
+    issuedMilestoneState: "pending",
     issuedDate: "",
     issuedEvidenceReasons: [],
     applicant: {
@@ -133,19 +133,120 @@ export function scanPageForApplicantDetail(rootDoc?: Document): ApplicantDetailS
     return !p || !candidateStepNodes.includes(p);
   });
 
+  const MONTH_MAP: Record<string, string> = {
+    jan: "01",
+    january: "01",
+    feb: "02",
+    february: "02",
+    mar: "03",
+    march: "03",
+    apr: "04",
+    april: "04",
+    may: "05",
+    jun: "06",
+    june: "06",
+    jul: "07",
+    july: "07",
+    aug: "08",
+    august: "08",
+    sep: "09",
+    sept: "09",
+    september: "09",
+    oct: "10",
+    october: "10",
+    nov: "11",
+    november: "11",
+    dec: "12",
+    december: "12",
+  };
+
+  // Determine the record year strictly from Created Date / Last Update (never from Date of Birth or clock times).
+  const inferRecordYear = (): string => {
+    const dtEls = Array.from(bodyEl.querySelectorAll("dt"));
+    for (const dt of dtEls) {
+      const label = cleanText(dt.textContent).toLowerCase();
+      if (/birth|dob/.test(label)) continue;
+      if (/created|updated|registered|submitted/.test(label)) {
+        const dd = dt.nextElementSibling;
+        const val = dd && dd.tagName.toLowerCase() === "dd" ? cleanText(dd.textContent) : "";
+        const ym = val.match(/\b(20\d{2})\b/);
+        if (ym) return ym[1];
+      }
+    }
+    const createdOrUpdateMatch = fullPageText.match(
+      /\b(?:created\s+date|last\s+update)\s*:?\s*[A-Za-z0-9,\s-]*?\b(20\d{2})\b/i
+    );
+    if (createdOrUpdateMatch) return createdOrUpdateMatch[1];
+    return String(new Date().getFullYear());
+  };
+
+  const inferredRecordYear = inferRecordYear();
+
   const extractDateString = (text: string): string => {
-    const iso = text.match(/\b(\d{4}-\d{2}-\d{2})\b/);
-    if (iso) return iso[1];
-    const slash = text.match(/\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b/);
-    if (slash) return slash[1];
-    const namedMonth = text.match(
-      /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+\d{4}\b/i
+    // Strip wall-clock timestamps (e.g. "21:16", "15:29", "9:05 AM") first so hours/minutes are never mistaken for days or years.
+    const sanitized = text.replace(/\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?\b/gi, " ");
+
+    const iso = sanitized.match(/\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b/);
+    if (iso) return iso[0];
+
+    const slash = sanitized.match(/\b(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d{2}|\d{2})\b/);
+    if (slash) {
+      const p1 = Number(slash[1]);
+      const p2 = Number(slash[2]);
+      const yr = slash[3].length === 2 ? `20${slash[3]}` : slash[3];
+      const month = p1 > 12 ? p2 : p1;
+      const day = p1 > 12 ? p1 : p2;
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+        return `${yr}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      }
+      return "";
+    }
+
+    const namedMonthWithYear = sanitized.match(
+      /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+(\d{1,2}),?\s+((?:19|20)\d{2})\b/i
     );
-    if (namedMonth) return namedMonth[0];
-    const dayFirst = text.match(
-      /\b\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}\b/i
+    if (namedMonthWithYear) {
+      const mm = MONTH_MAP[namedMonthWithYear[1].toLowerCase()];
+      const dayNum = Number(namedMonthWithYear[2]);
+      if (mm && dayNum >= 1 && dayNum <= 31) {
+        return `${namedMonthWithYear[3]}-${mm}-${String(dayNum).padStart(2, "0")}`;
+      }
+    }
+
+    const dayFirstWithYear = sanitized.match(
+      /\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*,?\s+((?:19|20)\d{2})\b/i
     );
-    if (dayFirst) return dayFirst[0];
+    if (dayFirstWithYear) {
+      const mm = MONTH_MAP[dayFirstWithYear[2].toLowerCase()];
+      const dayNum = Number(dayFirstWithYear[1]);
+      if (mm && dayNum >= 1 && dayNum <= 31) {
+        return `${dayFirstWithYear[3]}-${mm}-${String(dayNum).padStart(2, "0")}`;
+      }
+    }
+
+    // Compact LMIS timeline format: "11 Jul, 21:16" -> day + short month after time has been stripped
+    const dayFirstNoYear = sanitized.match(
+      /\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\b/i
+    );
+    if (dayFirstNoYear) {
+      const mm = MONTH_MAP[dayFirstNoYear[2].toLowerCase()];
+      const dayNum = Number(dayFirstNoYear[1]);
+      if (mm && dayNum >= 1 && dayNum <= 31) {
+        return `${inferredRecordYear}-${mm}-${String(dayNum).padStart(2, "0")}`;
+      }
+    }
+
+    const monthFirstNoYear = sanitized.match(
+      /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+(\d{1,2})\b/i
+    );
+    if (monthFirstNoYear) {
+      const mm = MONTH_MAP[monthFirstNoYear[1].toLowerCase()];
+      const dayNum = Number(monthFirstNoYear[2]);
+      if (mm && dayNum >= 1 && dayNum <= 31) {
+        return `${inferredRecordYear}-${mm}-${String(dayNum).padStart(2, "0")}`;
+      }
+    }
+
     return "";
   };
 
@@ -257,7 +358,7 @@ export function scanPageForApplicantDetail(rootDoc?: Document): ApplicantDetailS
 
     if (hasContradiction) {
       reasons.push("Conflicting completion and pending signals on Issued milestone.");
-      return { state: "unknown", date, reasons };
+      return { state: "pending", date: "", reasons };
     }
 
     // Completed requires explicit completion evidence + non-pending state (never just color alone or bare 'Issued on' text)
@@ -270,15 +371,13 @@ export function scanPageForApplicantDetail(rootDoc?: Document): ApplicantDetailS
       return { state: "completed", date, reasons };
     }
 
-    if (hasPendingText || hasPendingSemantics) {
-      return { state: "pending", date: "", reasons };
+    if (!hasPendingText && !hasPendingSemantics) {
+      reasons.push("Issued milestone could not be confirmed as completed; treating conservatively as pending.");
     }
-
-    reasons.push("Issued milestone state could not be confirmed from available DOM evidence.");
-    return { state: "unknown", date, reasons };
+    return { state: "pending", date: "", reasons };
   };
 
-  let issuedMilestoneState: IssuedMilestoneState = "unknown";
+  let issuedMilestoneState: IssuedMilestoneState = "pending";
   let issuedDate = "";
   let issuedEvidenceReasons: string[] = [];
 
@@ -290,12 +389,12 @@ export function scanPageForApplicantDetail(rootDoc?: Document): ApplicantDetailS
   } else if (topStepContainers.length > 1) {
     const outcomes = topStepContainers.map((n) => inspectIssuedNode(n));
     const distinctStates = new Set(outcomes.map((o) => o.state));
-    if (distinctStates.size === 1 && !distinctStates.has("unknown")) {
+    if (distinctStates.size === 1) {
       issuedMilestoneState = outcomes[0].state;
       issuedDate = outcomes.find((o) => o.date)?.date || "";
       issuedEvidenceReasons = outcomes[0].reasons;
     } else {
-      issuedMilestoneState = "unknown";
+      issuedMilestoneState = "pending";
       issuedEvidenceReasons = [
         "Multiple conflicting 'Issued on' timeline elements found on page.",
       ];
@@ -409,19 +508,27 @@ export function scanPageForApplicantDetail(rootDoc?: Document): ApplicantDetailS
     }
   }
 
-  // Verified Labor ID ONLY when explicitly labeled Labor ID / Labour ID
-  const laborId = pickLabeled(/^(?:labou?r\s*id|labou?r\s*ref(?:erence)?|labou?r\s*no\.?)$/i);
+  // Verified Labor ID when explicitly labeled OR when canonical Ethiopian LMIS Labor ID (EF/EM + digits, or LBR-...) sits beneath applicant name
+  let laborId = pickLabeled(/^(?:labou?r\s*id|labou?r\s*ref(?:erence)?|labou?r\s*no\.?)$/i);
 
   // Passport Number ONLY if clearly visible & explicitly labeled on the current view
   const passportNumber = pickLabeled(/^(?:passport(?:\s*(?:no\.?|number|id))?)$/i);
 
   const jobPosition = pickLabeled(/^(?:job\s*position|occupation|position|job\s*title)$/i);
 
-  // Identifier displayed beneath applicant's name — keep unclassified unless clearly labeled Labor ID
+  // Identifier displayed beneath applicant's name:
+  // - Promote canonical Ethiopian LMIS Labor ID (e.g. EF10573645, EM13008165, LBR-123456) to `laborId`
+  // - Keep numeric-only or unknown identifiers (e.g. "1654982") as `unclassifiedReference`
   let unclassifiedReference = "";
   const explicitRef = pickLabeled(/^(?:reference|ref(?:\s*no\.?)?|applicant\s*(?:id|no\.?|code)|code|id)$/i);
+  const CANONICAL_LABOR_ID_PATTERN = /^(?:E[FM][A-Z0-9]{4,}|LBR-[A-Z0-9-]+)$/i;
+
   if (explicitRef && explicitRef !== laborId && explicitRef !== passportNumber) {
-    unclassifiedReference = explicitRef;
+    if (!laborId && CANONICAL_LABOR_ID_PATTERN.test(explicitRef)) {
+      laborId = explicitRef;
+    } else {
+      unclassifiedReference = explicitRef;
+    }
   } else if (!laborId && fullName) {
     const headings = Array.from(bodyEl.querySelectorAll("h1, h2, [data-testid='applicant-name']"));
     const nameEl = headings.find((h) => cleanText(h.textContent) === fullName);
@@ -436,15 +543,17 @@ export function scanPageForApplicantDetail(rootDoc?: Document): ApplicantDetailS
       !isSectionHeading(sibText) &&
       sibText !== passportNumber
     ) {
-      unclassifiedReference = sibText;
+      if (CANONICAL_LABOR_ID_PATTERN.test(sibText)) {
+        laborId = sibText;
+      } else {
+        unclassifiedReference = sibText;
+      }
     }
   }
 
   const warnings: string[] = [];
   if (issuedMilestoneState === "pending") {
     warnings.push("The applicant's Issued status is not yet confirmed.");
-  } else if (issuedMilestoneState === "unknown") {
-    warnings.push("Issued milestone status could not be confirmed reliably on this page.");
   }
 
   const needsAdditionalVerification = !passportNumber && !laborId;

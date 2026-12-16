@@ -787,7 +787,7 @@ export async function fetchOperationalWorkspaceDataV2(
             : "",
         lmisCheckStatus:
           lmsStep?.lmis_check_status ||
-          (lmisStatus.toUpperCase() === "ISSUED" ? "checked" : "not_checked"),
+          (lmisStatus.toUpperCase() === "ISSUED" ? "checked" : "unchecked"),
         lmisCheckedOn: lmsStep?.lmis_checked_on ? String(lmsStep.lmis_checked_on) : "",
         lmisCheckedBy: lmsStep?.lmis_checked_by ? String(lmsStep.lmis_checked_by) : "",
         lmisCheckedVia: lmsStep?.lmis_checked_via ? String(lmsStep.lmis_checked_via) : "",

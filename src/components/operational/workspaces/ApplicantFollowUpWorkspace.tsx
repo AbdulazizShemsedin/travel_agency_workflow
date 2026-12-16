@@ -1903,7 +1903,7 @@ export function ApplicantFollowUpWorkspace({
                                 : "border-slate-200 dark:border-zinc-700 text-slate-500 dark:text-zinc-400 bg-slate-50 dark:bg-[#16161d]"
                             )}
                           >
-                            {isChecked ? "Checked" : "Not checked"}
+                            {isChecked ? "Checked" : "Unchecked"}
                           </Badge>
                           <Badge
                             variant="outline"

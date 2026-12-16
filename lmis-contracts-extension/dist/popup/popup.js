@@ -577,7 +577,7 @@ function scanPageForApplicantDetail(rootDoc) {
     pageUrl,
     pageTitle,
     sourceMode: "applicant_detail",
-    issuedMilestoneState: "unknown",
+    issuedMilestoneState: "pending",
     issuedDate: "",
     issuedEvidenceReasons: [],
     applicant: {
@@ -643,19 +643,107 @@ function scanPageForApplicantDetail(rootDoc) {
     const p = el.parentElement;
     return !p || !candidateStepNodes.includes(p);
   });
+  const MONTH_MAP = {
+    jan: "01",
+    january: "01",
+    feb: "02",
+    february: "02",
+    mar: "03",
+    march: "03",
+    apr: "04",
+    april: "04",
+    may: "05",
+    jun: "06",
+    june: "06",
+    jul: "07",
+    july: "07",
+    aug: "08",
+    august: "08",
+    sep: "09",
+    sept: "09",
+    september: "09",
+    oct: "10",
+    october: "10",
+    nov: "11",
+    november: "11",
+    dec: "12",
+    december: "12"
+  };
+  const inferRecordYear = () => {
+    const dtEls = Array.from(bodyEl.querySelectorAll("dt"));
+    for (const dt of dtEls) {
+      const label = cleanText(dt.textContent).toLowerCase();
+      if (/birth|dob/.test(label)) continue;
+      if (/created|updated|registered|submitted/.test(label)) {
+        const dd = dt.nextElementSibling;
+        const val = dd && dd.tagName.toLowerCase() === "dd" ? cleanText(dd.textContent) : "";
+        const ym = val.match(/\b(20\d{2})\b/);
+        if (ym) return ym[1];
+      }
+    }
+    const createdOrUpdateMatch = fullPageText.match(
+      /\b(?:created\s+date|last\s+update)\s*:?\s*[A-Za-z0-9,\s-]*?\b(20\d{2})\b/i
+    );
+    if (createdOrUpdateMatch) return createdOrUpdateMatch[1];
+    return String((/* @__PURE__ */ new Date()).getFullYear());
+  };
+  const inferredRecordYear = inferRecordYear();
   const extractDateString = (text) => {
-    const iso = text.match(/\b(\d{4}-\d{2}-\d{2})\b/);
-    if (iso) return iso[1];
-    const slash = text.match(/\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b/);
-    if (slash) return slash[1];
-    const namedMonth = text.match(
-      /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+\d{4}\b/i
+    const sanitized = text.replace(/\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?\b/gi, " ");
+    const iso = sanitized.match(/\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b/);
+    if (iso) return iso[0];
+    const slash = sanitized.match(/\b(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d{2}|\d{2})\b/);
+    if (slash) {
+      const p1 = Number(slash[1]);
+      const p2 = Number(slash[2]);
+      const yr = slash[3].length === 2 ? `20${slash[3]}` : slash[3];
+      const month = p1 > 12 ? p2 : p1;
+      const day = p1 > 12 ? p1 : p2;
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+        return `${yr}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      }
+      return "";
+    }
+    const namedMonthWithYear = sanitized.match(
+      /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+(\d{1,2}),?\s+((?:19|20)\d{2})\b/i
     );
-    if (namedMonth) return namedMonth[0];
-    const dayFirst = text.match(
-      /\b\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}\b/i
+    if (namedMonthWithYear) {
+      const mm = MONTH_MAP[namedMonthWithYear[1].toLowerCase()];
+      const dayNum = Number(namedMonthWithYear[2]);
+      if (mm && dayNum >= 1 && dayNum <= 31) {
+        return `${namedMonthWithYear[3]}-${mm}-${String(dayNum).padStart(2, "0")}`;
+      }
+    }
+    const dayFirstWithYear = sanitized.match(
+      /\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*,?\s+((?:19|20)\d{2})\b/i
     );
-    if (dayFirst) return dayFirst[0];
+    if (dayFirstWithYear) {
+      const mm = MONTH_MAP[dayFirstWithYear[2].toLowerCase()];
+      const dayNum = Number(dayFirstWithYear[1]);
+      if (mm && dayNum >= 1 && dayNum <= 31) {
+        return `${dayFirstWithYear[3]}-${mm}-${String(dayNum).padStart(2, "0")}`;
+      }
+    }
+    const dayFirstNoYear = sanitized.match(
+      /\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\b/i
+    );
+    if (dayFirstNoYear) {
+      const mm = MONTH_MAP[dayFirstNoYear[2].toLowerCase()];
+      const dayNum = Number(dayFirstNoYear[1]);
+      if (mm && dayNum >= 1 && dayNum <= 31) {
+        return `${inferredRecordYear}-${mm}-${String(dayNum).padStart(2, "0")}`;
+      }
+    }
+    const monthFirstNoYear = sanitized.match(
+      /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+(\d{1,2})\b/i
+    );
+    if (monthFirstNoYear) {
+      const mm = MONTH_MAP[monthFirstNoYear[1].toLowerCase()];
+      const dayNum = Number(monthFirstNoYear[2]);
+      if (mm && dayNum >= 1 && dayNum <= 31) {
+        return `${inferredRecordYear}-${mm}-${String(dayNum).padStart(2, "0")}`;
+      }
+    }
     return "";
   };
   const inspectIssuedNode = (node) => {
@@ -731,18 +819,17 @@ function scanPageForApplicantDetail(rootDoc) {
     }
     if (hasContradiction) {
       reasons.push("Conflicting completion and pending signals on Issued milestone.");
-      return { state: "unknown", date, reasons };
+      return { state: "pending", date: "", reasons };
     }
     if (!hasPendingText && !hasPendingSemantics && (Boolean(date) && (hasPositiveSemantic || explicitCompletedText) || hasCompletedStatusAttr && (hasCompletedClass || hasCheckIcon || Boolean(date)))) {
       return { state: "completed", date, reasons };
     }
-    if (hasPendingText || hasPendingSemantics) {
-      return { state: "pending", date: "", reasons };
+    if (!hasPendingText && !hasPendingSemantics) {
+      reasons.push("Issued milestone could not be confirmed as completed; treating conservatively as pending.");
     }
-    reasons.push("Issued milestone state could not be confirmed from available DOM evidence.");
-    return { state: "unknown", date, reasons };
+    return { state: "pending", date: "", reasons };
   };
-  let issuedMilestoneState = "unknown";
+  let issuedMilestoneState = "pending";
   let issuedDate = "";
   let issuedEvidenceReasons = [];
   if (topStepContainers.length === 1) {
@@ -753,12 +840,12 @@ function scanPageForApplicantDetail(rootDoc) {
   } else if (topStepContainers.length > 1) {
     const outcomes = topStepContainers.map((n) => inspectIssuedNode(n));
     const distinctStates = new Set(outcomes.map((o) => o.state));
-    if (distinctStates.size === 1 && !distinctStates.has("unknown")) {
+    if (distinctStates.size === 1) {
       issuedMilestoneState = outcomes[0].state;
       issuedDate = outcomes.find((o) => o.date)?.date || "";
       issuedEvidenceReasons = outcomes[0].reasons;
     } else {
-      issuedMilestoneState = "unknown";
+      issuedMilestoneState = "pending";
       issuedEvidenceReasons = [
         "Multiple conflicting 'Issued on' timeline elements found on page."
       ];
@@ -851,27 +938,34 @@ function scanPageForApplicantDetail(rootDoc) {
       }
     }
   }
-  const laborId = pickLabeled(/^(?:labou?r\s*id|labou?r\s*ref(?:erence)?|labou?r\s*no\.?)$/i);
+  let laborId = pickLabeled(/^(?:labou?r\s*id|labou?r\s*ref(?:erence)?|labou?r\s*no\.?)$/i);
   const passportNumber = pickLabeled(/^(?:passport(?:\s*(?:no\.?|number|id))?)$/i);
   const jobPosition = pickLabeled(/^(?:job\s*position|occupation|position|job\s*title)$/i);
   let unclassifiedReference = "";
   const explicitRef = pickLabeled(/^(?:reference|ref(?:\s*no\.?)?|applicant\s*(?:id|no\.?|code)|code|id)$/i);
+  const CANONICAL_LABOR_ID_PATTERN = /^(?:E[FM][A-Z0-9]{4,}|LBR-[A-Z0-9-]+)$/i;
   if (explicitRef && explicitRef !== laborId && explicitRef !== passportNumber) {
-    unclassifiedReference = explicitRef;
+    if (!laborId && CANONICAL_LABOR_ID_PATTERN.test(explicitRef)) {
+      laborId = explicitRef;
+    } else {
+      unclassifiedReference = explicitRef;
+    }
   } else if (!laborId && fullName) {
     const headings = Array.from(bodyEl.querySelectorAll("h1, h2, [data-testid='applicant-name']"));
     const nameEl = headings.find((h) => cleanText(h.textContent) === fullName);
     const nextSib = nameEl?.nextElementSibling;
     const sibText = cleanText(nextSib?.textContent);
     if (sibText && sibText.length >= 3 && sibText.length <= 40 && /[A-Z0-9-]{3,}/i.test(sibText) && !FORBIDDEN_FIELD_LABEL.test(sibText) && !isSectionHeading(sibText) && sibText !== passportNumber) {
-      unclassifiedReference = sibText;
+      if (CANONICAL_LABOR_ID_PATTERN.test(sibText)) {
+        laborId = sibText;
+      } else {
+        unclassifiedReference = sibText;
+      }
     }
   }
   const warnings = [];
   if (issuedMilestoneState === "pending") {
     warnings.push("The applicant's Issued status is not yet confirmed.");
-  } else if (issuedMilestoneState === "unknown") {
-    warnings.push("Issued milestone status could not be confirmed reliably on this page.");
   }
   const needsAdditionalVerification = !passportNumber && !laborId;
   if (needsAdditionalVerification) {
@@ -1001,9 +1095,6 @@ var MAX_DIAGNOSTIC_EVENTS = 20;
 var authDiagnosticsBuffer = [];
 function getAuthDiagnostics() {
   return [...authDiagnosticsBuffer];
-}
-function clearAuthDiagnostics() {
-  authDiagnosticsBuffer.length = 0;
 }
 function environmentLabelForOrigin(origin) {
   const norm = normalizeAgencyOrigin(origin);
@@ -1465,19 +1556,6 @@ async function signOutExtensionSession(session) {
   });
   return { ok: true, message: "Signed out (shared browser session ended)." };
 }
-async function ensureSessionCsrfToken(session, forceRefresh = false) {
-  if (!forceRefresh && session.csrfToken) return session.csrfToken;
-  const fresh = await fetchSessionCsrfToken(session.agencyOrigin, forceRefresh);
-  if (fresh) {
-    session.csrfToken = fresh;
-  } else if (forceRefresh) {
-    session.csrfToken = void 0;
-  }
-  return fresh;
-}
-function extractBackendErrorMessage(data, fallback = "Request failed.") {
-  return extractFriendlyMessage(data) || fallback;
-}
 
 // src/lib/agencyClient.ts
 function generateBatchId() {
@@ -1507,148 +1585,6 @@ function buildUnifiedContractsPackage(params) {
     }))
   };
 }
-async function postClearanceWrite(session, op, body, isCsrfRetry = false) {
-  if (!isApprovedAgencyOrigin(session.agencyOrigin)) {
-    return {
-      ok: false,
-      statusCode: 0,
-      message: "Unapproved Travel Agency System origin."
-    };
-  }
-  try {
-    const hadCachedToken = Boolean(session.csrfToken);
-    const csrfToken = await ensureSessionCsrfToken(session, isCsrfRetry);
-    const requestUrl = `${session.agencyOrigin}/api/method/agency_tracking.api.clearance.write?op=${encodeURIComponent(op)}`;
-    const res = await fetch(requestUrl, {
-      method: "POST",
-      credentials: "include",
-      cache: "no-store",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        ...csrfToken ? { "X-Frappe-CSRF-Token": csrfToken } : {}
-      },
-      body: JSON.stringify(body)
-    });
-    const text = await res.text();
-    let parsed = null;
-    try {
-      parsed = text ? JSON.parse(text) : null;
-    } catch {
-      parsed = null;
-    }
-    const rawMsg = extractBackendErrorMessage(parsed, "");
-    const isCsrfError = res.status === 400 && (parsed?.exc_type === "CSRFTokenError" || rawMsg.toLowerCase().includes("invalid request"));
-    recordAuthDiagnostic({
-      stage: "protected_write",
-      origin: session.agencyOrigin,
-      rawUrl: requestUrl,
-      method: "POST",
-      status: res.status,
-      contentType: res.headers.get("content-type"),
-      errorType: res.ok ? null : isCsrfError ? "CSRFTokenError" : parsed?.exc_type || `HTTP_${res.status}`,
-      redirectedPath: res.redirected && res.url ? res.url : null,
-      credentialsIncluded: true,
-      csrfHeaderSent: Boolean(csrfToken),
-      tokenRefreshAttempted: isCsrfRetry,
-      userState: res.status === 401 ? "guest" : "authenticated",
-      source: res.redirected ? "proxy" : "backend"
-    });
-    if (isCsrfError && !isCsrfRetry) {
-      const previousToken = csrfToken;
-      session.csrfToken = void 0;
-      const freshToken = await ensureSessionCsrfToken(session, true);
-      if (freshToken && (!hadCachedToken || freshToken !== previousToken)) {
-        return postClearanceWrite(session, op, body, true);
-      }
-      return {
-        ok: false,
-        statusCode: 400,
-        message: "We could not verify your session. Please sign in again."
-      };
-    }
-    if (!res.ok) {
-      return {
-        ok: false,
-        statusCode: res.status,
-        message: res.status === 400 && isCsrfError ? "We could not verify your session. Please sign in again." : res.status === 401 ? "Your sign-in session has expired. Please sign in again." : res.status === 403 ? "Your account does not have permission to use this feature." : rawMsg || (res.status >= 500 ? "The agency service is temporarily unavailable." : "We could not complete the request. Please try again.")
-      };
-    }
-    const payload = parsed && typeof parsed === "object" && "message" in parsed && parsed.message ? parsed.message : parsed;
-    return {
-      ok: true,
-      statusCode: res.status,
-      data: payload,
-      message: "OK"
-    };
-  } catch {
-    recordAuthDiagnostic({
-      stage: "protected_write",
-      origin: session.agencyOrigin,
-      rawUrl: `${session.agencyOrigin}/api/method/agency_tracking.api.clearance.write?op=${encodeURIComponent(op)}`,
-      method: "POST",
-      status: 0,
-      contentType: null,
-      errorType: "NetworkError",
-      redirectedPath: null,
-      credentialsIncluded: true,
-      csrfHeaderSent: Boolean(session.csrfToken),
-      tokenRefreshAttempted: isCsrfRetry,
-      userState: "unknown",
-      source: "network"
-    });
-    return {
-      ok: false,
-      statusCode: 0,
-      message: "Unable to connect to your agency account. Check your connection and try again."
-    };
-  }
-}
-async function submitLmisContractsImport(params) {
-  if (params.pkg.source_mode !== "contracts_table" || !params.pkg.confirmed_contracts_table) {
-    return {
-      ok: false,
-      statusCode: 400,
-      message: "Only confirmed LMIS Contracts tables can use Contracts Import (Issued)."
-    };
-  }
-  if (params.pkg.records.length === 0) {
-    return { ok: false, statusCode: 400, message: "No contract records to import." };
-  }
-  if (params.pkg.records.length > 1e3) {
-    return { ok: false, statusCode: 400, message: "Maximum 1000 records per call." };
-  }
-  return postClearanceWrite(params.session, "import_lmis_contracts", {
-    source: "ethiopian_lmis_contracts",
-    format_version: 1,
-    batch_id: params.pkg.batch_id,
-    extracted_at: params.pkg.extracted_at,
-    records: params.pkg.records.map((r) => ({
-      labor_name: r.labor_name,
-      labor_id: r.labor_id,
-      job_position: r.job_position,
-      passport_number: r.passport_number
-    })),
-    ...params.dryRun ? { dry_run: 1 } : {}
-  });
-}
-function normalizeLmisReportPayload(report) {
-  if (typeof report !== "string") {
-    return report;
-  }
-  const trimmed = report.trim();
-  if (!trimmed) return "";
-  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (Array.isArray(parsed) || parsed && typeof parsed === "object") {
-        return parsed;
-      }
-    } catch {
-    }
-  }
-  return trimmed;
-}
 function buildStructuredDetailReportPayload(params) {
   const { detailScan, fallbackText } = params;
   const fallback = String(fallbackText || "").trim();
@@ -1668,30 +1604,17 @@ function buildStructuredDetailReportPayload(params) {
   if (laborId) row.labor_id = laborId;
   if (detailScan.issuedMilestoneState === "completed") {
     row.status = "Issued";
-  } else if (detailScan.issuedMilestoneState === "pending") {
+    if (issuedDate) row.date = issuedDate;
+  } else {
     row.status = "Pending";
   }
-  if (issuedDate) {
-    row.date = issuedDate;
-  }
   return JSON.stringify([row], null, 2);
-}
-async function submitLmisReportImport(params) {
-  const normalizedReport = normalizeLmisReportPayload(params.report);
-  const isEmpty = typeof normalizedReport === "string" ? normalizedReport.length === 0 : Array.isArray(normalizedReport) ? normalizedReport.length === 0 : Object.keys(normalizedReport || {}).length === 0;
-  if (isEmpty) {
-    return { ok: false, statusCode: 400, message: "No LMIS report content to submit." };
-  }
-  return postClearanceWrite(params.session, "import_lmis_report", {
-    report: normalizedReport,
-    ...params.dryRun ? { dry_run: 1 } : {}
-  });
 }
 
 // src/popup/popup.ts
 var chromeExt = globalThis.chrome;
-var agencyOriginSelect = document.getElementById("agency-origin-select");
 var headerUserSub = document.getElementById("header-user-sub");
+var btnSigninToggle = document.getElementById("btn-signin-toggle");
 var btnLogout = document.getElementById("btn-logout");
 var authPanel = document.getElementById("auth-panel");
 var authBadge = document.getElementById("auth-badge");
@@ -1731,46 +1654,21 @@ var colSelects = {
 var chkVerifyContracts = document.getElementById("chk-verify-contracts");
 var chkSaveLayout = document.getElementById("chk-save-layout");
 var btnConfirmMapping = document.getElementById("btn-confirm-mapping");
-var previewSection = document.getElementById("preview-section");
-var previewWarnings = document.getElementById("preview-warnings");
-var summaryView = document.getElementById("summary-view");
-var summaryModePill = document.getElementById("summary-mode-pill");
-var summaryCountNum = document.getElementById("summary-count-num");
-var summaryHeadline = document.getElementById("summary-headline");
-var summarySubtext = document.getElementById("summary-subtext");
-var previewView = document.getElementById("preview-view");
-var previewModeBadge = document.getElementById("preview-mode-badge");
-var previewCounts = document.getElementById("preview-counts");
-var btnPreviewBack = document.getElementById("btn-preview-back");
-var previewTableWrap = document.getElementById("preview-table-wrap");
-var previewTableBody = document.getElementById("preview-table-body");
-var previewDetailWrap = document.getElementById("preview-detail-wrap");
-var backendResultBox = document.getElementById("backend-result-box");
-var backendResultHeader = document.getElementById("backend-result-header");
-var backendResultCounts = document.getElementById("backend-result-counts");
-var backendResultNote = document.getElementById("backend-result-note");
-var backendResultRows = document.getElementById("backend-result-rows");
-var btnSaveImport = document.getElementById("btn-save-import");
-var btnPreviewToggle = document.getElementById("btn-preview-toggle");
 var activeTabId = null;
 var activeTabUrl = "";
 var activeDomain = "";
 var domainAuthorized = false;
 var agencyOrigin = DEFAULT_AGENCY_ORIGIN;
 var authSession = null;
+var isAuthPanelOpen = false;
 var lastScan = [];
 var currentCandidate = null;
 var lastDetailScan = null;
 var lastReportScan = null;
 var activeMode = null;
-var isPreviewViewOpen = false;
 var blockedFrameUrl = "";
 var activeMappingMode = "auto";
 var collectedRows = [];
-var pendingContractsPkg = null;
-var pendingReportText = "";
-var hasDryRunPreview = false;
-var isSubmittingBackend = false;
 function showStatus(kind, title = "", detail = "") {
   if (kind === "hidden") {
     statusCard.style.display = "none";
@@ -1783,16 +1681,21 @@ function showStatus(kind, title = "", detail = "") {
   statusTitle.textContent = title;
   statusDetail.textContent = detail;
 }
-function setPreviewView(open) {
-  isPreviewViewOpen = open;
-  summaryView.style.display = open ? "none" : "flex";
-  previewView.style.display = open ? "flex" : "none";
-  btnPreviewToggle.style.display = open ? "none" : "inline-flex";
-}
 function updateModeTabsUI() {
   btnModeTable?.classList.toggle("active", activeMode === "contracts_table");
   btnModeReport?.classList.toggle("active", activeMode === "status_report");
   btnModeDetail?.classList.toggle("active", activeMode === "applicant_detail");
+}
+function syncAuthPanelVisibility(resState) {
+  if (resState === "authenticated") {
+    isAuthPanelOpen = false;
+    authPanel.style.display = "none";
+    return;
+  }
+  authPanel.style.display = isAuthPanelOpen ? "flex" : "none";
+  if (btnSigninToggle) {
+    btnSigninToggle.textContent = isAuthPanelOpen ? "Close" : "Sign in";
+  }
 }
 function renderAuthState(res) {
   authSession = res.session;
@@ -1805,13 +1708,14 @@ function renderAuthState(res) {
     service_unavailable: "Service unavailable"
   };
   if (res.state === "authenticated" && res.session) {
-    headerUserSub.textContent = `Connected \u2022 ${res.session.user.email}`;
+    headerUserSub.textContent = `Signed in \u2022 ${res.session.user.email}`;
+    btnSigninToggle.style.display = "none";
     btnLogout.style.display = "inline-flex";
-    authPanel.style.display = "none";
+    syncAuthPanelVisibility(res.state);
   } else {
-    headerUserSub.textContent = res.state === "connecting" ? "Checking session\u2026" : "Sign in to save to Travel Agency";
+    headerUserSub.textContent = res.state === "connecting" ? "Checking agency session\u2026" : "Not signed in";
     btnLogout.style.display = "none";
-    authPanel.style.display = "flex";
+    btnSigninToggle.style.display = "inline-flex";
     const cssSuffix = res.state;
     authBadge.textContent = badgeLabels[res.state];
     authBadge.className = `auth-badge auth-${cssSuffix}`;
@@ -1819,6 +1723,7 @@ function renderAuthState(res) {
     const showForms = res.state !== "connecting";
     authHandoffRow.style.display = showForms ? "flex" : "none";
     authLoginForm.style.display = showForms ? "flex" : "none";
+    syncAuthPanelVisibility(res.state);
   }
   const diags = getAuthDiagnostics();
   const hasErrors = diags.some((d) => Boolean(d.errorType) || d.status >= 400 || d.status === 0);
@@ -1832,12 +1737,6 @@ function renderAuthState(res) {
     }
   }
   updateActionButtonsState();
-}
-function resetBackendPreviewState() {
-  pendingContractsPkg = null;
-  pendingReportText = "";
-  hasDryRunPreview = false;
-  if (backendResultBox) backendResultBox.style.display = "none";
 }
 function getActiveReportPayload() {
   if (activeMode === "applicant_detail") {
@@ -1855,11 +1754,8 @@ function isCurrentExtractionReady() {
 }
 function updateActionButtonsState() {
   const ready = isCurrentExtractionReady();
-  const canSubmit = Boolean(authSession) && !isSubmittingBackend && ready.any;
-  btnSaveImport.disabled = !canSubmit;
-  btnPreviewToggle.disabled = isSubmittingBackend || !ready.any;
   btnCopyFallback.disabled = !ready.any;
-  btnRetry.disabled = isSubmittingBackend;
+  btnRetry.disabled = false;
 }
 async function copyText(text) {
   try {
@@ -1886,352 +1782,50 @@ function buildCurrentContractsPackage() {
   }
   return null;
 }
-function formatContractResultLabel(result, isPreview) {
-  switch (result) {
-    case "changed":
-    case "updated":
-      return isPreview ? "Ready to update" : "Updated";
-    case "labor_id_replaced":
-      return isPreview ? "Will replace Labor ID" : "Updated \u2014 Labor ID replaced";
-    case "already_changed":
-    case "already_issued":
-      return "Already Issued";
-    case "not_found":
-      return "Not found";
-    case "ambiguous":
-      return "Ambiguous";
-    case "labor_id_conflict":
-      return "Labor ID conflict";
-    case "needs_attention":
-    case "needs_review":
-      return "Needs attention";
-    case "invalid":
-      return "Invalid";
-    case "failed":
-      return "Failed";
-    default:
-      return result.replace(/_/g, " ");
-  }
-}
-function formatReportResultLabel(result) {
-  switch (result) {
-    case "changed":
-      return "Updated";
-    case "unchanged":
-      return "No change";
-    case "not_found":
-      return "Not found";
-    case "issued_in_lmis":
-      return "Already Issued (open Contracts table to import)";
-    case "needs_attention":
-      return "Needs attention";
-    default:
-      return result.replace(/_/g, " ");
-  }
-}
-function clearElement(el) {
-  while (el.firstChild) el.removeChild(el.firstChild);
-}
-function renderContractsBackendResult(res) {
-  backendResultBox.style.display = "flex";
-  backendResultHeader.textContent = res.dry_run ? `Preview check (${res.summary.total} record${res.summary.total === 1 ? "" : "s"}) \u2014 Not saved yet` : res.replayed ? "Already saved \u2014 No duplicate changes made" : `Saved (${res.import || res.batch_id})`;
-  clearElement(backendResultCounts);
-  const updatedCount = (res.summary.changed ?? 0) + (res.summary.updated ?? 0);
-  const rowReplacedCount = res.rows.filter(
-    (r) => r.labor_id_replaced || Boolean(
-      (r.previous_labor_id || r.old_labor_id) && r.labor_id && String(r.previous_labor_id || r.old_labor_id).trim() !== r.labor_id
-    )
-  ).length;
-  const replacedCount = res.summary.labor_id_replaced ?? rowReplacedCount;
-  const conflictCount = res.summary.labor_id_conflict ?? res.rows.filter((r) => r.labor_id_conflict || r.result === "labor_id_conflict").length;
-  const alreadyCount = (res.summary.already_changed ?? 0) + (res.summary.already_issued ?? 0);
-  const reviewCount = (res.summary.needs_attention ?? 0) + (res.summary.needs_review ?? 0);
-  const chipTexts = [
-    `${res.dry_run ? "Ready to update" : "Changed"}: ${updatedCount}`,
-    ...replacedCount > 0 ? [`${res.dry_run ? "Labor ID to replace" : "Labor ID corrected"}: ${replacedCount}`] : [],
-    `Already Issued: ${alreadyCount}`,
-    `Not found: ${res.summary.not_found ?? 0}`,
-    ...(res.summary.ambiguous ?? 0) > 0 ? [`Ambiguous: ${res.summary.ambiguous}`] : [],
-    ...conflictCount > 0 ? [`Labor ID conflict: ${conflictCount}`] : [],
-    ...(res.summary.invalid ?? 0) > 0 ? [`Invalid: ${res.summary.invalid}`] : [],
-    ...(res.summary.failed ?? 0) > 0 ? [`Failed: ${res.summary.failed}`] : [],
-    `Needs attention: ${reviewCount}`
-  ];
-  chipTexts.forEach((txt) => {
-    const span = document.createElement("span");
-    span.className = "result-chip";
-    span.textContent = txt;
-    backendResultCounts.appendChild(span);
-  });
-  if (res.message) {
-    backendResultNote.style.display = "block";
-    backendResultNote.textContent = res.message;
-  } else {
-    backendResultNote.style.display = "none";
-  }
-  clearElement(backendResultRows);
-  res.rows.slice(0, 30).forEach((r) => {
-    const item = document.createElement("div");
-    item.className = "backend-row-item";
-    const summaryLine = document.createElement("div");
-    const rowLabel = r.labor_id_conflict ? "Labor ID conflict" : r.result === "changed" && r.already_issued && !r.issued_now ? res.dry_run ? "Already Issued (will correct Labor ID)" : "Already Issued \u2014 Labor ID corrected" : formatContractResultLabel(r.result, res.dry_run);
-    summaryLine.textContent = `#${r.line} ${r.passport_number || "\u2014"} \u2022 ${r.full_name || r.labor_name || "\u2014"} \u2014 ${rowLabel}`;
-    item.appendChild(summaryLine);
-    const prevLaborId = String(r.previous_labor_id || r.old_labor_id || "").trim();
-    if ((r.labor_id_replaced || prevLaborId && r.labor_id && prevLaborId !== r.labor_id) && prevLaborId && r.labor_id) {
-      const replaceEl = document.createElement("div");
-      replaceEl.textContent = res.dry_run ? `Will update Labor ID: ${prevLaborId} \u2192 ${r.labor_id}` : `Labor ID corrected: ${prevLaborId} \u2192 ${r.labor_id}`;
-      item.appendChild(replaceEl);
-    }
-    if (r.reason) {
-      const reasonEl = document.createElement("div");
-      reasonEl.textContent = r.reason;
-      item.appendChild(reasonEl);
-    }
-    if (Array.isArray(r.warnings) && r.warnings.length > 0) {
-      r.warnings.forEach((w) => {
-        const warnEl = document.createElement("div");
-        warnEl.textContent = w;
-        item.appendChild(warnEl);
-      });
-    }
-    backendResultRows.appendChild(item);
-  });
-}
-function renderStatusReportBackendResult(res) {
-  backendResultBox.style.display = "flex";
-  backendResultHeader.textContent = res.dry_run ? `Status report check (${res.summary.rows} row${res.summary.rows === 1 ? "" : "s"}) \u2014 Not saved yet` : `Status report saved (${res.summary.rows} row${res.summary.rows === 1 ? "" : "s"})`;
-  clearElement(backendResultCounts);
-  [
-    `${res.dry_run ? "Ready to update" : "Updated"}: ${res.summary.changed ?? 0}`,
-    `No change: ${res.summary.unchanged ?? 0}`,
-    `Not found: ${res.summary.not_found ?? 0}`,
-    `Issued in LMIS: ${res.summary.issued_in_lmis ?? 0}`,
-    `Needs attention: ${res.summary.needs_attention ?? 0}`
-  ].forEach((txt) => {
-    const span = document.createElement("span");
-    span.className = "result-chip";
-    span.textContent = txt;
-    backendResultCounts.appendChild(span);
-  });
-  const notes = [];
-  if ((res.summary.issued_in_lmis ?? 0) > 0) {
-    notes.push("Rows showing Issued in LMIS were not marked Issued. Open the LMIS Contracts table to save Issued records.");
-  }
-  if (res.unmapped_columns?.length > 0) {
-    notes.push(`Skipped columns: ${res.unmapped_columns.join(", ")}`);
-  }
-  if (notes.length > 0) {
-    backendResultNote.style.display = "block";
-    backendResultNote.textContent = notes.join(" ");
-  } else {
-    backendResultNote.style.display = "none";
-  }
-  clearElement(backendResultRows);
-  res.rows.slice(0, 30).forEach((r) => {
-    const item = document.createElement("div");
-    item.className = "backend-row-item";
-    const line1 = document.createElement("div");
-    const checkText = r.lmis_check_status === "not_checked" ? "Not checked" : "Checked";
-    line1.textContent = `#${r.line} ${r.passport_number || "\u2014"} \u2022 ${r.full_name || r.name || "\u2014"} \u2014 ${formatReportResultLabel(r.result)} (${checkText})`;
-    item.appendChild(line1);
-    const line2 = document.createElement("div");
-    const nextLmisStatus = r.lmis_status || r.report_status || "\u2014";
-    const statusText = r.previous_lmis_status && r.lmis_status && r.previous_lmis_status.trim().toLowerCase() !== r.lmis_status.trim().toLowerCase() ? `${r.previous_lmis_status} \u2192 ${nextLmisStatus}` : nextLmisStatus;
-    line2.textContent = `LMIS: ${statusText}${r.reason ? ` \u2014 ${r.reason}` : ""}`;
-    item.appendChild(line2);
-    if (r.source_text) {
-      const src = document.createElement("div");
-      src.textContent = `Page text: ${r.source_text.slice(0, 120)}`;
-      item.appendChild(src);
-    }
-    backendResultRows.appendChild(item);
-  });
-}
-function appendWarnings(messages) {
-  clearElement(previewWarnings);
-  if (messages.length === 0) {
-    previewWarnings.style.display = "none";
-    return;
-  }
-  messages.forEach((msg) => {
-    const item = document.createElement("div");
-    item.textContent = `\u2022 ${msg}`;
-    previewWarnings.appendChild(item);
-  });
-  previewWarnings.style.display = "flex";
-}
-function renderModeAPreview() {
+function renderAutoFetchedContractsStatus() {
   activeMode = "contracts_table";
   updateModeTabsUI();
-  resetBackendPreviewState();
-  previewSection.style.display = "flex";
-  previewDetailWrap.style.display = "none";
-  previewTableWrap.style.display = "block";
-  setPreviewView(false);
   let valid = 0;
   let incomplete = 0;
-  const dupKeys = /* @__PURE__ */ new Set();
-  const seenKeys = /* @__PURE__ */ new Set();
   collectedRows.forEach((r) => {
-    const complete = Boolean(r.labor_name && r.labor_id && r.passport_no);
-    if (complete) valid++;
+    if (r.labor_name && r.labor_id && r.passport_no) valid++;
     else incomplete++;
-    const key = `${r.passport_no.toUpperCase()}|${r.labor_id}`;
-    if (r.passport_no && seenKeys.has(key)) dupKeys.add(key);
-    if (r.passport_no) seenKeys.add(key);
   });
   const count = collectedRows.length;
-  summaryModePill.textContent = "CONTRACTS TABLE";
-  summaryCountNum.textContent = String(count);
-  summaryHeadline.textContent = count === 1 ? "RECORD HAS BEEN CAPTURED" : "RECORDS HAVE BEEN CAPTURED";
-  summarySubtext.textContent = incomplete > 0 ? `${valid} valid \u2022 ${incomplete} incomplete \u2022 Ready to preview or save` : `All ${count} valid from LMIS Contracts \u2022 Ready to save`;
-  previewModeBadge.textContent = "CONTRACTS TABLE";
-  previewCounts.textContent = `${count} record${count === 1 ? "" : "s"}`;
-  const warnings = [];
-  if (incomplete > 0) {
-    warnings.push(`${incomplete} row(s) are missing required fields.`);
-  }
-  if (dupKeys.size > 0) {
-    warnings.push(`${dupKeys.size} duplicate passport/Labor ID key(s) detected.`);
-  }
-  appendWarnings(warnings);
-  clearElement(previewTableBody);
-  collectedRows.slice(0, 100).forEach((r) => {
-    const tr = document.createElement("tr");
-    const nameTd = document.createElement("td");
-    const nameDiv = document.createElement("div");
-    nameDiv.className = "applicant-name-cell";
-    nameDiv.textContent = r.labor_name || "\u2014";
-    nameTd.appendChild(nameDiv);
-    if (r.passport_no) {
-      const passDiv = document.createElement("div");
-      passDiv.className = "applicant-passport-sub";
-      passDiv.textContent = r.passport_no;
-      nameTd.appendChild(passDiv);
-    }
-    const idTd = document.createElement("td");
-    idTd.className = "col-right labor-id-cell";
-    idTd.textContent = r.labor_id || "\u2014";
-    tr.appendChild(nameTd);
-    tr.appendChild(idTd);
-    previewTableBody.appendChild(tr);
-  });
-  showStatus("hidden");
+  const title = count === 1 ? "1 contract record fetched" : `${count} contract records fetched`;
+  const detail = incomplete > 0 ? `${valid} valid \u2022 ${incomplete} incomplete \u2022 Click Copy to use in the Agency Portal.` : `Ready to copy \u2022 Click Copy and paste into Import Issued Records.`;
+  showStatus("success", title, detail);
   updateActionButtonsState();
 }
-function renderModeBPreview(scan) {
+function renderAutoFetchedDetailStatus(scan) {
   activeMode = "applicant_detail";
   updateModeTabsUI();
   lastDetailScan = scan;
-  resetBackendPreviewState();
   gridPickerSection.style.display = "none";
   columnMapperSection.style.display = "none";
   btnNextPage.style.display = "none";
-  previewSection.style.display = "flex";
-  previewTableWrap.style.display = "none";
-  previewDetailWrap.style.display = "grid";
-  setPreviewView(false);
-  summaryModePill.textContent = "APPLICANT DETAIL";
-  summaryCountNum.textContent = "1";
-  summaryHeadline.textContent = "APPLICANT PAGE CAPTURED";
-  summarySubtext.textContent = scan.applicant.fullName ? `${scan.applicant.fullName} \u2022 Status report check` : "Ready to preview or save status check";
-  previewModeBadge.textContent = "APPLICANT DETAIL";
-  const stateLabel = scan.issuedMilestoneState === "completed" ? "Issued milestone shown (use Contracts table to mark Issued)" : scan.issuedMilestoneState === "pending" ? "Issued status pending" : "Status check";
-  previewCounts.textContent = stateLabel;
-  appendWarnings(scan.warnings);
-  clearElement(previewDetailWrap);
-  const issuedStateText = scan.issuedMilestoneState === "completed" ? "Completed" : scan.issuedMilestoneState === "pending" ? "Pending" : "Unknown";
-  const rows = [
-    ["Applicant Name", scan.applicant.fullName || "\u2014"],
-    ["Labour ID", scan.applicant.laborId || "Not labeled"],
-    ["Passport No", scan.applicant.passportNumber || "Not visible"],
-    ["Job Position", scan.applicant.jobPosition || "\u2014"],
-    ["Issued Milestone", issuedStateText],
-    ["Issued Date", scan.issuedDate || "\u2014"]
-  ];
-  if (scan.applicant.unclassifiedReference && !scan.applicant.laborId) {
-    rows.push(["Profile Ref", `${scan.applicant.unclassifiedReference} (unlabeled)`]);
-  }
-  rows.forEach(([label, value]) => {
-    const kEl = document.createElement("div");
-    kEl.className = "detail-label";
-    kEl.textContent = label;
-    const vEl = document.createElement("div");
-    vEl.className = "detail-value";
-    vEl.textContent = value;
-    previewDetailWrap.appendChild(kEl);
-    previewDetailWrap.appendChild(vEl);
-  });
-  showStatus("hidden");
+  const who = scan.applicant.fullName || scan.applicant.laborId || scan.applicant.passportNumber;
+  const statusLabel = scan.issuedMilestoneState === "completed" ? "Issued" : "Pending";
+  const parts = [
+    who ? `${who}` : "",
+    scan.applicant.laborId ? scan.applicant.laborId : "",
+    `Status: ${statusLabel}`,
+    "Ready to copy."
+  ].filter(Boolean);
+  showStatus("success", "Applicant detail fetched", parts.join(" \u2022 "));
   updateActionButtonsState();
 }
-function renderStatusReportPreview(reportScan) {
+function renderAutoFetchedReportStatus(reportScan) {
   activeMode = "status_report";
   updateModeTabsUI();
   lastReportScan = reportScan;
-  resetBackendPreviewState();
   gridPickerSection.style.display = "none";
   columnMapperSection.style.display = "none";
   btnNextPage.style.display = "none";
-  previewSection.style.display = "flex";
-  previewTableWrap.style.display = reportScan.hasReportTable ? "block" : "none";
-  previewDetailWrap.style.display = reportScan.hasReportTable ? "none" : "grid";
-  setPreviewView(false);
   const rowCount = reportScan.hasReportTable ? reportScan.structuredRows.length : 1;
-  summaryModePill.textContent = "STATUS REPORT";
-  summaryCountNum.textContent = String(rowCount);
-  summaryHeadline.textContent = rowCount === 1 ? "REPORT RECORD CAPTURED" : "REPORT RECORDS CAPTURED";
-  summarySubtext.textContent = "LMIS Status Report \u2022 Ready to preview or save";
-  previewModeBadge.textContent = "STATUS REPORT";
-  previewCounts.textContent = reportScan.hasReportTable ? `${reportScan.structuredRows.length} row(s)` : "Page text";
-  appendWarnings(
-    reportScan.hasReportTable ? [] : ["No report table was found, so visible page text will be checked."]
-  );
-  if (reportScan.hasReportTable) {
-    clearElement(previewTableBody);
-    reportScan.structuredRows.slice(0, 100).forEach((row) => {
-      const tr = document.createElement("tr");
-      const nameVal = row["Labor Name"] || row["Worker Name"] || row["Applicant Name"] || row["Full Name"] || row["Name"] || Object.values(row)[0] || "\u2014";
-      const idOrStatusVal = row["Labor ID"] || row["Labour ID"] || row["Status"] || row["Passport No"] || "\u2014";
-      const nameTd = document.createElement("td");
-      const nameDiv = document.createElement("div");
-      nameDiv.className = "applicant-name-cell";
-      nameDiv.textContent = String(nameVal);
-      nameTd.appendChild(nameDiv);
-      const passVal = row["Passport No"] || row["Passport Number"] || row["Passport"];
-      if (passVal) {
-        const passDiv = document.createElement("div");
-        passDiv.className = "applicant-passport-sub";
-        passDiv.textContent = String(passVal);
-        nameTd.appendChild(passDiv);
-      }
-      const rightTd = document.createElement("td");
-      rightTd.className = "col-right labor-id-cell";
-      rightTd.textContent = String(idOrStatusVal);
-      tr.appendChild(nameTd);
-      tr.appendChild(rightTd);
-      previewTableBody.appendChild(tr);
-    });
-  } else {
-    clearElement(previewDetailWrap);
-    const items = [
-      ["Report Type", "Status Report (updates working LMIS statuses)"],
-      ["Source", "Page Text"],
-      ["Sample", (reportScan.reportPayload || "").slice(0, 140) || "\u2014"]
-    ];
-    items.forEach(([label, value]) => {
-      const kEl = document.createElement("div");
-      kEl.className = "detail-label";
-      kEl.textContent = label;
-      const vEl = document.createElement("div");
-      vEl.className = "detail-value";
-      vEl.textContent = value;
-      previewDetailWrap.appendChild(kEl);
-      previewDetailWrap.appendChild(vEl);
-    });
-  }
-  showStatus("hidden");
+  const title = reportScan.hasReportTable ? rowCount === 1 ? "1 status report row fetched" : `${rowCount} status report rows fetched` : "Page status text fetched";
+  const detail = "Ready to copy \u2022 Click Copy to paste into Status Report Import.";
+  showStatus("success", title, detail);
   updateActionButtonsState();
 }
 async function checkBrowserAgencySession(openLoginIfMissing = false) {
@@ -2243,7 +1837,6 @@ async function checkBrowserAgencySession(openLoginIfMissing = false) {
   const detected = await detectExistingSession(agencyOrigin);
   if (detected.session?.agencyOrigin) {
     agencyOrigin = detected.session.agencyOrigin;
-    if (agencyOriginSelect) agencyOriginSelect.value = agencyOrigin;
   }
   renderAuthState(detected);
   if (detected.state !== "authenticated" && openLoginIfMissing) {
@@ -2265,9 +1858,9 @@ async function refreshPortalAccessState() {
   activeDomain = extractPortalHostname(activeTabUrl);
   if (!activeDomain) {
     domainUnapprovedBox.style.display = "none";
-    previewSection.style.display = "none";
     domainAuthorized = false;
-    showStatus("error", "Open an LMIS website tab first", "Then click this extension to scan contracts or status pages.");
+    updateActionButtonsState();
+    showStatus("error", "Open an LMIS website tab first", "Then click this extension to fetch contracts or status pages.");
     return;
   }
   portalDomainLabel.textContent = activeDomain;
@@ -2285,8 +1878,8 @@ async function refreshPortalAccessState() {
   domainAuthorized = domainAuthorized && hasBrowserPermission;
   domainUnapprovedBox.style.display = domainAuthorized ? "none" : "flex";
   if (!domainAuthorized) {
-    previewSection.style.display = "none";
-    showStatus("error", "Website permission needed", "Allow this website below to scan LMIS records.");
+    updateActionButtonsState();
+    showStatus("error", "Website permission needed", "Allow this website below to fetch LMIS records.");
   }
 }
 function populateMapperSelects(candidate) {
@@ -2324,11 +1917,10 @@ async function applySelectedCandidate(candidate, appendMode = false) {
     const { records } = extractContractRows(candidate, candidate.autoMapping);
     collectedRows = appendMode ? mergeContractRowBatches(collectedRows, records).merged : records;
     btnNextPage.style.display = candidate.paginationDetected || candidate.virtualScrollDetected ? "inline-flex" : "none";
-    renderModeAPreview();
+    renderAutoFetchedContractsStatus();
     return;
   }
   if (!appendMode) collectedRows = [];
-  previewSection.style.display = "none";
   columnMapperSection.style.display = "flex";
   chkVerifyContracts.checked = candidate.hasContractsContext && candidate.unresolvedRequiredFields.length === 0;
   showStatus(
@@ -2398,7 +1990,7 @@ async function scanReportAllFrames() {
 }
 async function runPageDetection(appendMode = false) {
   if (!activeTabId || !domainAuthorized) return;
-  showStatus("working", "Scanning LMIS page\u2026");
+  showStatus("working", "Fetching LMIS records\u2026");
   try {
     const [candidates, detailScan, reportScan] = await Promise.all([
       scanAllFrames(),
@@ -2417,7 +2009,7 @@ async function runPageDetection(appendMode = false) {
     if (hasStatusReportTable && !strongContractsTable && reportScan) {
       if (!appendMode) collectedRows = [];
       lastScan = candidates;
-      renderStatusReportPreview(reportScan);
+      renderAutoFetchedReportStatus(reportScan);
       return;
     }
     if (candidates.length > 0 && (strongContractsTable || !detailScan?.isApplicantDetailPage && !hasStatusReportTable)) {
@@ -2437,18 +2029,18 @@ async function runPageDetection(appendMode = false) {
       return;
     }
     if (!appendMode) collectedRows = [];
-    if (detailScan?.isApplicantDetailPage && reportScan) {
-      renderModeBPreview(detailScan);
+    if (detailScan?.isApplicantDetailPage) {
+      renderAutoFetchedDetailStatus(detailScan);
       return;
     }
     if (reportScan && reportScan.pageText.length > 0) {
-      renderStatusReportPreview(reportScan);
+      renderAutoFetchedReportStatus(reportScan);
       return;
     }
     gridPickerSection.style.display = "none";
     columnMapperSection.style.display = "none";
-    previewSection.style.display = "none";
     btnNextPage.style.display = "none";
+    activeMode = null;
     updateActionButtonsState();
     blockedFrameUrl = await findBlockedFrame();
     if (blockedFrameUrl) {
@@ -2466,194 +2058,11 @@ async function runPageDetection(appendMode = false) {
     showStatus("error", "Could not read this page", "Reload the LMIS page and click Rescan.");
   }
 }
-async function notifyOpenAgencyTabsOfImport(origin) {
-  try {
-    const tabs = await chromeExt?.tabs?.query?.({ url: [`${origin}/*`] });
-    if (!Array.isArray(tabs)) return;
-    for (const tab of tabs) {
-      if (!tab?.id) continue;
-      await chromeExt?.scripting?.executeScript?.({
-        target: { tabId: tab.id },
-        func: () => {
-          window.dispatchEvent(new CustomEvent("LMIS_IMPORT_COMPLETED"));
-        }
-      }).catch(() => {
-      });
-    }
-  } catch {
-  }
-}
-async function runBackendPreviewCheck() {
-  if (!authSession) return false;
-  if (activeMode === "contracts_table") {
-    const pkg = pendingContractsPkg || buildCurrentContractsPackage();
-    if (!pkg) return false;
-    pendingContractsPkg = pkg;
-    showStatus("working", "Checking contracts against system\u2026");
-    const res2 = await submitLmisContractsImport({ session: authSession, pkg, dryRun: true });
-    if (!res2.ok || !res2.data) {
-      if (res2.statusCode === 401) {
-        renderAuthState({ state: "sign_in_required", session: null, message: res2.message });
-      }
-      showStatus("error", "Preview check failed", res2.message);
-      return false;
-    }
-    renderContractsBackendResult(res2.data);
-    if (res2.data.replayed) {
-      hasDryRunPreview = false;
-      showStatus(
-        "success",
-        "Already saved previously",
-        res2.data.message || "This batch was already imported. The existing result is shown below."
-      );
-      return false;
-    }
-    hasDryRunPreview = true;
-    showStatus(
-      "success",
-      "Preview ready \u2014 nothing saved yet",
-      "Review matched records below, then click Save."
-    );
-    return true;
-  }
-  const reportPayload = pendingReportText || getActiveReportPayload();
-  if (!reportPayload.trim()) return false;
-  pendingReportText = reportPayload;
-  showStatus("working", "Checking status report\u2026");
-  const res = await submitLmisReportImport({ session: authSession, report: reportPayload, dryRun: true });
-  if (!res.ok || !res.data) {
-    if (res.statusCode === 401) {
-      renderAuthState({ state: "sign_in_required", session: null, message: res.message });
-    }
-    showStatus("error", "Report preview failed", res.message);
-    return false;
-  }
-  renderStatusReportBackendResult(res.data);
-  hasDryRunPreview = true;
-  showStatus(
-    "success",
-    "Report preview ready",
-    res.data.summary.rows === 0 ? "No matching records found on this page." : "Review matched records below, then click Save."
-  );
-  return true;
-}
-async function handleSaveToSystem() {
-  if (!authSession) {
-    authPanel.style.display = "flex";
+btnSigninToggle?.addEventListener("click", () => {
+  isAuthPanelOpen = !isAuthPanelOpen;
+  syncAuthPanelVisibility(authSession ? "authenticated" : "sign_in_required");
+  if (isAuthPanelOpen) {
     loginEmailInput?.focus();
-    showStatus("error", "Sign in required", "Sign in with your agency account first, then click Save.");
-    return;
-  }
-  if (isSubmittingBackend) return;
-  isSubmittingBackend = true;
-  updateActionButtonsState();
-  try {
-    if (!hasDryRunPreview) {
-      const okToProceed = await runBackendPreviewCheck();
-      if (!okToProceed) return;
-    }
-    if (activeMode === "contracts_table") {
-      const pkg = pendingContractsPkg;
-      if (!pkg) return;
-      showStatus("working", "Saving contracts to Travel Agency System\u2026");
-      const res2 = await submitLmisContractsImport({ session: authSession, pkg, dryRun: false });
-      if (!res2.ok || !res2.data) {
-        if (res2.statusCode === 401) {
-          renderAuthState({ state: "sign_in_required", session: null, message: res2.message });
-        }
-        showStatus("error", "Save failed", res2.message);
-        return;
-      }
-      renderContractsBackendResult(res2.data);
-      hasDryRunPreview = false;
-      if (res2.data.replayed) {
-        showStatus(
-          "success",
-          "Batch already saved",
-          res2.data.message || "This batch was already imported. The existing result is shown below."
-        );
-        return;
-      }
-      const statusChangeCount = res2.data.rows.filter(
-        (r) => r.issued_now === true || (r.result === "changed" || r.result === "updated") && r.issued_now !== false && !(r.already_issued && !r.issued_now) && !(r.labor_id_replaced && (!r.previous_status || String(r.previous_status).trim().toLowerCase() === String(r.lmis_status || "Issued").trim().toLowerCase()))
-      ).length;
-      const alreadyCount = (res2.data.summary.already_changed ?? 0) + (res2.data.summary.already_issued ?? 0);
-      const notFoundCount = res2.data.summary.not_found ?? 0;
-      const issueCount = (res2.data.summary.needs_attention ?? 0) + (res2.data.summary.needs_review ?? 0) + (res2.data.summary.labor_id_conflict ?? 0) + (res2.data.summary.failed ?? 0) + (res2.data.summary.invalid ?? 0);
-      const summaryParts = [
-        `${statusChangeCount} status change(s)`,
-        `${alreadyCount} already Issued`,
-        ...notFoundCount > 0 ? [`${notFoundCount} not found`] : [],
-        ...issueCount > 0 ? [`${issueCount} need attention`] : []
-      ];
-      showStatus(
-        "success",
-        issueCount > 0 && statusChangeCount === 0 ? "Saved with attention needed" : "Saved to Travel Agency System",
-        res2.data.message || summaryParts.join(" \u2022 ")
-      );
-      void notifyOpenAgencyTabsOfImport(authSession.agencyOrigin);
-      return;
-    }
-    const reportPayload = pendingReportText || getActiveReportPayload();
-    if (!reportPayload.trim()) return;
-    showStatus("working", "Saving status report\u2026");
-    const res = await submitLmisReportImport({
-      session: authSession,
-      report: reportPayload,
-      dryRun: false
-    });
-    if (!res.ok || !res.data) {
-      if (res.statusCode === 401) {
-        renderAuthState({ state: "sign_in_required", session: null, message: res.message });
-      }
-      showStatus("error", "Report save failed", res.message);
-      return;
-    }
-    renderStatusReportBackendResult(res.data);
-    hasDryRunPreview = false;
-    const changed = res.data.summary.changed ?? 0;
-    const unchanged = res.data.summary.unchanged ?? 0;
-    const notFound = res.data.summary.not_found ?? 0;
-    const issuedInLmis = res.data.summary.issued_in_lmis ?? 0;
-    showStatus(
-      "success",
-      "Status report saved",
-      `${changed} status change(s) \u2022 ${unchanged} unchanged \u2022 ${notFound} not found${issuedInLmis > 0 ? ` \u2022 ${issuedInLmis} issued in LMIS` : ""}`
-    );
-    void notifyOpenAgencyTabsOfImport(authSession.agencyOrigin);
-  } finally {
-    isSubmittingBackend = false;
-    updateActionButtonsState();
-  }
-}
-async function handleOpenPreview() {
-  setPreviewView(true);
-  if (!authSession || isSubmittingBackend || hasDryRunPreview) return;
-  isSubmittingBackend = true;
-  updateActionButtonsState();
-  try {
-    await runBackendPreviewCheck();
-  } finally {
-    isSubmittingBackend = false;
-    updateActionButtonsState();
-  }
-}
-agencyOriginSelect?.addEventListener("change", async () => {
-  try {
-    authSession = null;
-    loginPasswordInput.value = "";
-    resetBackendPreviewState();
-    clearAuthDiagnostics();
-    agencyOrigin = await setConfiguredAgencyOrigin(agencyOriginSelect.value);
-    renderAuthState({
-      state: "connecting",
-      session: null,
-      message: "Checking agency session\u2026"
-    });
-    const current = await detectExistingSession(agencyOrigin);
-    renderAuthState(current);
-  } catch {
-    showStatus("error", "Invalid server selection");
   }
 });
 btnCopyDiagnostics?.addEventListener("click", async () => {
@@ -2684,13 +2093,16 @@ authLoginForm?.addEventListener("submit", async (e) => {
     password: pwd
   });
   btnLoginSubmit.disabled = false;
+  if (res.state !== "authenticated") {
+    isAuthPanelOpen = true;
+  }
   renderAuthState(res);
 });
 btnLogout?.addEventListener("click", async () => {
   btnLogout.disabled = true;
   const logoutRes = await signOutExtensionSession(authSession);
   btnLogout.disabled = false;
-  resetBackendPreviewState();
+  isAuthPanelOpen = false;
   renderAuthState({
     state: "sign_in_required",
     session: null,
@@ -2706,12 +2118,12 @@ btnModeTable?.addEventListener("click", () => {
 });
 btnModeReport?.addEventListener("click", () => {
   if (lastReportScan) {
-    renderStatusReportPreview(lastReportScan);
+    renderAutoFetchedReportStatus(lastReportScan);
   }
 });
 btnModeDetail?.addEventListener("click", () => {
   if (lastDetailScan?.isApplicantDetailPage) {
-    renderModeBPreview(lastDetailScan);
+    renderAutoFetchedDetailStatus(lastDetailScan);
   }
 });
 btnAuthorizeDomain?.addEventListener("click", async () => {
@@ -2734,7 +2146,6 @@ btnAuthorizeDomain?.addEventListener("click", async () => {
   }
 });
 btnRetry?.addEventListener("click", () => {
-  setPreviewView(false);
   void runPageDetection(false);
 });
 btnNextPage?.addEventListener("click", async () => {
@@ -2754,7 +2165,7 @@ btnNextPage?.addEventListener("click", async () => {
     await new Promise((r) => setTimeout(r, 750));
     await runPageDetection(true);
   } catch {
-    showStatus("error", "Could not load next page", "Already captured rows remain ready.");
+    showStatus("error", "Could not load next page", "Already fetched rows remain ready to copy.");
   } finally {
     btnNextPage.disabled = false;
   }
@@ -2790,20 +2201,17 @@ btnConfirmMapping?.addEventListener("click", async () => {
     });
   }
   columnMapperSection.style.display = "none";
-  renderModeAPreview();
+  renderAutoFetchedContractsStatus();
 });
-btnPreviewToggle?.addEventListener("click", () => void handleOpenPreview());
-btnPreviewBack?.addEventListener("click", () => setPreviewView(false));
-btnSaveImport?.addEventListener("click", () => void handleSaveToSystem());
 btnCopyFallback?.addEventListener("click", async () => {
   if (activeMode === "contracts_table") {
-    const pkg = pendingContractsPkg || buildCurrentContractsPackage();
+    const pkg = buildCurrentContractsPackage();
     if (!pkg) return;
     const copied2 = await copyText(JSON.stringify(pkg, null, 2));
     showStatus(
       copied2 ? "success" : "error",
       copied2 ? `${pkg.records.length} record(s) copied` : "Could not copy",
-      copied2 ? "Copied to clipboard for manual paste." : "Clipboard access failed."
+      copied2 ? "Copied to clipboard. Paste into Import Issued Records." : "Clipboard access failed."
     );
     return;
   }
@@ -2813,19 +2221,19 @@ btnCopyFallback?.addEventListener("click", async () => {
   showStatus(
     copied ? "success" : "error",
     copied ? "Report data copied" : "Could not copy",
-    copied ? "Copied to clipboard for manual paste." : "Clipboard access failed."
+    copied ? "Copied to clipboard. Paste into Status Report Import." : "Clipboard access failed."
   );
 });
 document.addEventListener("DOMContentLoaded", async () => {
   agencyOrigin = await getConfiguredAgencyOrigin();
-  if (agencyOriginSelect) agencyOriginSelect.value = agencyOrigin;
-  const detected = await detectExistingSession();
-  if (detected.session?.agencyOrigin) {
-    agencyOrigin = detected.session.agencyOrigin;
-    if (agencyOriginSelect) agencyOriginSelect.value = agencyOrigin;
-  }
-  renderAuthState(detected);
-  await refreshPortalAccessState();
-  await runPageDetection(false);
+  const [, portalScanDone] = await Promise.all([
+    detectExistingSession(agencyOrigin).then((detected) => {
+      if (detected.session?.agencyOrigin) {
+        agencyOrigin = detected.session.agencyOrigin;
+      }
+      renderAuthState(detected);
+    }),
+    refreshPortalAccessState().then(() => runPageDetection(false))
+  ]);
 });
 //# sourceMappingURL=popup.js.map

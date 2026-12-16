@@ -56,7 +56,11 @@ export interface V2LmisImportRow {
   previous_status: string | null;
 }
 
-export type LmisImportHistoryResult = LmisImportResult | "unchanged" | "issued_in_lmis";
+export type LmisImportHistoryResult =
+  | LmisImportResult
+  | LmisReportResult
+  | "changed"
+  | "unchanged";
 
 export type V2LmisImportSummary = { total?: number; rows?: number } & Partial<
   Record<LmisImportHistoryResult, number>
@@ -148,10 +152,10 @@ export function getLmisImportV2(name: string): Promise<V2LmisImport> {
 // ==========================================
 
 export type LmisReportResult =
-  | "changed"
-  | "unchanged"
-  | "not_found"
+  | "checked"
+  | "issued"
   | "issued_in_lmis"
+  | "not_found"
   | "needs_attention";
 
 export interface V2LmisReportRow {
@@ -159,12 +163,21 @@ export interface V2LmisReportRow {
   passport_number: string;
   name?: string;
   labor_id?: string;
+  previous_labor_id?: string | null;
+  labor_id_replaced?: boolean;
+  labor_id_conflict?: boolean;
+  updated_fields?: string[];
   source_text?: string;
   report_status?: string;
+  report_date?: string | null;
   report_reason?: string;
   lmis_status?: string;
   previous_lmis_status?: string;
-  lmis_check_status?: "checked" | "not_checked" | string;
+  lmis_issue_date?: string | null;
+  lmis_check_status?: "checked" | "unchecked" | string;
+  was_checked?: boolean;
+  issued_now?: boolean;
+  already_issued?: boolean;
   result: LmisReportResult;
   reason?: string;
   warnings?: string[];
@@ -176,12 +189,14 @@ export interface V2LmisReportRow {
 
 export interface V2LmisReportSummary {
   rows: number;
-  changed: number;
-  unchanged: number;
-  not_found: number;
+  checked: number;
+  issued: number;
   issued_in_lmis: number;
+  not_found: number;
   needs_attention: number;
-  [key: string]: number;
+  changed?: number;
+  unchanged?: number;
+  [key: string]: number | undefined;
 }
 
 export interface V2LmisReportImport {
@@ -251,7 +266,7 @@ export interface V2LmisCheckRow {
   lmis_status?: string | null;
   lmis_rejection_reasons?: string | string[] | null;
   lmis_other_status?: string | null;
-  lmis_check_status: "checked" | "not_checked" | string;
+  lmis_check_status: "checked" | "unchecked" | string;
   lmis_checked_on?: string | null;
   lmis_checked_by?: string | null;
   lmis_checked_via?: "lmis_report" | "lmis_contracts" | string | null;
@@ -271,7 +286,8 @@ export interface V2LmisCheckListResponse {
   summary: {
     total: number;
     checked: number;
-    not_checked: number;
+    unchecked: number;
+    not_checked?: number;
   };
   start: number;
   length: number;
@@ -279,7 +295,7 @@ export interface V2LmisCheckListResponse {
 }
 
 export async function listLmisChecksV2(params: {
-  check_status?: "checked" | "not_checked" | "all";
+  check_status?: "checked" | "unchecked" | "all";
   issued?: "1" | "0" | "all";
   step_type?: "LMIS Clearance" | "Kuwait LMIS" | "";
   search?: string;
@@ -289,7 +305,7 @@ export async function listLmisChecksV2(params: {
 } = {}): Promise<V2LmisCheckListResponse> {
   const safeLength = Math.min(500, Math.max(1, Number(params.length ?? 100)));
   const body: Record<string, unknown> = {
-    check_status: params.check_status || "not_checked",
+    check_status: params.check_status || "unchecked",
     issued: params.issued ?? "0",
     search: (params.search || "").trim(),
     include_departed: params.include_departed ? 1 : 0,
@@ -309,8 +325,13 @@ export async function listLmisChecksV2(params: {
     }
   );
   const data = (res?.message && typeof res.message === "object" ? res.message : res) as V2LmisCheckListResponse;
+  const rawSummary = (data?.summary || {}) as Record<string, unknown>;
   return {
-    summary: data?.summary || { total: 0, checked: 0, not_checked: 0 },
+    summary: {
+      total: Number(rawSummary.total ?? 0),
+      checked: Number(rawSummary.checked ?? 0),
+      unchecked: Number(rawSummary.unchecked ?? rawSummary.not_checked ?? 0),
+    },
     start: Number(data?.start ?? body.start),
     length: Number(data?.length ?? safeLength),
     rows: Array.isArray(data?.rows) ? data.rows : [],

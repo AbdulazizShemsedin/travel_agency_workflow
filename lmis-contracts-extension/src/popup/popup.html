@@ -35,19 +35,24 @@
         </div>
         <div class="header-titles">
           <h1>LMIS Contracts</h1>
-          <span id="header-user-sub" class="subtitle">Connecting to Travel Agency…</span>
+          <span id="header-user-sub" class="subtitle">Checking session…</span>
         </div>
       </div>
 
       <div class="header-actions">
-        <select id="agency-origin-select" class="origin-pill" title="Travel Agency System environment" aria-label="Environment">
-          <option value="https://travel-agency-workflow-c9cp.vercel.app">Prod</option>
-          <option value="http://localhost:3000">Local</option>
-        </select>
+        <button
+          type="button"
+          id="btn-signin-toggle"
+          class="btn-header-auth btn-header-signin"
+          title="Sign in to your Travel Agency System account"
+          style="display: none;"
+        >
+          Sign in
+        </button>
         <button
           type="button"
           id="btn-logout"
-          class="btn-signout"
+          class="btn-header-auth btn-header-signout"
           title="Sign out of your Travel Agency System browser session"
           style="display: none;"
         >
@@ -57,7 +62,7 @@
     </header>
 
     <main class="collector-body">
-      <!-- Authentication Card (hidden automatically once signed in for clean workspace) -->
+      <!-- Authentication Card (toggled by header Sign in button; hidden once signed in) -->
       <section id="auth-panel" class="panel-card auth-card" aria-live="polite" style="display: none;">
         <div class="auth-header-row">
           <div>
@@ -95,11 +100,11 @@
         </details>
       </section>
 
-      <!-- Utility Action Bar (Rescan on left, Copy on right — matches wireframe) -->
+      <!-- Action Bar (Larger Rescan & Copy buttons) -->
       <div id="utility-bar" class="utility-bar">
         <div class="utility-left">
           <button type="button" id="btn-retry" class="btn-utility" title="Rescan current LMIS tab">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
               <path d="M21 3v5h-5" />
               <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
@@ -112,8 +117,8 @@
           </button>
         </div>
 
-        <button type="button" id="btn-copy-fallback" class="btn-utility btn-utility-outline" disabled>
-          <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <button type="button" id="btn-copy-fallback" class="btn-utility btn-utility-copy" disabled>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
             <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
           </svg>
@@ -121,9 +126,9 @@
         </button>
       </div>
 
-      <!-- Status / Completion Feedback Pill (compact, shows scan state, errors, or save summary) -->
+      <!-- Auto-Fetch Status Banner -->
       <section id="status-card" class="status-card status-working" role="status" aria-live="polite">
-        <div id="status-title" class="status-title">Scanning LMIS page…</div>
+        <div id="status-title" class="status-title">Fetching LMIS records…</div>
         <div id="status-detail" class="status-detail"></div>
       </section>
 
@@ -188,66 +193,6 @@
         <button type="button" id="btn-confirm-mapping" class="btn btn-primary">
           Confirm Columns
         </button>
-      </section>
-
-      <!-- Extraction Workspace (Screen 1: Summary Hero OR Screen 2: Applicant Name + Labour ID Preview) -->
-      <section id="preview-section" class="workspace-stack" style="display: none;">
-        <div id="preview-warnings" class="warning-list" style="display: none;"></div>
-
-        <!-- Screen 1: Summary View (Left Wireframe) -->
-        <div id="summary-view" class="hero-card">
-          <div id="summary-mode-pill" class="mode-pill">CONTRACTS TABLE</div>
-          <div id="summary-count-num" class="hero-number">0</div>
-          <div id="summary-headline" class="hero-headline">RECORDS HAVE BEEN CAPTURED</div>
-          <div id="summary-subtext" class="hero-subtext">Ready to import into the Travel Agency System</div>
-        </div>
-
-        <!-- Screen 2: Clean Preview Table View (Right Wireframe) -->
-        <div id="preview-view" class="panel-card preview-card" style="display: none;">
-          <div class="preview-header-row">
-            <div class="preview-title-group">
-              <span id="preview-mode-badge" class="mode-pill">CONTRACTS TABLE</span>
-              <span id="preview-counts" class="preview-counts"></span>
-            </div>
-            <button type="button" id="btn-preview-back" class="btn-back-pill" title="Return to summary view">
-              ‹ Summary
-            </button>
-          </div>
-
-          <!-- Two-column crisp Applicant Name | Labour ID list -->
-          <div id="preview-table-wrap" class="preview-table-wrap" style="display: none;">
-            <table class="preview-table">
-              <thead>
-                <tr>
-                  <th>Applicant Name</th>
-                  <th class="col-right">Labour ID</th>
-                </tr>
-              </thead>
-              <tbody id="preview-table-body"></tbody>
-            </table>
-          </div>
-
-          <!-- Status Report / Detail Page clean key-value view -->
-          <div id="preview-detail-wrap" class="detail-grid" style="display: none;"></div>
-        </div>
-
-        <!-- Backend Verification / Save Outcome Box -->
-        <div id="backend-result-box" class="backend-result-box" style="display: none;">
-          <div id="backend-result-header" class="backend-result-header"></div>
-          <div id="backend-result-counts" class="backend-result-counts"></div>
-          <div id="backend-result-note" class="backend-result-note" style="display: none;"></div>
-          <div id="backend-result-rows" class="backend-result-rows"></div>
-        </div>
-
-        <!-- Bottom Primary Action Stack (Save + Preview on Screen 1; Save on Screen 2) -->
-        <div class="action-stack">
-          <button type="button" id="btn-save-import" class="btn btn-primary btn-lg">
-            Save
-          </button>
-          <button type="button" id="btn-preview-toggle" class="btn btn-outline btn-lg">
-            Preview
-          </button>
-        </div>
       </section>
     </main>
   </div>

@@ -116,7 +116,14 @@ export function extractLmisStatusChangesFromImport(
 
   for (const row of batch.rows) {
     const resultToken = normalizeStatusToken(row?.result);
-    if (resultToken !== "changed" && resultToken !== "updated") {
+    if (
+      resultToken !== "changed" &&
+      resultToken !== "updated" &&
+      resultToken !== "issued"
+    ) {
+      continue;
+    }
+    if ((row as { issued_now?: boolean })?.issued_now === false && resultToken === "issued") {
       continue;
     }
 
@@ -130,7 +137,7 @@ export function extractLmisStatusChangesFromImport(
     const explicitNewStatus = cleanDisplayStatus(row.lmis_status ?? row.report_status);
     const newStatus =
       explicitNewStatus ||
-      (sourceLabel === "LMIS Contracts" ? "Issued" : null);
+      (sourceLabel === "LMIS Contracts" || resultToken === "issued" ? "Issued" : null);
 
     if (!newStatus) continue;
     if (previousStatus && normalizeStatusToken(previousStatus) === normalizeStatusToken(newStatus)) {
@@ -174,13 +181,22 @@ export function extractLmisStatusChangesFromReport(
 
   const transitions: LmisStatusTransitionItem[] = [];
   for (const row of report.rows as V2LmisReportRow[]) {
-    if (normalizeStatusToken(row?.result) !== "changed") {
+    const resultToken = normalizeStatusToken(row?.result);
+    if (resultToken !== "issued" && resultToken !== "changed") {
+      continue;
+    }
+    if (row?.issued_now === false || row?.already_issued === true) {
       continue;
     }
     const previousStatus = cleanDisplayStatus(row.previous_lmis_status);
-    const newStatus = cleanDisplayStatus(row.lmis_status ?? row.report_status);
+    const explicitNewStatus = cleanDisplayStatus(row.lmis_status ?? row.report_status);
+    const newStatus =
+      explicitNewStatus || (resultToken === "issued" ? "Issued" : null);
     if (!newStatus) continue;
     if (previousStatus && normalizeStatusToken(previousStatus) === normalizeStatusToken(newStatus)) {
+      continue;
+    }
+    if (isStatusOnlyLaborIdUpdate(row as any, previousStatus, newStatus)) {
       continue;
     }
 
@@ -392,12 +408,14 @@ export function importSummaryMayHaveStatusChanges(item: V2LmisImportListItem): b
   const hasCounts =
     typeof s.changed === "number" ||
     typeof s.updated === "number" ||
+    typeof s.issued === "number" ||
+    typeof s.checked === "number" ||
     typeof s.already_issued === "number" ||
     typeof s.already_changed === "number" ||
     typeof s.labor_id_replaced === "number" ||
     typeof s.unchanged === "number";
   if (!hasCounts) return true;
-  return (s.changed ?? 0) > 0 || (s.updated ?? 0) > 0;
+  return (s.changed ?? 0) > 0 || (s.updated ?? 0) > 0 || (s.issued ?? 0) > 0;
 }
 
 /**

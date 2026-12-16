@@ -44,6 +44,7 @@ import {
   importLmisContractsV2,
   importLmisReportV2,
   listLmisImportsV2,
+  type LmisImportHistoryResult,
   type LmisImportResult,
   type V2LmisImport,
   type V2LmisImportRow,
@@ -63,7 +64,17 @@ interface LmisBulkImportModalProps {
   onImportCompleted?: () => void;
 }
 
-const RESULTS: ReadonlyArray<{ key: LmisImportResult; label: string; className: string }> = [
+const RESULTS: ReadonlyArray<{ key: LmisImportHistoryResult; label: string; className: string }> = [
+  {
+    key: "issued",
+    label: "Issued",
+    className: "border-emerald-300 dark:border-emerald-800 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300",
+  },
+  {
+    key: "checked",
+    label: "Checked",
+    className: "border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 text-sky-800 dark:text-sky-300",
+  },
   {
     key: "changed",
     label: "Updated",
@@ -150,18 +161,21 @@ function ResultCounts({ summary }: { summary: V2LmisImportSummary }) {
 
 /** The rows grouped with action-needed outcomes first. */
 function ResultRows({ rows }: { rows: V2LmisImportRow[] }) {
-  const order: LmisImportResult[] = [
+  const order: LmisImportHistoryResult[] = [
     "needs_attention",
     "needs_review",
     "ambiguous",
     "labor_id_conflict",
     "no_issued_evidence",
+    "issued_in_lmis",
     "invalid",
     "failed",
     "not_found",
+    "issued",
     "changed",
     "updated",
     "labor_id_replaced",
+    "checked",
     "already_changed",
     "already_issued",
   ];
@@ -638,7 +652,7 @@ export function LmisBulkImportModal({
               <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-sky-950/20 border border-sky-200 dark:border-sky-900/50 flex items-start gap-2.5">
                 <Info className="h-4 w-4 text-sky-700 dark:text-sky-400 shrink-0 mt-0.5" />
                 <div className="text-[11px] text-slate-700 dark:text-zinc-300 leading-relaxed">
-                  <strong>Status Report Import:</strong> Updates working LMIS statuses (Pending, Rejected, Taken, Payment, MOLS, etc.) and marks steps as <strong>Checked</strong>. It never marks steps Issued—use <strong>Contracts Import (Issued)</strong> for issued contracts.
+                  <strong>Status Report Import:</strong> Marks checked records and records <strong>Issued</strong> updates when <code>status</code> is Issued with a Labor ID (non-Issued statuses only update check status without overwriting LMIS status).
                 </div>
               </div>
 
@@ -701,21 +715,30 @@ export function LmisBulkImportModal({
                           : `Dry-Run Preview (${activeRep.summary.rows} row${activeRep.summary.rows === 1 ? "" : "s"}, format: ${activeRep.format})`}
                       </span>
                       <div className="flex flex-wrap gap-1.5">
-                        <Badge variant="outline" className="text-[10px]">Changed: {activeRep.summary.changed}</Badge>
-                        <Badge variant="outline" className="text-[10px]">Unchanged: {activeRep.summary.unchanged}</Badge>
-                        <Badge variant="outline" className="text-[10px]">Not found: {activeRep.summary.not_found}</Badge>
+                        <Badge variant="outline" className="text-[10px]">
+                          Checked: {activeRep.summary.checked ?? 0}
+                        </Badge>
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] border-emerald-300 text-emerald-800 dark:text-emerald-300"
+                        >
+                          Issued: {activeRep.summary.issued ?? 0}
+                        </Badge>
+                        <Badge variant="outline" className="text-[10px]">
+                          Not found: {activeRep.summary.not_found ?? 0}
+                        </Badge>
                         <Badge variant="outline" className="text-[10px] border-amber-300 text-amber-800">
-                          Issued in LMIS (use Contracts): {activeRep.summary.issued_in_lmis}
+                          Issued (no Labor ID): {activeRep.summary.issued_in_lmis ?? 0}
                         </Badge>
                         <Badge variant="outline" className="text-[10px] border-rose-300 text-rose-800">
-                          Needs attention: {activeRep.summary.needs_attention}
+                          Needs attention: {activeRep.summary.needs_attention ?? 0}
                         </Badge>
                       </div>
                     </div>
 
-                    {activeRep.summary.issued_in_lmis > 0 && (
+                    {(activeRep.summary.issued_in_lmis ?? 0) > 0 && (
                       <div className="p-2.5 rounded-lg border border-amber-300 bg-amber-50/80 text-amber-900 text-[11px]">
-                        One or more rows appear Issued in LMIS (<code>issued_in_lmis</code>). Status Report Import does not mark steps Issued—switch to <strong>Contracts Import (Issued)</strong> on the LMIS Contracts table.
+                        One or more rows show Issued in LMIS without a Labor ID (<code>issued_in_lmis</code>). Include a valid Labor ID or open the LMIS Contracts table via <strong>Contracts Import (Issued)</strong>.
                       </div>
                     )}
 
@@ -767,14 +790,37 @@ export function LmisBulkImportModal({
                                     prev: {rr.previous_lmis_status}
                                   </span>
                                 )}
+                                {rr.lmis_issue_date && (
+                                  <span className="block text-[10px] font-mono text-emerald-700 dark:text-emerald-300">
+                                    issued: {rr.lmis_issue_date}
+                                  </span>
+                                )}
                               </td>
                               <td className="py-1.5 px-2">
                                 <Badge variant="outline" className="text-[10px]">
-                                  {rr.lmis_check_status === "checked" ? "Checked" : "Not checked"}
+                                  {rr.lmis_check_status === "checked" ? "Checked" : "Unchecked"}
                                 </Badge>
+                                {rr.was_checked && (
+                                  <div className="text-[10px] text-slate-500 mt-0.5">Marked checked</div>
+                                )}
                               </td>
-                              <td className="py-1.5 px-2 max-w-xs">
-                                <Badge variant="outline" className="text-[10px] mb-0.5">{rr.result}</Badge>
+                              <td className="py-1.5 px-2 max-w-xs space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <Badge variant="outline" className="text-[10px]">{rr.result}</Badge>
+                                  {rr.labor_id_conflict && (
+                                    <Badge variant="outline" className="text-[10px] border-rose-300 text-rose-700 dark:text-rose-300">
+                                      Labor ID conflict
+                                    </Badge>
+                                  )}
+                                </div>
+                                {rr.labor_id_replaced &&
+                                  rr.previous_labor_id &&
+                                  rr.labor_id &&
+                                  rr.previous_labor_id !== rr.labor_id && (
+                                    <div className="text-[10px] text-emerald-700 dark:text-emerald-300">
+                                      Labor ID corrected: {rr.previous_labor_id} → {rr.labor_id}
+                                    </div>
+                                  )}
                                 {rr.reason && <div className="text-[10px] text-slate-600 dark:text-zinc-300">{rr.reason}</div>}
                                 {(rr.warnings || []).map((w) => (
                                   <div key={w} className="text-[10px] text-amber-700">{w}</div>
@@ -937,7 +983,7 @@ export function LmisBulkImportModal({
                   className="h-8 px-4 text-xs font-semibold bg-emerald-800 hover:bg-emerald-900 text-white"
                 >
                   {busy === "import" && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />}
-                  Confirm Report Import ({reportPreview.summary.changed} to update)
+                  Confirm Report Import ({(reportPreview.summary.checked ?? 0) + (reportPreview.summary.issued ?? 0)} to apply)
                 </Button>
               )}
             </div>

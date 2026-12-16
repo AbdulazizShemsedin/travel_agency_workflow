@@ -30,6 +30,8 @@ import {
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { selectMusanedMatches, MusanedSelectionOutcome } from "@/lib/musaned/auto-select";
 import { musanedConflictKey, overwriteMusanedConflicts, MusanedOverwriteResult } from "@/lib/musaned/overwrite-conflicts";
+import { useAuth } from "@/components/providers/AuthProvider";
+import { Input } from "@/components/ui/input";
 
 function formatUpdateEntries(record?: Record<string, unknown> | null): [string, string][] {
   if (!record || typeof record !== "object") return [];
@@ -124,6 +126,8 @@ function getAgencyStateBadge(state?: string) {
 
 export function MusanedExtractorWorkspace() {
   const queryClient = useQueryClient();
+  const { hasAnyRole } = useAuth();
+  const canAllowGap = hasAnyRole(["Admin", "Manager"]);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const confirmLockRef = React.useRef(false);
 
@@ -134,6 +138,8 @@ export function MusanedExtractorWorkspace() {
 
   const [selectedFileName, setSelectedFileName] = React.useState<string>("");
   const [uploadedFileUrl, setUploadedFileUrl] = React.useState<string>("");
+  const [gapAllowed, setGapAllowed] = React.useState(false);
+  const [gapReason, setGapReason] = React.useState("");
   const [previewResponse, setPreviewResponse] = React.useState<V2MusanedImportResponse | null>(null);
   const [finalResponse, setFinalResponse] = React.useState<V2MusanedImportResponse | null>(null);
   const [rowStatusFilter, setRowStatusFilter] = React.useState<string>("all");
@@ -148,6 +154,8 @@ export function MusanedExtractorWorkspace() {
     setErrorMessage(null);
     setSelectedFileName("");
     setUploadedFileUrl("");
+    setGapAllowed(false);
+    setGapReason("");
     setPreviewResponse(null);
     setFinalResponse(null);
     setRowStatusFilter("all");
@@ -156,6 +164,37 @@ export function MusanedExtractorWorkspace() {
     setOverwrite(null);
     setOverwriteError(null);
   }, []);
+
+  const runPreviewForUrl = async (fileUrl: string, allowGap = false, reason = "") => {
+    setErrorMessage(null);
+    setIsPreviewing(true);
+    try {
+      const dryRunResult = await importMusanedReportV2(fileUrl, {
+        dryRun: true,
+        allowGap,
+        gapReason: reason,
+      });
+      setUploadedFileUrl(fileUrl);
+      setGapAllowed(allowGap);
+      setPreviewResponse(dryRunResult);
+      setFinalResponse(null);
+      setRowStatusFilter("all");
+      setStep("review");
+
+      const matched = dryRunResult.summary?.matched ?? 0;
+      const wouldCreate = dryRunResult.summary?.would_create ?? 0;
+      const total = dryRunResult.summary?.rows ?? dryRunResult.rows?.length ?? 0;
+      toast.success("Musaned Report Preview Ready", {
+        description: `Scanned ${total} row(s): ${matched} matched${wouldCreate ? `, ${wouldCreate} new to register` : ""}. Review before confirming.`,
+      });
+    } catch (err: unknown) {
+      const msg = formatCleanErrorMessage(err) || "Unable to inspect the uploaded Musaned .xlsx report.";
+      setErrorMessage(msg);
+      toast.error("Musaned Preview Failed", { description: msg });
+    } finally {
+      setIsPreviewing(false);
+    }
+  };
 
   const processSelectedFile = async (file: File) => {
     const lowerName = file.name.toLowerCase().trim();
@@ -175,6 +214,9 @@ export function MusanedExtractorWorkspace() {
     setErrorMessage(null);
     setIsPreviewing(true);
     setSelectedFileName(file.name);
+    setUploadedFileUrl("");
+    setGapAllowed(false);
+    setGapReason("");
 
     try {
       const uploadRes = await uploadMultipartFileV2(file, true);
@@ -183,17 +225,18 @@ export function MusanedExtractorWorkspace() {
         throw new Error("File upload succeeded but did not return a valid file URL.");
       }
 
-      const dryRunResult = await importMusanedReportV2(fileUrl, { dryRun: true });
       setUploadedFileUrl(fileUrl);
+      const dryRunResult = await importMusanedReportV2(fileUrl, { dryRun: true });
       setPreviewResponse(dryRunResult);
       setFinalResponse(null);
       setRowStatusFilter("all");
       setStep("review");
 
       const matched = dryRunResult.summary?.matched ?? 0;
+      const wouldCreate = dryRunResult.summary?.would_create ?? 0;
       const total = dryRunResult.summary?.rows ?? dryRunResult.rows?.length ?? 0;
       toast.success("Musaned Report Preview Ready", {
-        description: `Scanned ${total} row(s): ${matched} matched candidate(s). Review before confirming.`,
+        description: `Scanned ${total} row(s): ${matched} matched${wouldCreate ? `, ${wouldCreate} new to register` : ""}. Review before confirming.`,
       });
     } catch (err: unknown) {
       const msg = formatCleanErrorMessage(err) || "Unable to inspect the uploaded Musaned .xlsx report.";
@@ -211,14 +254,19 @@ export function MusanedExtractorWorkspace() {
     await processSelectedFile(file);
   };
 
-  const handleConfirmImport = async () => {
+  const handleConfirmImport = async (overrideGap?: boolean) => {
     if (!uploadedFileUrl || isConfirming || confirmLockRef.current) return;
+    const useAllowGap = Boolean(overrideGap ?? gapAllowed);
     confirmLockRef.current = true;
     setIsConfirming(true);
     setErrorMessage(null);
 
     try {
-      const result = await importMusanedReportV2(uploadedFileUrl);
+      const result = await importMusanedReportV2(uploadedFileUrl, {
+        allowGap: useAllowGap,
+        gapReason,
+      });
+      setGapAllowed(useAllowGap);
       let latest = result;
 
       // The import is saved at this point, so a selection problem is shown beside the results.
@@ -227,7 +275,10 @@ export function MusanedExtractorWorkspace() {
         setSelections(outcomes);
         // Applying the report again fills the new cases; it never overwrites existing values.
         if (outcomes.some((o) => o.status === "selected")) {
-          latest = await importMusanedReportV2(uploadedFileUrl);
+          latest = await importMusanedReportV2(uploadedFileUrl, {
+            allowGap: useAllowGap,
+            gapReason,
+          });
         }
       } catch (err: unknown) {
         setSelectionError(formatCleanErrorMessage(err));
@@ -262,9 +313,10 @@ export function MusanedExtractorWorkspace() {
       ]);
 
       const matched = result.summary?.matched ?? 0;
+      const createdWorkers = result.summary?.created ?? 0;
       const createdAgencies = result.summary?.agencies_created?.length ?? 0;
       toast.success("Musaned Import Applied", {
-        description: `${matched} matched row(s) processed${createdAgencies ? ` and ${createdAgencies} new agency record(s) created` : ""}.`,
+        description: `${matched} matched row(s)${createdWorkers ? `, ${createdWorkers} registered` : ""}${createdAgencies ? `, ${createdAgencies} agency record(s) created` : ""}.`,
       });
     } catch (err: unknown) {
       const msg = formatCleanErrorMessage(err) || "Failed to apply Musaned import.";
@@ -360,9 +412,37 @@ export function MusanedExtractorWorkspace() {
             </div>
 
             {errorMessage && (
-              <div className="rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-800 dark:text-rose-300 flex items-start gap-2">
-                <XCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
-                <span>{errorMessage}</span>
+              <div className="rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-800 dark:text-rose-300 space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <XCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+                  <span>{errorMessage}</span>
+                </div>
+                {canAllowGap && uploadedFileUrl && (
+                  <div className="pt-2 border-t border-rose-200 dark:border-rose-900/60 flex flex-col sm:flex-row sm:items-center gap-2">
+                    <Input
+                      type="text"
+                      value={gapReason}
+                      onChange={(e) => setGapReason(e.target.value)}
+                      placeholder="Optional gap reason (e.g. Missed one daily export)"
+                      className="h-8 text-xs bg-white dark:bg-[#121216] flex-1"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={isPreviewing}
+                      onClick={() => void runPreviewForUrl(uploadedFileUrl, true, gapReason)}
+                      className="h-8 text-xs bg-amber-700 hover:bg-amber-800 text-white font-semibold shrink-0"
+                    >
+                      {isPreviewing ? (
+                        <>
+                          <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Checking...
+                        </>
+                      ) : (
+                        "Import anyway"
+                      )}
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -414,7 +494,7 @@ export function MusanedExtractorWorkspace() {
                     type="button"
                     size="sm"
                     disabled={isConfirming}
-                    onClick={handleConfirmImport}
+                    onClick={() => void handleConfirmImport()}
                     className="h-7.5 text-xs bg-emerald-800 hover:bg-emerald-900 text-white font-semibold"
                   >
                     {isConfirming ? (
@@ -439,9 +519,68 @@ export function MusanedExtractorWorkspace() {
             </div>
 
             {errorMessage && (
-              <div className="rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-800 dark:text-rose-300 flex items-start gap-2">
-                <XCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
-                <span>{errorMessage}</span>
+              <div className="rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-800 dark:text-rose-300 space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <XCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+                  <span>{errorMessage}</span>
+                </div>
+                {canAllowGap && uploadedFileUrl && step === "review" && (
+                  <div className="pt-2 border-t border-rose-200 dark:border-rose-900/60 flex flex-col sm:flex-row sm:items-center gap-2">
+                    <Input
+                      type="text"
+                      value={gapReason}
+                      onChange={(e) => setGapReason(e.target.value)}
+                      placeholder="Optional gap reason"
+                      className="h-8 text-xs bg-white dark:bg-[#121216] flex-1"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={isConfirming}
+                      onClick={() => void handleConfirmImport(true)}
+                      className="h-8 text-xs bg-amber-700 hover:bg-amber-800 text-white font-semibold shrink-0"
+                    >
+                      {isConfirming ? "Importing..." : "Import anyway"}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeResponse.continuity && (
+              <div className="rounded-lg border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/20 px-3 py-2 text-xs text-sky-900 dark:text-sky-200 flex items-start gap-2">
+                <Info className="h-4 w-4 text-sky-700 dark:text-sky-400 shrink-0 mt-0.5" />
+                <div>
+                  {activeResponse.continuity.message ? (
+                    <span>{activeResponse.continuity.message}</span>
+                  ) : activeResponse.continuity.is_first_import ? (
+                    <span>First Musaned import recorded (baseline established for future overlap checks).</span>
+                  ) : (
+                    <span>
+                      Overlaps the last import by{" "}
+                      <strong>
+                        {activeResponse.continuity.shared_candidates ??
+                          activeResponse.continuity.shared_with_previous ??
+                          activeResponse.continuity.overlap_count ??
+                          0}
+                      </strong>{" "}
+                      candidate(s)
+                      {activeResponse.continuity.previous_imported_on
+                        ? ` (imported on ${String(activeResponse.continuity.previous_imported_on).slice(0, 16)}`
+                        : ""}
+                      {activeResponse.continuity.previous_imported_by
+                        ? `${activeResponse.continuity.previous_imported_on ? " " : " ("}by ${activeResponse.continuity.previous_imported_by})`
+                        : activeResponse.continuity.previous_imported_on
+                        ? ")"
+                        : ""}
+                      {(activeResponse.continuity.gap_allowed || activeResponse.continuity.allow_gap) &&
+                        " • Gap override allowed"}
+                      {activeResponse.continuity.gap_reason
+                        ? ` (${activeResponse.continuity.gap_reason})`
+                        : ""}
+                    </span>
+                  )}
+                </div>
               </div>
             )}
 

@@ -55,8 +55,8 @@
 }
 
 body {
-  width: 392px;
-  min-height: 220px;
+  width: 336px;
+  min-height: 0;
   font-family: "Hanken Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   background-color: var(--surface-main);
   color: var(--ink-primary);
@@ -71,7 +71,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 11px 14px;
+  padding: 10px 12px;
   background-color: var(--surface-card);
   border-bottom: 1px solid var(--line-border);
 }
@@ -132,45 +132,54 @@ body {
   flex-shrink: 0;
 }
 
-.origin-pill {
-  height: 24px;
-  padding: 0 6px;
-  border-radius: 6px;
-  border: 1px solid var(--line-border);
-  background-color: var(--surface-subtle);
-  color: var(--ink-secondary);
+.btn-header-auth {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
   font-family: inherit;
-  font-size: 10.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.btn-signout {
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid var(--line-border);
-  background-color: transparent;
-  color: var(--ink-secondary);
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 12.5px;
+  font-weight: 700;
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
-.btn-signout:hover:not(:disabled) {
+.btn-header-signin {
+  border: 1px solid transparent;
+  background-color: var(--accent);
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(6, 78, 59, 0.25);
+}
+
+.btn-header-signin:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+
+.btn-header-signout {
+  border: 1px solid var(--line-border);
+  background-color: var(--surface-subtle);
+  color: var(--ink-primary);
+}
+
+.btn-header-signout:hover:not(:disabled) {
   background-color: var(--err-bg);
   color: var(--err-text);
   border-color: var(--err-border);
 }
 
+.btn-header-auth:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* Main container */
 .collector-body {
-  padding: 12px 14px 14px;
+  padding: 11px 12px 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
 }
 
 .panel-card {
@@ -189,53 +198,57 @@ body {
   gap: 5px;
 }
 
-/* Utility bar (Rescan on left, Copy on right) */
+/* Utility bar (Larger Rescan & Copy action buttons) */
 .utility-bar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  align-items: stretch;
   gap: 8px;
 }
 
 .utility-left {
   display: flex;
-  align-items: center;
+  align-items: stretch;
+  flex: 1;
   gap: 6px;
 }
 
 .btn-utility {
+  flex: 1;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background-color: transparent;
-  color: var(--ink-secondary);
+  justify-content: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line-border);
+  background-color: var(--surface-card);
+  color: var(--ink-primary);
   font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 700;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
 }
 
 .btn-utility:hover:not(:disabled) {
   background-color: var(--surface-subtle);
-  color: var(--ink-primary);
-}
-
-.btn-utility-outline {
-  border-color: var(--line-border);
-  background-color: var(--surface-card);
-  color: var(--ink-primary);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-}
-
-.btn-utility-outline:hover:not(:disabled) {
-  background-color: var(--accent-soft);
-  border-color: var(--ok-border);
+  border-color: var(--accent-mid);
   color: var(--accent-ink);
+}
+
+.btn-utility-copy {
+  border-color: transparent;
+  background-color: var(--accent);
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(6, 78, 59, 0.25);
+}
+
+.btn-utility-copy:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+  border-color: transparent;
+  color: #ffffff;
 }
 
 .btn-utility:disabled {

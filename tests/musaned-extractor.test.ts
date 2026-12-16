@@ -252,4 +252,61 @@ describe("Musaned Bulk Excel Extractor, Matching & Agency Registration", () => {
     // 4. Placement-level contract workflow elsewhere stays intact
     assert.ok(followUpSrc.includes("/contractor-doc"));
   });
+
+  test("importMusanedReportV2 forwards allow_gap and gap_reason and workspace supports Manager/Admin overlap override", async () => {
+    const repoRoot = path.resolve(__dirname, "..");
+    const { importMusanedReportV2 } = await import("../src/lib/api/v2/documents");
+    const docsCalls: Array<Record<string, unknown>> = [];
+    const originalFetch = globalThis.fetch;
+
+    globalThis.fetch = (async (_url: string | URL, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body || "{}"));
+      if (parsed.op !== "import_musaned_report") {
+        return new Response(JSON.stringify({ message: { csrf_token: "test-csrf" } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      docsCalls.push(parsed);
+      return new Response(
+        JSON.stringify({
+          message: {
+            dry_run: Boolean(parsed.dry_run),
+            format: "musaned",
+            continuity: {
+              shared_candidates: 0,
+              gap_allowed: Boolean(parsed.allow_gap),
+              gap_reason: parsed.gap_reason || null,
+            },
+            summary: { rows: 1, matched: 1, created: 0, would_create: 0 },
+            rows: [],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }) as typeof fetch;
+
+    try {
+      const res = await importMusanedReportV2("/private/files/musaned.xlsx", {
+        dryRun: true,
+        allowGap: true,
+        gapReason: "Missed one daily report",
+      });
+      assert.equal(docsCalls.length, 1);
+      assert.equal(docsCalls[0].allow_gap, 1);
+      assert.equal(docsCalls[0].gap_reason, "Missed one daily report");
+      assert.equal(docsCalls[0].dry_run, 1);
+      assert.equal(res.continuity?.gap_allowed, true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    const wsSrc = fs.readFileSync(
+      path.join(repoRoot, "src/components/applicant/MusanedExtractorWorkspace.tsx"),
+      "utf8"
+    );
+    assert.ok(wsSrc.includes('hasAnyRole(["Admin", "Manager"])'));
+    assert.ok(wsSrc.includes("Import anyway"));
+    assert.ok(wsSrc.includes("activeResponse.continuity"));
+  });
 });

@@ -116,11 +116,27 @@ export interface V2MusanedImportSummary {
   [key: string]: any;
 }
 
+export interface V2MusanedContinuity {
+  is_first_import?: boolean;
+  previous_import?: string | null;
+  previous_imported_on?: string | null;
+  previous_imported_by?: string | null;
+  shared_candidates?: number;
+  shared_with_previous?: number;
+  overlap_count?: number;
+  gap_allowed?: boolean;
+  allow_gap?: boolean;
+  gap_reason?: string | null;
+  message?: string | null;
+  [key: string]: any;
+}
+
 export interface V2MusanedImportResponse {
   dry_run?: boolean;
   format?: string;
   file_url?: string;
   unmapped_columns?: string[];
+  continuity?: V2MusanedContinuity | null;
   summary?: V2MusanedImportSummary;
   rows?: V2MusanedImportRow[];
   [key: string]: any;
@@ -556,15 +572,17 @@ export async function uploadMultipartFileV2(
  * Backend-driven Musaned "employment requests report" Excel import (.xlsx).
  * Calls `POST /api/method/agency_tracking.api.document.write?op=import_musaned_report`.
  * Pass `dryRun: true` for preview (`dry_run: 1`), then omit `dry_run` to confirm import.
+ * Managers/Admins can pass `allowGap: true` (plus optional `gapReason`) to override overlap checks.
  */
 export async function importMusanedReportV2(
   fileUrl: string,
-  options: { dryRun?: boolean } = {}
+  options: { dryRun?: boolean; allowGap?: boolean; gapReason?: string } = {}
 ): Promise<V2MusanedImportResponse> {
   const cleanUrl = String(fileUrl || "").trim();
   if (!cleanUrl) {
     throw new ApiV2Error("A valid uploaded .xlsx file URL is required for Musaned import.", 400);
   }
+  const cleanReason = typeof options.gapReason === "string" ? options.gapReason.trim() : "";
   const res = await requestV2<any>(
     "/api/method/agency_tracking.api.document.write?op=import_musaned_report",
     {
@@ -574,6 +592,8 @@ export async function importMusanedReportV2(
         op: "import_musaned_report",
         file_url: cleanUrl,
         ...(options.dryRun ? { dry_run: 1 } : {}),
+        ...(options.allowGap ? { allow_gap: 1 } : {}),
+        ...(options.allowGap && cleanReason ? { gap_reason: cleanReason } : {}),
       },
     }
   );

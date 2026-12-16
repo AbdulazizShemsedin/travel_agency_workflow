@@ -800,12 +800,12 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
     const unknownScan = scanPageForApplicantDetail(
       buildApplicantDetailMockDoc({ issuedMode: "unknown" })
     );
-    assert.equal(unknownScan.issuedMilestoneState, "unknown");
+    assert.equal(unknownScan.issuedMilestoneState, "pending");
 
     const conflictScan = scanPageForApplicantDetail(
       buildApplicantDetailMockDoc({ issuedMode: "conflicting" })
     );
-    assert.equal(conflictScan.issuedMilestoneState, "unknown");
+    assert.equal(conflictScan.issuedMilestoneState, "pending");
 
     const noIdScan = scanPageForApplicantDetail(
       buildApplicantDetailMockDoc({
@@ -1212,15 +1212,16 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
               dry_run: Boolean(body?.dry_run),
               format: "json",
               unmapped_columns: ["Extra"],
-              summary: { rows: 1, changed: 1, unchanged: 0, not_found: 0, issued_in_lmis: 0, needs_attention: 0 },
+              summary: { rows: 1, checked: 1, issued: 0, not_found: 0, issued_in_lmis: 0, needs_attention: 0 },
               rows: [
                 {
                   line: 1,
                   passport_number: "EQ4455661",
-                  report_status: "Rejected",
-                  lmis_status: "REJECTED",
-                  lmis_check_status: body?.dry_run ? "not_checked" : "checked",
-                  result: "changed",
+                  report_status: "Pending",
+                  lmis_status: "PENDING",
+                  lmis_check_status: body?.dry_run ? "unchecked" : "checked",
+                  was_checked: !body?.dry_run,
+                  result: "checked",
                 },
               ],
             },
@@ -1233,7 +1234,7 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
         return new Response(
           JSON.stringify({
             message: {
-              summary: { total: 10, checked: 4, not_checked: 6 },
+              summary: { total: 10, checked: 4, unchecked: 6 },
               start: 0,
               length: 50,
               rows: [],
@@ -1312,8 +1313,8 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
       await submitLmisReportImport({ session, report: tableScan.reportPayload, dryRun: true });
       await importLmisReportV2({ report: tableScan.reportPayload, dryRun: false });
 
-      const checks = await listLmisChecksV2({ check_status: "not_checked", issued: "0", length: 50 });
-      assert.equal(checks.summary.not_checked, 6);
+      const checks = await listLmisChecksV2({ check_status: "unchecked", issued: "0", length: 50 });
+      assert.equal(checks.summary.unchecked, 6);
 
       await assert.rejects(
         () => updateLmisIssueDateV2("CLR-1", "2099-01-01"),
@@ -1326,7 +1327,7 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
 
       const rem = await getReminderSettingsV2();
       assert.equal(rem.max_days, 3650);
-      await updateReminderSettingsV2({ lmis_not_checked: { enabled: 1, days: [3, 7, 14], roles: ["Manager"] } });
+      await updateReminderSettingsV2({ lmis_unchecked: { enabled: 1, days: [3, 7, 14], roles: ["Manager"] } });
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -1508,20 +1509,22 @@ describe("Automatic LMIS status-change notifications", () => {
     assert.deepEqual(extractLmisStatusChangesFromImport({ ...singleDetail, dry_run: true }), []);
     assert.deepEqual(extractLmisStatusChangesFromImport({ ...singleDetail, replayed: true }), []);
 
-    // 2 & 6. Unchanged report rows & updated_fields=["labor_id"] produce ZERO transitions
-    const unchangedReport = extractLmisStatusChangesFromReport({
+    // 2 & 6. Non-Issued checked report rows & updated_fields=["labor_id"] produce ZERO transitions
+    const checkedOnlyReport = extractLmisStatusChangesFromReport({
       dry_run: false,
       format: "table",
       unmapped_columns: [],
-      summary: { rows: 2, changed: 0, unchanged: 1, not_found: 1, issued_in_lmis: 0, needs_attention: 0 },
+      summary: { rows: 2, checked: 1, issued: 0, not_found: 1, issued_in_lmis: 0, needs_attention: 0 },
       rows: [
         {
           line: 1,
           passport_number: "EQ1991143",
           full_name: "BUSSER FOZIYA AMAN",
-          previous_lmis_status: "In Progress",
-          lmis_status: "In Progress",
-          result: "unchanged",
+          previous_lmis_status: "Pending",
+          lmis_status: "Pending",
+          lmis_check_status: "checked",
+          was_checked: true,
+          result: "checked",
         },
         {
           line: 2,
@@ -1530,7 +1533,7 @@ describe("Automatic LMIS status-change notifications", () => {
         },
       ],
     });
-    assert.deepEqual(unchangedReport, []);
+    assert.deepEqual(checkedOnlyReport, []);
 
     const laborFieldOnly = extractLmisStatusChangesFromImport({
       ...singleDetail,
@@ -1546,12 +1549,12 @@ describe("Automatic LMIS status-change notifications", () => {
     });
     assert.deepEqual(laborFieldOnly, []);
 
-    // Report transitions (Pending -> In Progress, In Progress -> Rejected) produce warning/success toasts
+    // Report transitions (status: Issued with labor_id -> result: "issued", while already_issued does NOT toast)
     const reportTransitions = extractLmisStatusChangesFromReport({
       dry_run: false,
-      format: "table",
+      format: "json",
       unmapped_columns: [],
-      summary: { rows: 2, changed: 2, unchanged: 0, not_found: 0, issued_in_lmis: 0, needs_attention: 0 },
+      summary: { rows: 2, checked: 0, issued: 2, not_found: 0, issued_in_lmis: 0, needs_attention: 0 },
       rows: [
         {
           line: 1,
@@ -1559,25 +1562,30 @@ describe("Automatic LMIS status-change notifications", () => {
           full_name: "HANA TESFAYE",
           applicant: "APP-00021",
           previous_lmis_status: "Pending",
-          lmis_status: "In Progress",
-          result: "changed",
+          lmis_status: "Issued",
+          lmis_check_status: "checked",
+          issued_now: true,
+          result: "issued",
         },
         {
           line: 2,
           passport_number: "EQ2222222",
           full_name: "MERON ALEMU",
           applicant: "APP-00022",
-          previous_lmis_status: "In Progress",
-          lmis_status: "Rejected",
-          result: "changed",
+          previous_lmis_status: "Issued",
+          lmis_status: "Issued",
+          previous_labor_id: "EF1111",
+          labor_id: "EF2222",
+          labor_id_replaced: true,
+          already_issued: true,
+          issued_now: false,
+          result: "issued",
         },
       ],
     });
-    assert.equal(reportTransitions.length, 2);
+    assert.equal(reportTransitions.length, 1);
     const reportToasts = buildLmisStatusToastPayloads(reportTransitions);
-    assert.equal(reportToasts[0].title, "LMIS Status Report: Pending → In Progress");
-    assert.equal(reportToasts[1].variant, "warning");
-    assert.equal(reportToasts[1].title, "LMIS Status Report: In Progress → Rejected");
+    assert.equal(reportToasts[0].title, "LMIS Status Report: Pending → Issued");
 
     // 5. Multiple changed applicants (3+) in one batch are grouped into one summary toast with import deep link
     const bulkTransitions = extractLmisStatusChangesFromImport({
@@ -1612,7 +1620,7 @@ describe("Automatic LMIS status-change notifications", () => {
       path.join(process.cwd(), "src/components/operational/workspaces/LmisChecksWorkspace.tsx"),
       "utf8"
     );
-    assert.ok(lmisChecksSrc.includes('useState<"not_checked" | "checked" | "all">("all")'));
+    assert.ok(lmisChecksSrc.includes('useState<"unchecked" | "checked" | "all">("all")'));
     assert.ok(lmisChecksSrc.includes('useState<"0" | "1" | "all">("all")'));
   });
 });
@@ -1660,7 +1668,7 @@ describe("LMIS Status Presentation Separation & Follow-up Musaned Duration", () 
     );
     assert.ok(checksSrc.includes('Check Status'));
     assert.ok(checksSrc.includes('LMIS Status'));
-    assert.ok(checksSrc.includes('isChecked ? "Checked" : "Not checked"'));
+    assert.ok(checksSrc.includes('isChecked ? "Checked" : "Unchecked"'));
     assert.ok(checksSrc.includes("resolveApplicantsLmisStatus"));
     assert.ok(checksSrc.includes("lmis_checked_on"));
     assert.ok(checksSrc.includes("lmis_checked_via"));
@@ -1781,7 +1789,7 @@ describe("LMIS Status Presentation Separation & Follow-up Musaned Duration", () 
                 step_type: "LMIS Clearance",
                 status: "",
                 lmis_status: null,
-                lmis_check_status: "not_checked",
+                lmis_check_status: "unchecked",
               },
             ],
           }),
@@ -1808,7 +1816,7 @@ describe("LMIS Status Presentation Separation & Follow-up Musaned Duration", () 
       assert.equal(r2.duration, undefined);
       assert.equal(r2.contractDays, "—");
       assert.equal(r2.lmisStatus, "");
-      assert.equal(r2.lmisCheckStatus, "not_checked");
+      assert.equal(r2.lmisCheckStatus, "unchecked");
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -1890,7 +1898,7 @@ describe("LMIS Status Presentation Separation & Follow-up Musaned Duration", () 
         pageUrl: "https://lmis.gov.et/applicant/1654984",
         pageTitle: "Applicant Detail",
         sourceMode: "applicant_detail",
-        issuedMilestoneState: "unknown",
+        issuedMilestoneState: "pending",
         issuedDate: "",
         issuedEvidenceReasons: [],
         applicant: {
@@ -1952,5 +1960,146 @@ describe("LMIS Status Presentation Separation & Follow-up Musaned Duration", () 
     const popupSource = fs.readFileSync(popupPath, "utf8");
     assert.match(popupSource, /buildStructuredDetailReportPayload/);
     assert.match(popupSource, /getActiveReportPayload/);
+  });
+
+  test("Redesigned LMIS Applicant Detail page extracts canonical Labor ID, resolves Issue date without misreading DOB or clock time, and only emits Issued/Pending", () => {
+    const buildRedesignedDetailDoc = (opts: {
+      issuedMode: "completed" | "pending" | "time-only";
+    }) =>
+      ({
+        location: { href: "https://demo-lmis.local/?view=detail" },
+        title: "Ethiopian LMIS",
+        body: el("body", {}, [
+          el("aside", {}, [
+            el("h1", { "data-testid": "applicant-name" }, ["haregewoyin kefelegh asfawu"]),
+            el("p", {}, ["EF10573645"]),
+            el("dl", {}, [
+              el("div", {}, [el("dt", {}, ["Gender"]), el("dd", {}, ["Female"])]),
+              el("div", {}, [el("dt", {}, ["Date of Birth"]), el("dd", {}, ["2003-01-18"])]),
+              el("div", {}, [el("dt", {}, ["Country"]), el("dd", {}, ["Saudi Arabia"])]),
+              el("div", {}, [el("dt", {}, ["Job Position"]), el("dd", {}, ["House Maid"])]),
+              el("div", {}, [el("dt", {}, ["Created Date"]), el("dd", {}, ["Mon Jun 29 2026"])]),
+              el("div", {}, [el("dt", {}, ["Medical Status"]), el("dd", {}, ["Approved"])]),
+            ]),
+          ]),
+          el("section", {}, [
+            el("h2", {}, ["Process Timeline"]),
+            el("div", {}, ["Employment Contract", "Completed"]),
+            el("div", {}, ["Contract", "Completed"]),
+            el("div", {}, ["Flight Ticket", "In Progress"]),
+          ]),
+          el("section", {}, [
+            el("div", {}, [el("div", {}, [el("span", {}, ["✓"]), el("span", {}, ["Submitted"])])]),
+            el("nav", {}, ["Contract Information", "Emergency Contact", "Documents", "Payment"]),
+          ]),
+          el("aside", { "aria-label": "Process Timeline" }, [
+            el("ol", { "data-testid": "process-timeline" }, [
+              el("li", { "data-status": "completed", "aria-checked": "true" }, [
+                el("p", {}, ["Submitted on"]),
+                el("p", {}, ["Pending"]),
+              ]),
+              el("li", { "data-status": "completed", "aria-checked": "true" }, [
+                el("p", {}, ["Payment Verified on"]),
+                el("p", {}, ["09 Jul, 15:29"]),
+              ]),
+              el("li", { "data-status": "completed", "aria-checked": "true" }, [
+                el("p", {}, ["Checked on"]),
+                el("p", {}, ["11 Jul, 20:36"]),
+              ]),
+              el("li", { "data-status": "completed", "aria-checked": "true" }, [
+                el("p", {}, ["Verified on"]),
+                el("p", {}, ["11 Jul, 21:07"]),
+              ]),
+              opts.issuedMode === "completed"
+                ? el("li", { "data-milestone": "issued-on", "data-status": "completed", "aria-checked": "true" }, [
+                    el("svg", { "data-icon": "completed" }, []),
+                    el("p", {}, ["Issued on"]),
+                    el("p", {}, ["11 Jul, 21:16"]),
+                  ])
+                : opts.issuedMode === "time-only"
+                ? el("li", { "data-milestone": "issued-on", "data-status": "completed", "aria-checked": "true" }, [
+                    el("svg", { "data-icon": "completed" }, []),
+                    el("p", {}, ["Issued on"]),
+                    el("p", {}, ["21:16"]),
+                  ])
+                : el("li", { "data-milestone": "issued-on", "data-status": "pending", "aria-checked": "false" }, [
+                    el("p", {}, ["Issued on"]),
+                    el("p", {}, ["Pending"]),
+                  ]),
+              el("li", { "data-milestone": "departed-on", "data-status": "pending", "aria-checked": "false" }, [
+                el("p", {}, ["Departed on"]),
+                el("p", {}, ["Pending"]),
+              ]),
+            ]),
+          ]),
+        ]),
+      }) as unknown as Document;
+
+    // 1. Issued ("11 Jul, 21:16") uses Created Date year 2026 (NOT Date of Birth 2003, NOT time 21:16)
+    const issuedScan = scanPageForApplicantDetail(buildRedesignedDetailDoc({ issuedMode: "completed" }));
+    assert.equal(issuedScan.isApplicantDetailPage, true);
+    assert.equal(issuedScan.applicant.fullName, "haregewoyin kefelegh asfawu");
+    assert.equal(issuedScan.applicant.laborId, "EF10573645");
+    assert.equal(issuedScan.applicant.passportNumber, "");
+    assert.equal(issuedScan.issuedMilestoneState, "completed");
+    assert.equal(issuedScan.issuedDate, "2026-07-11");
+    assert.deepEqual(
+      JSON.parse(buildStructuredDetailReportPayload({ detailScan: issuedScan, fallbackText: "raw" })),
+      [
+        {
+          labor_name: "haregewoyin kefelegh asfawu",
+          labor_id: "EF10573645",
+          status: "Issued",
+          date: "2026-07-11",
+        },
+      ]
+    );
+
+    // 2. Time-only ("21:16") must NEVER produce a fake year/date
+    const timeOnlyScan = scanPageForApplicantDetail(buildRedesignedDetailDoc({ issuedMode: "time-only" }));
+    assert.equal(timeOnlyScan.issuedDate, "");
+
+    // 3. Pending
+    const pendingScan = scanPageForApplicantDetail(buildRedesignedDetailDoc({ issuedMode: "pending" }));
+    assert.equal(pendingScan.issuedMilestoneState, "pending");
+    assert.deepEqual(
+      JSON.parse(buildStructuredDetailReportPayload({ detailScan: pendingScan, fallbackText: "raw" })),
+      [
+        {
+          labor_name: "haregewoyin kefelegh asfawu",
+          labor_id: "EF10573645",
+          status: "Pending",
+        },
+      ]
+    );
+  });
+
+  test("Streamlined extension popup removes preview/save/origin dropdown and keeps compact auto-fetch + copy + auth", () => {
+    const popupHtml = fs.readFileSync(
+      path.join(process.cwd(), "lmis-contracts-extension", "src", "popup", "popup.html"),
+      "utf8"
+    );
+    const popupTs = fs.readFileSync(
+      path.join(process.cwd(), "lmis-contracts-extension", "src", "popup", "popup.ts"),
+      "utf8"
+    );
+    const popupCss = fs.readFileSync(
+      path.join(process.cwd(), "lmis-contracts-extension", "src", "popup", "popup.css"),
+      "utf8"
+    );
+
+    assert.equal(popupHtml.includes("btn-preview-toggle"), false);
+    assert.equal(popupHtml.includes("btn-save-import"), false);
+    assert.equal(popupHtml.includes("agency-origin-select"), false);
+    assert.equal(popupHtml.includes("preview-section"), false);
+    assert.equal(popupHtml.includes("backend-result-box"), false);
+    assert.ok(popupHtml.includes("btn-signin-toggle"));
+    assert.ok(popupHtml.includes("btn-logout"));
+    assert.ok(popupHtml.includes("btn-retry"));
+    assert.ok(popupHtml.includes("btn-copy-fallback"));
+    assert.ok(popupTs.includes("runPageDetection(false)"));
+    assert.ok(popupTs.includes("buildCurrentContractsPackage"));
+    assert.ok(popupTs.includes("getActiveReportPayload"));
+    assert.ok(popupCss.includes("width: 336px"));
   });
 });
