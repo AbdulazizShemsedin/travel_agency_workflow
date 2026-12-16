@@ -15,6 +15,7 @@ import {
   ensureSessionCsrfToken,
   extractBackendErrorMessage,
   isApprovedAgencyOrigin,
+  recordAuthDiagnostic,
   type ExtensionAuthSession,
 } from "./extensionAuth";
 
@@ -223,22 +224,21 @@ async function postClearanceWrite<T>(
   }
 
   try {
+    const hadCachedToken = Boolean(session.csrfToken);
     const csrfToken = await ensureSessionCsrfToken(session, isCsrfRetry);
     // Keep op exclusively in query string (?op=<op>) so it is never duplicated in JSON body.
-    const res = await fetch(
-      `${session.agencyOrigin}/api/method/agency_tracking.api.clearance.write?op=${encodeURIComponent(op)}`,
-      {
-        method: "POST",
-        credentials: "include",
-        cache: "no-store",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          ...(csrfToken ? { "X-Frappe-CSRF-Token": csrfToken } : {}),
-        },
-        body: JSON.stringify(body),
-      }
-    );
+    const requestUrl = `${session.agencyOrigin}/api/method/agency_tracking.api.clearance.write?op=${encodeURIComponent(op)}`;
+    const res = await fetch(requestUrl, {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...(csrfToken ? { "X-Frappe-CSRF-Token": csrfToken } : {}),
+      },
+      body: JSON.stringify(body),
+    });
 
     const text = await res.text();
     let parsed: any = null;
@@ -253,9 +253,39 @@ async function postClearanceWrite<T>(
       res.status === 400 &&
       (parsed?.exc_type === "CSRFTokenError" || rawMsg.toLowerCase().includes("invalid request"));
 
+    recordAuthDiagnostic({
+      stage: "protected_write",
+      origin: session.agencyOrigin,
+      rawUrl: requestUrl,
+      method: "POST",
+      status: res.status,
+      contentType: res.headers.get("content-type"),
+      errorType: res.ok
+        ? null
+        : isCsrfError
+        ? "CSRFTokenError"
+        : parsed?.exc_type || `HTTP_${res.status}`,
+      redirectedPath: res.redirected && res.url ? res.url : null,
+      credentialsIncluded: true,
+      csrfHeaderSent: Boolean(csrfToken),
+      tokenRefreshAttempted: isCsrfRetry,
+      userState: res.status === 401 ? "guest" : "authenticated",
+      source: res.redirected ? "proxy" : "backend",
+    });
+
+    // Only retry once on CSRFTokenError (aborted before execution) when a genuinely different token is obtained.
     if (isCsrfError && !isCsrfRetry) {
+      const previousToken = csrfToken;
       session.csrfToken = undefined;
-      return postClearanceWrite<T>(session, op, body, true);
+      const freshToken = await ensureSessionCsrfToken(session, true);
+      if (freshToken && (!hadCachedToken || freshToken !== previousToken)) {
+        return postClearanceWrite<T>(session, op, body, true);
+      }
+      return {
+        ok: false,
+        statusCode: 400,
+        message: "We could not verify your session. Please sign in again.",
+      };
     }
 
     if (!res.ok) {
@@ -263,16 +293,16 @@ async function postClearanceWrite<T>(
         ok: false,
         statusCode: res.status,
         message:
-          rawMsg ||
-          (res.status === 400
-            ? "Invalid request or missing security token. Try signing out and back in."
+          res.status === 400 && isCsrfError
+            ? "We could not verify your session. Please sign in again."
             : res.status === 401
-            ? "Your session expired. Please sign in again."
+            ? "Your sign-in session has expired. Please sign in again."
             : res.status === 403
-            ? "You do not have permission for this LMIS operation."
-            : res.status >= 500
-            ? `Travel Agency System backend is unavailable (HTTP ${res.status}).`
-            : `Request failed (HTTP ${res.status}).`),
+            ? "Your account does not have permission to use this feature."
+            : rawMsg ||
+              (res.status >= 500
+                ? "The agency service is temporarily unavailable."
+                : "We could not complete the request. Please try again."),
       };
     }
 
@@ -288,10 +318,25 @@ async function postClearanceWrite<T>(
       message: "OK",
     };
   } catch {
+    recordAuthDiagnostic({
+      stage: "protected_write",
+      origin: session.agencyOrigin,
+      rawUrl: `${session.agencyOrigin}/api/method/agency_tracking.api.clearance.write?op=${encodeURIComponent(op)}`,
+      method: "POST",
+      status: 0,
+      contentType: null,
+      errorType: "NetworkError",
+      redirectedPath: null,
+      credentialsIncluded: true,
+      csrfHeaderSent: Boolean(session.csrfToken),
+      tokenRefreshAttempted: isCsrfRetry,
+      userState: "unknown",
+      source: "network",
+    });
     return {
       ok: false,
       statusCode: 0,
-      message: "Unable to connect to the Travel Agency System. Check your network connection.",
+      message: "Unable to connect to your agency account. Check your connection and try again.",
     };
   }
 }

@@ -190,6 +190,9 @@ function forwardSetCookieHeaders(req: NextRequest, sourceRes: Response, targetRe
 
     if (!/;\s*SameSite=/i.test(cleaned)) {
       cleaned += "; SameSite=Lax";
+    } else if (!isHttps && /;\s*SameSite=None/i.test(cleaned)) {
+      // Browsers reject SameSite=None cookies on plain HTTP (e.g. localhost) when Secure is stripped
+      cleaned = cleaned.replace(/;\s*SameSite=None/gi, "; SameSite=Lax");
     }
 
     if (isHttps) {

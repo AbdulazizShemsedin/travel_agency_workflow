@@ -997,6 +997,51 @@ var APPROVED_AGENCY_ORIGINS = [
   "http://127.0.0.1:3000"
 ];
 var AGENCY_ORIGIN_PREF_KEY = "lmis_collector_agency_origin_v1";
+var MAX_DIAGNOSTIC_EVENTS = 20;
+var authDiagnosticsBuffer = [];
+function getAuthDiagnostics() {
+  return [...authDiagnosticsBuffer];
+}
+function clearAuthDiagnostics() {
+  authDiagnosticsBuffer.length = 0;
+}
+function environmentLabelForOrigin(origin) {
+  const norm = normalizeAgencyOrigin(origin);
+  if (norm === DEFAULT_AGENCY_ORIGIN) return "Production";
+  if (norm.includes("localhost") || norm.includes("127.0.0.1")) return "Local Dev";
+  return norm || "Unknown";
+}
+function sanitizePathForDiagnostic(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    const op = parsed.searchParams.get("op");
+    return op ? `${parsed.pathname}?op=${op}` : parsed.pathname;
+  } catch {
+    return rawUrl.split("?")[0] || rawUrl;
+  }
+}
+function recordAuthDiagnostic(evt) {
+  const entry = {
+    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+    stage: evt.stage,
+    environment: environmentLabelForOrigin(evt.origin),
+    method: evt.method,
+    path: sanitizePathForDiagnostic(evt.rawUrl),
+    status: evt.status,
+    contentType: evt.contentType,
+    errorType: evt.errorType,
+    redirectedPath: evt.redirectedPath,
+    credentialsIncluded: evt.credentialsIncluded,
+    csrfHeaderSent: evt.csrfHeaderSent,
+    tokenRefreshAttempted: evt.tokenRefreshAttempted,
+    userState: evt.userState,
+    source: evt.source
+  };
+  authDiagnosticsBuffer.push(entry);
+  if (authDiagnosticsBuffer.length > MAX_DIAGNOSTIC_EVENTS) {
+    authDiagnosticsBuffer.shift();
+  }
+}
 function getChromeApi() {
   return globalThis.chrome;
 }
@@ -1083,9 +1128,25 @@ async function fetchJsonWithSession(url, init = {}) {
     } catch {
       parsed = { raw_error: text.slice(0, 160) };
     }
-    return { ok: res.ok, status: res.status, data: parsed };
+    let redirectedPath = null;
+    if (res.redirected && res.url) {
+      redirectedPath = sanitizePathForDiagnostic(res.url);
+    }
+    return {
+      ok: res.ok,
+      status: res.status,
+      contentType: res.headers.get("content-type"),
+      redirectedPath,
+      data: parsed
+    };
   } catch {
-    return { ok: false, status: 0, data: null };
+    return {
+      ok: false,
+      status: 0,
+      contentType: null,
+      redirectedPath: null,
+      data: null
+    };
   }
 }
 function unwrapCurrentUser(data) {
@@ -1101,68 +1162,111 @@ function unwrapCurrentUser(data) {
     roles: Array.isArray(payload.roles) ? payload.roles.map((r) => String(r)).filter(Boolean) : []
   };
 }
-async function fetchSessionCsrfToken(agencyOrigin2) {
-  let res = await fetchJsonWithSession(
-    `${agencyOrigin2}/api/method/agency_tracking.api.auth.read?op=get_csrf_token`,
-    { method: "GET" }
-  );
+async function fetchSessionCsrfToken(agencyOrigin2, tokenRefreshAttempted = false) {
+  const getUrl = `${agencyOrigin2}/api/method/agency_tracking.api.auth.read?op=get_csrf_token`;
+  let methodUsed = "GET";
+  let requestUrl = getUrl;
+  let res = await fetchJsonWithSession(getUrl, { method: "GET" });
   if (res.status === 404) {
-    res = await fetchJsonWithSession(
-      `${agencyOrigin2}/api/method/agency_tracking.api.auth.read`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ op: "get_csrf_token" })
-      }
-    );
+    recordAuthDiagnostic({
+      stage: "csrf_fetch",
+      origin: agencyOrigin2,
+      rawUrl: getUrl,
+      method: "GET",
+      status: res.status,
+      contentType: res.contentType,
+      errorType: res.redirectedPath ? "ProxyV1Redirect404" : "EndpointNotFound",
+      redirectedPath: res.redirectedPath,
+      credentialsIncluded: true,
+      csrfHeaderSent: false,
+      tokenRefreshAttempted,
+      userState: "unknown",
+      source: "proxy"
+    });
+    methodUsed = "POST";
+    requestUrl = `${agencyOrigin2}/api/method/agency_tracking.api.auth.read`;
+    res = await fetchJsonWithSession(requestUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ op: "get_csrf_token" })
+    });
   }
-  if (!res.ok || !res.data) return void 0;
-  const msg = res.data.message;
-  const token = (typeof msg === "string" ? msg : null) || (msg && typeof msg === "object" ? String(msg.csrf_token || "") : "") || String(res.data.csrf_token || "");
-  return token.trim() || void 0;
+  const msg = res.data?.message;
+  const token = res.ok && res.data ? String(
+    (typeof msg === "string" ? msg : null) || (msg && typeof msg === "object" ? msg.csrf_token || "" : "") || res.data.csrf_token || ""
+  ).trim() : "";
+  const serverMsg = extractFriendlyMessage(res.data);
+  const errorType = res.ok ? null : res.status === 400 && (res.data?.exc_type === "CSRFTokenError" || serverMsg.toLowerCase().includes("invalid request")) ? "CSRFTokenError" : res.data?.exc_type || (res.status === 0 ? "NetworkError" : `HTTP_${res.status}`);
+  recordAuthDiagnostic({
+    stage: "csrf_fetch",
+    origin: agencyOrigin2,
+    rawUrl: requestUrl,
+    method: methodUsed,
+    status: res.status,
+    contentType: res.contentType,
+    errorType,
+    redirectedPath: res.redirectedPath,
+    credentialsIncluded: true,
+    csrfHeaderSent: false,
+    tokenRefreshAttempted,
+    userState: "unknown",
+    source: res.status === 0 ? "network" : res.redirectedPath ? "proxy" : "backend"
+  });
+  return token || void 0;
 }
-function classifyFailure(status, data) {
+function isCsrfFailure(status, data) {
+  if (status !== 400) return false;
+  const serverMsg = extractFriendlyMessage(data).toLowerCase();
+  return data?.exc_type === "CSRFTokenError" || serverMsg.includes("invalid request");
+}
+function classifyFailure(status, data, context = {}) {
   const serverMsg = extractFriendlyMessage(data);
   if (status === 403) {
     return {
       state: "unauthorized",
       session: null,
-      message: serverMsg || "Your account does not have permission for this action."
+      message: "Your account does not have permission to use this feature."
     };
   }
   if (status === 401) {
     return {
       state: "sign_in_required",
       session: null,
-      message: serverMsg || "Invalid credentials or expired session. Please sign in again."
+      message: context.isLoginAttempt ? "The email or password is incorrect." : "Your sign-in session has expired. Please sign in again."
+    };
+  }
+  if (isCsrfFailure(status, data)) {
+    return {
+      state: "invalid_request",
+      session: null,
+      message: "We could not verify your session. Please sign in again."
     };
   }
   if (status === 400 || status === 417 || status === 422) {
-    const isCsrf = data?.exc_type === "CSRFTokenError" || serverMsg.toLowerCase().includes("invalid request");
     return {
       state: "invalid_request",
       session: null,
-      message: isCsrf ? "Session security token rejected (HTTP 400 Invalid Request). Sign in again or reload." : serverMsg || `Invalid API request (HTTP ${status}).`
+      message: serverMsg || "We could not complete sign-in. Please try again or contact your administrator."
     };
   }
-  if (status === 404) {
-    return {
-      state: "invalid_request",
-      session: null,
-      message: "Session check endpoint returned HTTP 404. Verify the selected environment deployment."
-    };
-  }
-  if (status >= 500) {
+  if (status === 404 || status >= 500) {
     return {
       state: "service_unavailable",
       session: null,
-      message: serverMsg || `Travel Agency System backend is unavailable (HTTP ${status}). Please try again.`
+      message: "The agency service is temporarily unavailable."
+    };
+  }
+  if (status === 0) {
+    return {
+      state: "service_unavailable",
+      session: null,
+      message: "Unable to connect to your agency account. Check your connection and try again."
     };
   }
   return {
-    state: "service_unavailable",
+    state: "invalid_request",
     session: null,
-    message: serverMsg || "Unable to reach the Travel Agency System. Check your network connection or host permissions and try again."
+    message: "We could not complete sign-in. Please try again or contact your administrator."
   };
 }
 function extractFriendlyMessage(data) {
@@ -1180,25 +1284,54 @@ function extractFriendlyMessage(data) {
   const candidate = data.message || data.detail || data.exception || "";
   return typeof candidate === "string" ? candidate.replace(/<[^>]*>/g, " ").trim() : "";
 }
-async function probeOriginSession(origin) {
-  let res = await fetchJsonWithSession(
-    `${origin}/api/method/agency_tracking.api.auth.read?op=get_current_user`,
-    { method: "GET" }
-  );
+async function probeOriginSession(origin, stage = "session_check") {
+  const getUrl = `${origin}/api/method/agency_tracking.api.auth.read?op=get_current_user`;
+  let methodUsed = "GET";
+  let requestUrl = getUrl;
+  let res = await fetchJsonWithSession(getUrl, { method: "GET" });
   if (res.status === 404) {
-    res = await fetchJsonWithSession(
-      `${origin}/api/method/agency_tracking.api.auth.read`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ op: "get_current_user" })
-      }
-    );
+    recordAuthDiagnostic({
+      stage,
+      origin,
+      rawUrl: getUrl,
+      method: "GET",
+      status: res.status,
+      contentType: res.contentType,
+      errorType: res.redirectedPath ? "ProxyV1Redirect404" : "EndpointNotFound",
+      redirectedPath: res.redirectedPath,
+      credentialsIncluded: true,
+      csrfHeaderSent: false,
+      tokenRefreshAttempted: false,
+      userState: "unknown",
+      source: "proxy"
+    });
+    methodUsed = "POST";
+    requestUrl = `${origin}/api/method/agency_tracking.api.auth.read`;
+    res = await fetchJsonWithSession(requestUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ op: "get_current_user" })
+    });
   }
   if (res.ok) {
     const identity = unwrapCurrentUser(res.data);
+    recordAuthDiagnostic({
+      stage,
+      origin,
+      rawUrl: requestUrl,
+      method: methodUsed,
+      status: res.status,
+      contentType: res.contentType,
+      errorType: null,
+      redirectedPath: res.redirectedPath,
+      credentialsIncluded: true,
+      csrfHeaderSent: false,
+      tokenRefreshAttempted: false,
+      userState: identity ? "authenticated" : "guest",
+      source: "backend"
+    });
     if (identity) {
-      const csrfToken = await fetchSessionCsrfToken(origin);
+      const csrfToken = await fetchSessionCsrfToken(origin, false);
       await writeLocalPref(AGENCY_ORIGIN_PREF_KEY, origin);
       return {
         state: "authenticated",
@@ -1217,6 +1350,21 @@ async function probeOriginSession(origin) {
       message: "Sign in with your Travel Agency staff email and password."
     };
   }
+  recordAuthDiagnostic({
+    stage,
+    origin,
+    rawUrl: requestUrl,
+    method: methodUsed,
+    status: res.status,
+    contentType: res.contentType,
+    errorType: isCsrfFailure(res.status, res.data) ? "CSRFTokenError" : res.data?.exc_type || (res.status === 0 ? "NetworkError" : `HTTP_${res.status}`),
+    redirectedPath: res.redirectedPath,
+    credentialsIncluded: true,
+    csrfHeaderSent: false,
+    tokenRefreshAttempted: false,
+    userState: "unknown",
+    source: res.status === 0 ? "network" : res.redirectedPath ? "proxy" : "backend"
+  });
   return classifyFailure(res.status, res.data);
 }
 async function detectExistingSession(originOverride) {
@@ -1229,17 +1377,17 @@ async function detectExistingSession(originOverride) {
         message: "Selected Travel Agency System URL is not an approved origin."
       };
     }
-    return probeOriginSession(target);
+    return probeOriginSession(target, "session_check");
   }
   const configured = await getConfiguredAgencyOrigin();
-  const primaryResult = await probeOriginSession(configured);
+  const primaryResult = await probeOriginSession(configured, "session_check");
   if (primaryResult.state === "authenticated") {
     return primaryResult;
   }
   const openOrigins = await findOpenApprovedOrigins();
   for (const openOrigin of openOrigins) {
     if (openOrigin === configured) continue;
-    const tabResult = await probeOriginSession(openOrigin);
+    const tabResult = await probeOriginSession(openOrigin, "session_check");
     if (tabResult.state === "authenticated") {
       return tabResult;
     }
@@ -1264,7 +1412,8 @@ async function signInExtensionWithCredentials(params) {
       message: "Enter both your staff email address and password."
     };
   }
-  const doLogin = () => fetchJsonWithSession(`${origin}/api/method/login`, {
+  const loginUrl = `${origin}/api/method/login`;
+  const doLogin = () => fetchJsonWithSession(loginUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ usr, pwd })
@@ -1277,18 +1426,35 @@ async function signInExtensionWithCredentials(params) {
       loginRes = await doLogin();
     }
   }
+  recordAuthDiagnostic({
+    stage: "login",
+    origin,
+    rawUrl: loginUrl,
+    method: "POST",
+    status: loginRes.status,
+    contentType: loginRes.contentType,
+    errorType: loginRes.ok ? null : isCsrfFailure(loginRes.status, loginRes.data) ? "CSRFTokenError" : loginRes.data?.exc_type || (loginRes.status === 0 ? "NetworkError" : `HTTP_${loginRes.status}`),
+    redirectedPath: loginRes.redirectedPath,
+    credentialsIncluded: true,
+    csrfHeaderSent: false,
+    tokenRefreshAttempted: false,
+    userState: "unknown",
+    source: loginRes.status === 0 ? "network" : "backend"
+  });
   if (!loginRes.ok) {
-    if (loginRes.status === 401 || loginRes.status === 403) {
+    return classifyFailure(loginRes.status, loginRes.data, { isLoginAttempt: true });
+  }
+  const verified = await probeOriginSession(origin, "user_verify");
+  if (verified.state === "authenticated" && verified.session) {
+    const returnedEmail = verified.session.user.email.trim().toLowerCase();
+    const submittedUser = usr.toLowerCase();
+    if (submittedUser.includes("@") && returnedEmail.includes("@") && returnedEmail !== submittedUser) {
       return {
-        state: "sign_in_required",
+        state: "invalid_request",
         session: null,
-        message: extractFriendlyMessage(loginRes.data) || "Invalid email address or password."
+        message: "We could not verify your session. Please sign in again."
       };
     }
-    return classifyFailure(loginRes.status, loginRes.data);
-  }
-  const verified = await detectExistingSession(origin);
-  if (verified.state === "authenticated" && verified.session) {
     await setConfiguredAgencyOrigin(origin);
     return {
       ...verified,
@@ -1299,27 +1465,43 @@ async function signInExtensionWithCredentials(params) {
   return {
     state: verified.state,
     session: null,
-    message: verified.state === "sign_in_required" ? "Login succeeded, but your browser did not establish a session cookie for this origin." : verified.message
+    message: verified.state === "sign_in_required" ? "We could not verify your session. Please sign in again." : verified.message
   };
 }
 async function signOutExtensionSession(session) {
   if (!session || !isApprovedAgencyOrigin(session.agencyOrigin)) {
     return { ok: true, message: "Signed out." };
   }
-  const csrfToken = session.csrfToken || await fetchSessionCsrfToken(session.agencyOrigin);
+  const csrfToken = session.csrfToken || await fetchSessionCsrfToken(session.agencyOrigin, true);
   const headers = {};
   if (csrfToken) {
     headers["X-Frappe-CSRF-Token"] = csrfToken;
   }
-  await fetchJsonWithSession(`${session.agencyOrigin}/api/method/logout`, {
+  const logoutUrl = `${session.agencyOrigin}/api/method/logout`;
+  const res = await fetchJsonWithSession(logoutUrl, {
     method: "POST",
     headers
+  });
+  recordAuthDiagnostic({
+    stage: "logout",
+    origin: session.agencyOrigin,
+    rawUrl: logoutUrl,
+    method: "POST",
+    status: res.status,
+    contentType: res.contentType,
+    errorType: res.ok ? null : res.data?.exc_type || `HTTP_${res.status}`,
+    redirectedPath: res.redirectedPath,
+    credentialsIncluded: true,
+    csrfHeaderSent: Boolean(csrfToken),
+    tokenRefreshAttempted: false,
+    userState: res.ok ? "guest" : "unknown",
+    source: res.status === 0 ? "network" : "backend"
   });
   return { ok: true, message: "Signed out of your Travel Agency System session." };
 }
 async function ensureSessionCsrfToken(session, forceRefresh = false) {
   if (!forceRefresh && session.csrfToken) return session.csrfToken;
-  const fresh = await fetchSessionCsrfToken(session.agencyOrigin);
+  const fresh = await fetchSessionCsrfToken(session.agencyOrigin, forceRefresh);
   if (fresh) {
     session.csrfToken = fresh;
   } else if (forceRefresh) {
@@ -1368,21 +1550,20 @@ async function postClearanceWrite(session, op, body, isCsrfRetry = false) {
     };
   }
   try {
+    const hadCachedToken = Boolean(session.csrfToken);
     const csrfToken = await ensureSessionCsrfToken(session, isCsrfRetry);
-    const res = await fetch(
-      `${session.agencyOrigin}/api/method/agency_tracking.api.clearance.write?op=${encodeURIComponent(op)}`,
-      {
-        method: "POST",
-        credentials: "include",
-        cache: "no-store",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          ...csrfToken ? { "X-Frappe-CSRF-Token": csrfToken } : {}
-        },
-        body: JSON.stringify(body)
-      }
-    );
+    const requestUrl = `${session.agencyOrigin}/api/method/agency_tracking.api.clearance.write?op=${encodeURIComponent(op)}`;
+    const res = await fetch(requestUrl, {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...csrfToken ? { "X-Frappe-CSRF-Token": csrfToken } : {}
+      },
+      body: JSON.stringify(body)
+    });
     const text = await res.text();
     let parsed = null;
     try {
@@ -1392,15 +1573,39 @@ async function postClearanceWrite(session, op, body, isCsrfRetry = false) {
     }
     const rawMsg = extractBackendErrorMessage(parsed, "");
     const isCsrfError = res.status === 400 && (parsed?.exc_type === "CSRFTokenError" || rawMsg.toLowerCase().includes("invalid request"));
+    recordAuthDiagnostic({
+      stage: "protected_write",
+      origin: session.agencyOrigin,
+      rawUrl: requestUrl,
+      method: "POST",
+      status: res.status,
+      contentType: res.headers.get("content-type"),
+      errorType: res.ok ? null : isCsrfError ? "CSRFTokenError" : parsed?.exc_type || `HTTP_${res.status}`,
+      redirectedPath: res.redirected && res.url ? res.url : null,
+      credentialsIncluded: true,
+      csrfHeaderSent: Boolean(csrfToken),
+      tokenRefreshAttempted: isCsrfRetry,
+      userState: res.status === 401 ? "guest" : "authenticated",
+      source: res.redirected ? "proxy" : "backend"
+    });
     if (isCsrfError && !isCsrfRetry) {
+      const previousToken = csrfToken;
       session.csrfToken = void 0;
-      return postClearanceWrite(session, op, body, true);
+      const freshToken = await ensureSessionCsrfToken(session, true);
+      if (freshToken && (!hadCachedToken || freshToken !== previousToken)) {
+        return postClearanceWrite(session, op, body, true);
+      }
+      return {
+        ok: false,
+        statusCode: 400,
+        message: "We could not verify your session. Please sign in again."
+      };
     }
     if (!res.ok) {
       return {
         ok: false,
         statusCode: res.status,
-        message: rawMsg || (res.status === 400 ? "Invalid request or missing security token. Try signing out and back in." : res.status === 401 ? "Your session expired. Please sign in again." : res.status === 403 ? "You do not have permission for this LMIS operation." : res.status >= 500 ? `Travel Agency System backend is unavailable (HTTP ${res.status}).` : `Request failed (HTTP ${res.status}).`)
+        message: res.status === 400 && isCsrfError ? "We could not verify your session. Please sign in again." : res.status === 401 ? "Your sign-in session has expired. Please sign in again." : res.status === 403 ? "Your account does not have permission to use this feature." : rawMsg || (res.status >= 500 ? "The agency service is temporarily unavailable." : "We could not complete the request. Please try again.")
       };
     }
     const payload = parsed && typeof parsed === "object" && "message" in parsed && parsed.message ? parsed.message : parsed;
@@ -1411,10 +1616,25 @@ async function postClearanceWrite(session, op, body, isCsrfRetry = false) {
       message: "OK"
     };
   } catch {
+    recordAuthDiagnostic({
+      stage: "protected_write",
+      origin: session.agencyOrigin,
+      rawUrl: `${session.agencyOrigin}/api/method/agency_tracking.api.clearance.write?op=${encodeURIComponent(op)}`,
+      method: "POST",
+      status: 0,
+      contentType: null,
+      errorType: "NetworkError",
+      redirectedPath: null,
+      credentialsIncluded: true,
+      csrfHeaderSent: Boolean(session.csrfToken),
+      tokenRefreshAttempted: isCsrfRetry,
+      userState: "unknown",
+      source: "network"
+    });
     return {
       ok: false,
       statusCode: 0,
-      message: "Unable to connect to the Travel Agency System. Check your network connection."
+      message: "Unable to connect to your agency account. Check your connection and try again."
     };
   }
 }
@@ -1469,6 +1689,9 @@ var authLoginForm = document.getElementById("auth-login-form");
 var loginEmailInput = document.getElementById("login-email");
 var loginPasswordInput = document.getElementById("login-password");
 var btnLoginSubmit = document.getElementById("btn-login-submit");
+var authDiagnosticsBox = document.getElementById("auth-diagnostics-box");
+var authDiagnosticsPre = document.getElementById("auth-diagnostics-pre");
+var btnCopyDiagnostics = document.getElementById("btn-copy-diagnostics");
 var statusCard = document.getElementById("status-card");
 var statusTitle = document.getElementById("status-title");
 var statusDetail = document.getElementById("status-detail");
@@ -1558,6 +1781,17 @@ function renderAuthState(res) {
     const showForms = res.state !== "connecting";
     authHandoffRow.style.display = showForms ? "flex" : "none";
     authLoginForm.style.display = showForms ? "flex" : "none";
+  }
+  const diags = getAuthDiagnostics();
+  const hasErrors = diags.some((d) => Boolean(d.errorType) || d.status >= 400 || d.status === 0);
+  if (authDiagnosticsBox && authDiagnosticsPre) {
+    if (hasErrors && res.state !== "connecting") {
+      authDiagnosticsBox.style.display = "block";
+      authDiagnosticsPre.textContent = JSON.stringify(diags.slice(-6), null, 2);
+    } else {
+      authDiagnosticsBox.style.display = "none";
+      authDiagnosticsPre.textContent = "";
+    }
   }
   updateTransferButtonsState();
 }
@@ -2102,12 +2336,29 @@ async function runPageDetection(appendMode = false) {
 }
 agencyOriginSelect?.addEventListener("change", async () => {
   try {
+    authSession = null;
+    loginPasswordInput.value = "";
+    resetBackendPreviewState();
+    clearAuthDiagnostics();
     agencyOrigin = await setConfiguredAgencyOrigin(agencyOriginSelect.value);
+    renderAuthState({
+      state: "connecting",
+      session: null,
+      message: "Checking agency session\u2026"
+    });
     const current = await detectExistingSession(agencyOrigin);
     renderAuthState(current);
   } catch {
     showStatus("error", "Invalid server selection");
   }
+});
+btnCopyDiagnostics?.addEventListener("click", async () => {
+  const payload = JSON.stringify(getAuthDiagnostics(), null, 2);
+  const copied = await copyText(payload);
+  btnCopyDiagnostics.textContent = copied ? "Copied" : "Copy failed";
+  setTimeout(() => {
+    btnCopyDiagnostics.textContent = "Copy details";
+  }, 1500);
 });
 btnConnectSession?.addEventListener("click", () => {
   void checkBrowserAgencySession(true);

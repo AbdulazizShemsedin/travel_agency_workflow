@@ -44,7 +44,9 @@ import {
   submitLmisReportImport,
 } from "../lmis-contracts-extension/src/lib/agencyClient";
 import {
+  clearAuthDiagnostics,
   detectExistingSession,
+  getAuthDiagnostics,
   signInExtensionWithCredentials,
   signOutExtensionSession,
 } from "../lmis-contracts-extension/src/lib/extensionAuth";
@@ -949,6 +951,7 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
       });
       assert.equal(badLogin.state, "sign_in_required");
       assert.equal(badLogin.session, null);
+      assert.equal(badLogin.message, "The email or password is incorrect.");
 
       // 4. Valid staff credentials authenticate via /api/method/login and verify get_current_user via GET
       const goodLogin = await signInExtensionWithCredentials({
@@ -961,7 +964,8 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
       const loginCall = calls.findLast((c) => c.url.endsWith("/api/method/login"));
       assert.deepEqual(loginCall?.body, { usr: "lmis@agency.com", pwd: "valid-pass" });
 
-      // 5. Proxy 404 on GET falls back to POST without duplicating op; HTTP 400 never reports "service_unavailable"
+      // 5. Proxy 404 on GET falls back to POST without duplicating op; HTTP 400 maps cleanly & logs safe diagnostics
+      clearAuthDiagnostics();
       globalThis.fetch = (async (_u: any, init?: any) => {
         if ((init?.method || "GET") === "GET") return new Response("404 page not found", { status: 404 });
         return new Response(JSON.stringify({ exc_type: "CSRFTokenError", message: "Invalid Request" }), {
@@ -971,7 +975,12 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
       }) as typeof fetch;
       const csrf400Res = await detectExistingSession("https://travel-agency-workflow-8n47.vercel.app");
       assert.equal(csrf400Res.state, "invalid_request");
-      assert.match(csrf400Res.message, /400 Invalid Request/);
+      assert.equal(csrf400Res.message, "We could not verify your session. Please sign in again.");
+
+      const diagDump = JSON.stringify(getAuthDiagnostics());
+      assert.match(diagDump, /CSRFTokenError/);
+      assert.equal(diagDump.includes("valid-pass"), false);
+      assert.equal(diagDump.includes("csrf_session_token"), false);
     } finally {
       globalThis.fetch = originalFetch;
     }

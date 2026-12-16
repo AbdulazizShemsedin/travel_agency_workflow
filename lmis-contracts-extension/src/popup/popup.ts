@@ -27,7 +27,9 @@ import {
   type LmisReportScanResult,
 } from "../lib/statusReportScanner";
 import {
+  clearAuthDiagnostics,
   detectExistingSession,
+  getAuthDiagnostics,
   getConfiguredAgencyOrigin,
   setConfiguredAgencyOrigin,
   signInExtensionWithCredentials,
@@ -57,6 +59,9 @@ const authLoginForm = document.getElementById("auth-login-form") as HTMLFormElem
 const loginEmailInput = document.getElementById("login-email") as HTMLInputElement;
 const loginPasswordInput = document.getElementById("login-password") as HTMLInputElement;
 const btnLoginSubmit = document.getElementById("btn-login-submit") as HTMLButtonElement;
+const authDiagnosticsBox = document.getElementById("auth-diagnostics-box") as HTMLDetailsElement;
+const authDiagnosticsPre = document.getElementById("auth-diagnostics-pre") as HTMLPreElement;
+const btnCopyDiagnostics = document.getElementById("btn-copy-diagnostics") as HTMLButtonElement;
 
 // Scan & preview DOM elements
 const statusCard = document.getElementById("status-card") as HTMLElement;
@@ -170,6 +175,18 @@ function renderAuthState(res: {
     const showForms = res.state !== "connecting";
     authHandoffRow.style.display = showForms ? "flex" : "none";
     authLoginForm.style.display = showForms ? "flex" : "none";
+  }
+
+  const diags = getAuthDiagnostics();
+  const hasErrors = diags.some((d) => Boolean(d.errorType) || d.status >= 400 || d.status === 0);
+  if (authDiagnosticsBox && authDiagnosticsPre) {
+    if (hasErrors && res.state !== "connecting") {
+      authDiagnosticsBox.style.display = "block";
+      authDiagnosticsPre.textContent = JSON.stringify(diags.slice(-6), null, 2);
+    } else {
+      authDiagnosticsBox.style.display = "none";
+      authDiagnosticsPre.textContent = "";
+    }
   }
 
   updateTransferButtonsState();
@@ -832,12 +849,31 @@ async function runPageDetection(appendMode = false) {
 
 agencyOriginSelect?.addEventListener("change", async () => {
   try {
+    // Strictly isolate environments: clear prior session, tokens, previews, and diagnostics immediately.
+    authSession = null;
+    loginPasswordInput.value = "";
+    resetBackendPreviewState();
+    clearAuthDiagnostics();
     agencyOrigin = await setConfiguredAgencyOrigin(agencyOriginSelect.value);
+    renderAuthState({
+      state: "connecting",
+      session: null,
+      message: "Checking agency session…",
+    });
     const current = await detectExistingSession(agencyOrigin);
     renderAuthState(current);
   } catch {
     showStatus("error", "Invalid server selection");
   }
+});
+
+btnCopyDiagnostics?.addEventListener("click", async () => {
+  const payload = JSON.stringify(getAuthDiagnostics(), null, 2);
+  const copied = await copyText(payload);
+  btnCopyDiagnostics.textContent = copied ? "Copied" : "Copy failed";
+  setTimeout(() => {
+    btnCopyDiagnostics.textContent = "Copy details";
+  }, 1500);
 });
 
 btnConnectSession?.addEventListener("click", () => {

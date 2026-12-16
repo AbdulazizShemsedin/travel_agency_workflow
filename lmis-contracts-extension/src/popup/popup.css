@@ -170,6 +170,39 @@ body {
   margin-top: 3px;
 }
 
+.auth-diagnostics-box {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line-border);
+  background: var(--surface-main);
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+}
+
+.auth-diagnostics-box summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.diagnostics-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+
+.diagnostics-pre {
+  margin-top: 4px;
+  max-height: 110px;
+  overflow: auto;
+  font-size: 10px;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ink-secondary);
+}
+
 .btn-link {
   background: none;
   border: none;
