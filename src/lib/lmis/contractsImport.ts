@@ -9,9 +9,6 @@
 export const LMIS_CONTRACTS_SOURCE = "ethiopian_lmis_contracts" as const;
 export const LMIS_CONTRACTS_FORMAT_VERSION = 1 as const;
 export type LmisImportSourceMode = "contracts_table" | "applicant_detail";
-/** Ephemeral browser handoff transport keys for extension -> web app delivery (no persistent storage). */
-export const LMIS_EXTENSION_HANDOFF_STORAGE_KEY = "lmis_extension_import_handoff_v1";
-export const LMIS_EXTENSION_HANDOFF_EVENT = "LMIS_EXTENSION_IMPORT_PACKAGE";
 /** The server refuses a call with more records than this. */
 export const LMIS_IMPORT_MAX_RECORDS = 1000;
 

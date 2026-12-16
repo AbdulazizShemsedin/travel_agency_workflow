@@ -32,6 +32,9 @@ function resolvePushUrl(payload) {
   if (type.includes("cv_contract") || type.includes("cv_to_contract") || type.includes("cv_30") || type.includes("contract_followup")) {
     return "/workspaces?tab=follow_up";
   }
+  if (type.includes("lmis_status") || type.includes("lmis_import") || type.includes("lmis_issued") || type.includes("lmis_rejected") || type.includes("lmis")) {
+    return "/applicants?tab=follow_up";
+  }
   if (type.includes("passport_expiry") || type.includes("contract_end") || (type.includes("passport") && combined.includes("expir"))) {
     return "/notifications";
   }

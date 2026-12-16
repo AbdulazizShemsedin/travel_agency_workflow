@@ -1,8 +1,14 @@
 "use client";
 
 import * as React from "react";
+import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { dispatchLmisStatusToasts } from "@/components/notifications/LmisImportNotificationWatcher";
+import {
+  buildLmisStatusToastPayloads,
+  extractLmisStatusChangesFromReport,
+} from "@/lib/notifications/lmisStatusNotifications";
 import {
   FileCheck2,
   ClipboardPaste,
@@ -51,6 +57,7 @@ interface LmisBulkImportModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialTab?: "import" | "history";
+  initialExpandedImport?: string | null;
   initialPackageText?: string | null;
   onInitialPackageConsumed?: () => void;
   onImportCompleted?: () => void;
@@ -188,7 +195,9 @@ function ResultRows({ rows }: { rows: V2LmisImportRow[] }) {
               {group.map((r) => {
                 const prevLaborId = (r.previous_labor_id || r.old_labor_id || "").trim();
                 const hasLaborIdReplacement = Boolean(
-                  prevLaborId && r.labor_id && prevLaborId !== r.labor_id
+                  (r.labor_id_replaced || (prevLaborId && r.labor_id && prevLaborId !== r.labor_id)) &&
+                    prevLaborId &&
+                    r.labor_id
                 );
                 return (
                 <tr key={r.line}>
@@ -215,7 +224,17 @@ function ResultRows({ rows }: { rows: V2LmisImportRow[] }) {
                   <td className="py-1.5 px-2.5 max-w-xs text-slate-600 dark:text-zinc-300">
                     {hasLaborIdReplacement && (
                       <span className="block font-medium text-emerald-700 dark:text-emerald-300">
-                        Labor ID updated from {prevLaborId} to {r.labor_id}.
+                        Labor ID corrected: {prevLaborId} → {r.labor_id}
+                      </span>
+                    )}
+                    {r.labor_id_conflict && r.result !== "labor_id_conflict" && (
+                      <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 font-semibold text-[10px]">
+                        Labor ID conflict
+                      </span>
+                    )}
+                    {r.result === "changed" && r.already_issued && !r.issued_now && (
+                      <span className="block text-sky-700 dark:text-sky-300 text-[10.5px]">
+                        Already Issued (step status unchanged)
                       </span>
                     )}
                     {r.reason ||
@@ -262,12 +281,16 @@ export function LmisBulkImportModal({
   open,
   onOpenChange,
   initialTab = "import",
+  initialExpandedImport = null,
   initialPackageText = null,
   onInitialPackageConsumed,
   onImportCompleted,
 }: LmisBulkImportModalProps) {
+  const router = useRouter();
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = React.useState<"import" | "report" | "history">(initialTab);
+  const [activeTab, setActiveTab] = React.useState<"import" | "report" | "history">(
+    initialExpandedImport ? "history" : initialTab
+  );
   const [pasted, setPasted] = React.useState<ParsedLmisContractsInput | null>(null);
   const [pasteError, setPasteError] = React.useState<string | null>(null);
   // Kept strictly in component memory until user confirms or cancels so confirmation replays the identical batch.
@@ -279,13 +302,16 @@ export function LmisBulkImportModal({
   const [reportResult, setReportResult] = React.useState<V2LmisReportImport | null>(null);
   const [reportError, setReportError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState<"preview" | "import" | null>(null);
-  const [expandedImport, setExpandedImport] = React.useState<string | null>(null);
+  const [expandedImport, setExpandedImport] = React.useState<string | null>(initialExpandedImport);
 
   React.useEffect(() => {
     if (open) {
-      setActiveTab(initialTab);
+      setActiveTab(initialExpandedImport ? "history" : initialTab);
+      if (initialExpandedImport) {
+        setExpandedImport(initialExpandedImport);
+      }
     }
-  }, [open, initialTab]);
+  }, [open, initialTab, initialExpandedImport]);
 
   const historyQuery = useQuery({
     queryKey: ["v2_lmis_imports"],
@@ -322,15 +348,6 @@ export function LmisBulkImportModal({
       setImportResult(res);
       if (res.replayed) {
         toast.info("This batch was already imported. Nothing was changed.");
-      } else {
-        const updatedCount =
-          (res.summary.changed ?? 0) +
-          (res.summary.updated ?? 0) +
-          (res.summary.labor_id_replaced ?? 0);
-        const alreadyCount = (res.summary.already_changed ?? 0) + (res.summary.already_issued ?? 0);
-        toast.success("LMIS import completed", {
-          description: res.message || `${updatedCount} updated, ${alreadyCount} already Issued, ${res.summary.not_found ?? 0} not found.`,
-        });
       }
       await Promise.all(
         [
@@ -409,9 +426,13 @@ export function LmisBulkImportModal({
         setReportResult(null);
       } else {
         setReportResult(res);
-        toast.success("LMIS status report applied", {
-          description: `${res.summary.changed} changed, ${res.summary.unchanged} unchanged, ${res.summary.issued_in_lmis} issued in LMIS.`,
-        });
+        const reportTransitions = extractLmisStatusChangesFromReport(res, `report-${Date.now()}`);
+        if (reportTransitions.length > 0) {
+          dispatchLmisStatusToasts(
+            buildLmisStatusToastPayloads(reportTransitions),
+            (href) => router.push(href)
+          );
+        }
         await Promise.all(
           [
             "operational_workspace_v2",

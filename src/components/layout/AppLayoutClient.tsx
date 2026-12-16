@@ -4,6 +4,7 @@ import * as React from "react";
 import { usePathname } from "next/navigation";
 import { AppSidebar } from "@/components/layout/AppSidebar";
 import { AppNavbar } from "@/components/layout/AppNavbar";
+import { LmisImportNotificationWatcher } from "@/components/notifications/LmisImportNotificationWatcher";
 import { useAuth } from "@/components/providers/AuthProvider";
 
 interface AppLayoutClientProps {
@@ -114,6 +115,7 @@ export function AppLayoutClient({ children }: AppLayoutClientProps) {
         <main className="flex-1 min-h-0 min-w-0 w-full max-w-full overflow-y-auto p-2.5 sm:p-3 lg:p-3 xl:p-3.5 2xl:p-4 animate-in fade-in duration-150">
           {children}
         </main>
+        <LmisImportNotificationWatcher />
       </div>
     </div>
   );

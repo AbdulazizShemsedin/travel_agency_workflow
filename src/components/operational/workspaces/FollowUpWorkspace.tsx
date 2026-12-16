@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -27,8 +27,6 @@ import { LmisBulkImportModal } from "../LmisBulkImportModal";
 import {
   formatReadOnlyLmisStatus,
   formatReadOnlyLaborId,
-  LMIS_EXTENSION_HANDOFF_EVENT,
-  LMIS_EXTENSION_HANDOFF_STORAGE_KEY,
 } from "@/lib/lmis/contractsImport";
 import { OperationalColumn, WorkspaceApplicantRow } from "@/types/workspace";
 import { OperationalTable } from "../OperationalTable";
@@ -850,43 +848,16 @@ export function FollowUpWorkspace({
   }
 
   const [stageModalState, setStageModalState] = React.useState<StageModalState | null>(null);
+  const searchParams = useSearchParams();
+  const lmisImportParam = searchParams?.get("lmis_import");
+  const canOpenLmisHistory = isFollowUpOperator || can("editLms") || can("viewClearances");
   const [bulkLmisImportOpen, setBulkLmisImportOpen] = React.useState(false);
-  const [extensionPackageText, setExtensionPackageText] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    if (typeof window === "undefined") return;
-
-    const consumeExtensionHandoff = (explicitPayload?: string) => {
-      let payload = explicitPayload || "";
-      if (!payload) {
-        try {
-          payload = window.sessionStorage.getItem(LMIS_EXTENSION_HANDOFF_STORAGE_KEY) || "";
-        } catch {
-          payload = "";
-        }
-      }
-      if (!payload) return;
-      try {
-        window.sessionStorage.removeItem(LMIS_EXTENSION_HANDOFF_STORAGE_KEY);
-      } catch {
-        // Ignore storage cleanup errors
-      }
-      setExtensionPackageText(payload);
+    if (lmisImportParam && canOpenLmisHistory) {
       setBulkLmisImportOpen(true);
-    };
-
-    consumeExtensionHandoff();
-
-    const onHandoffEvent = (event: Event) => {
-      const detail = (event as CustomEvent<string>).detail;
-      consumeExtensionHandoff(typeof detail === "string" ? detail : undefined);
-    };
-
-    window.addEventListener(LMIS_EXTENSION_HANDOFF_EVENT, onHandoffEvent);
-    return () => {
-      window.removeEventListener(LMIS_EXTENSION_HANDOFF_EVENT, onHandoffEvent);
-    };
-  }, []);
+    }
+  }, [lmisImportParam, canOpenLmisHistory]);
   const [isSubmittingStageAction, setIsSubmittingStageAction] = React.useState(false);
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
 
@@ -2213,16 +2184,12 @@ export function FollowUpWorkspace({
       {/* LEVEL 1: Compact Main Follow-up Table */}
       <LmisBulkImportModal
         open={bulkLmisImportOpen}
-        onOpenChange={(open) => {
-          setBulkLmisImportOpen(open);
-          if (!open && extensionPackageText) {
-            setExtensionPackageText(null);
-          }
-        }}
-        initialPackageText={extensionPackageText}
-        onInitialPackageConsumed={() => setExtensionPackageText(null)}
+        onOpenChange={setBulkLmisImportOpen}
+        initialTab={lmisImportParam ? "history" : "import"}
+        initialExpandedImport={
+          lmisImportParam && lmisImportParam !== "history" ? lmisImportParam : null
+        }
         onImportCompleted={() => {
-          setExtensionPackageText(null);
           onRefresh?.();
         }}
       />

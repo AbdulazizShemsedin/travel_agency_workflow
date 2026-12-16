@@ -22,6 +22,18 @@ import {
   validateReminderDays,
 } from "../src/lib/api/v2/settings";
 import {
+  buildLmisStatusToastPayloads,
+  extractLmisStatusChangesFromImport,
+  extractLmisStatusChangesFromReport,
+  importSummaryMayHaveStatusChanges,
+  resetLmisWatcherSession,
+  selectNewImportsToInspect,
+} from "../src/lib/notifications/lmisStatusNotifications";
+import {
+  classifyNotificationPriority,
+  resolveNotificationTarget,
+} from "../src/lib/notifications/presentation";
+import {
   isAuthorizedPortalDomain,
   extractPortalHostname,
   buildOriginPermissionPattern,
@@ -39,7 +51,6 @@ import { scanPageForLmisReport } from "../lmis-contracts-extension/src/lib/statu
 import {
   buildUnifiedContractsPackage,
   buildUnifiedDetailPackage,
-  sendPackageToAgencyImportPage,
   submitLmisContractsImport,
   submitLmisReportImport,
 } from "../lmis-contracts-extension/src/lib/agencyClient";
@@ -614,6 +625,10 @@ describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
 
     assert.equal(bulkModalSrc.includes("never overwrites a different one"), false);
     assert.ok(bulkModalSrc.includes("labor_id_replaced"));
+    assert.ok(bulkModalSrc.includes("Labor ID corrected"));
+    assert.ok(bulkModalSrc.includes("labor_id_conflict"));
+    assert.ok(bulkModalSrc.includes("issued_now"));
+    assert.ok(bulkModalSrc.includes("already_issued"));
     assert.ok(bulkModalSrc.includes("\"applicant\""));
     assert.ok(bulkModalSrc.includes("\"v2_clearance_queue\""));
 
@@ -998,35 +1013,31 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
     }
   });
 
-  test("tab handoff blocks non-completed Mode B packages and dry_run -> confirm preserves identical batch records", async () => {
-    const pendingScan = scanPageForApplicantDetail(
-      buildApplicantDetailMockDoc({
-        issuedMode: "pending",
-        includePassport: true,
-        includeExplicitLaborId: true,
-      })
+  test("extension submits directly to clearance.write?op=import_lmis_contracts without tab/sessionStorage transport, and dry_run -> confirm preserves identical batch records", async () => {
+    const extRoot = path.resolve(process.cwd(), "lmis-contracts-extension", "src");
+    const popupSrc = fs.readFileSync(path.join(extRoot, "popup", "popup.ts"), "utf8");
+    const clientSrc = fs.readFileSync(path.join(extRoot, "lib", "agencyClient.ts"), "utf8");
+    const workerSrc = fs.readFileSync(path.join(extRoot, "background", "collectorWorker.ts"), "utf8");
+    const followUpSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src", "components", "operational", "workspaces", "FollowUpWorkspace.tsx"),
+      "utf8"
     );
-    const pendingPkg = buildUnifiedDetailPackage({
-      sourceHost: "lmis.gov.et",
-      scan: pendingScan,
-    });
 
-    const blockedTransfer = await sendPackageToAgencyImportPage({
-      session: {
-        agencyOrigin: "https://travel-agency-workflow-c9cp.vercel.app",
-        user: { email: "lmis@agency.com", fullName: "LMIS Officer", roles: ["LMIS Officer"] },
-      },
-      pkg: pendingPkg,
-    });
-    assert.equal(blockedTransfer.ok, false);
+    assert.equal(popupSrc.includes("sessionStorage"), false);
+    assert.equal(clientSrc.includes("OPEN_AND_DELIVER_LMIS_IMPORT"), false);
+    assert.equal(clientSrc.includes("sendPackageToAgencyImportPage"), false);
+    assert.equal(workerSrc.includes("sessionStorage"), false);
+    assert.equal(workerSrc.includes("OPEN_AND_DELIVER_LMIS_IMPORT"), false);
+    assert.equal(followUpSrc.includes("LMIS_EXTENSION_HANDOFF"), false);
+    assert.equal(followUpSrc.includes("sessionStorage"), false);
 
-    // Dry-run preview followed by confirmation uses import_lmis_contracts identically without persistent draft ops
+    // Dry-run preview followed by confirmation uses import_lmis_contracts identically without persistent draft ops or tab delivery
     const calls: Array<{ url: string; body: any }> = [];
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (url: any, init?: any) => {
       const body = init?.body ? JSON.parse(init.body) : undefined;
       if (String(url).includes("clearance")) calls.push({ url: String(url), body });
-      const message = body?.op
+      const message = body?.batch_id
         ? {
             import: body?.dry_run ? null : "LMI-99",
             batch_id: body.batch_id,
@@ -1043,6 +1054,31 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
     }) as typeof fetch;
 
     try {
+      const pkg = buildUnifiedContractsPackage({
+        sourceHost: "lmis.gov.et",
+        sourceUrl: "https://lmis.gov.et/contracts",
+        mappingMode: "auto",
+        records: [
+          {
+            line: 1,
+            labor_name: "SELAMAWIT BEKELE WORKU",
+            labor_id: "EF14009876",
+            job_position: "House Maid",
+            passport_no: "EQ7788990",
+            return_status: "",
+          },
+        ],
+      });
+      const session = {
+        agencyOrigin: "https://travel-agency-workflow-c9cp.vercel.app",
+        user: { email: "lmis@agency.com", fullName: "LMIS Officer", roles: ["LMIS Officer"] },
+      };
+
+      const dryRes = await submitLmisContractsImport({ session, pkg, dryRun: true });
+      assert.equal(dryRes.ok, true);
+      const confirmRes = await submitLmisContractsImport({ session, pkg, dryRun: false });
+      assert.equal(confirmRes.ok, true);
+
       const batchId = "lmis-test-batch-1";
       await importLmisContractsV2({
         batchId,
@@ -1076,12 +1112,16 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
       globalThis.fetch = originalFetch;
     }
 
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 4);
     assert.equal(calls[0].body.dry_run, 1);
     assert.equal("dry_run" in calls[1].body, false);
-    assert.equal("source_mode" in calls[0].body, false);
+    assert.equal(calls[0].body.batch_id, calls[1].body.batch_id);
     assert.deepEqual(calls[0].body.records, calls[1].body.records);
-    assert.equal(calls[0].body.records[0].issued_date, "2026-12-10");
+    assert.equal(calls[2].body.dry_run, 1);
+    assert.equal("dry_run" in calls[3].body, false);
+    assert.equal("source_mode" in calls[2].body, false);
+    assert.deepEqual(calls[2].body.records, calls[3].body.records);
+    assert.equal(calls[2].body.records[0].issued_date, "2026-12-10");
   });
 
   test("scanPageForLmisReport, extension direct import_lmis_contracts / import_lmis_report, list_lmis_checks, set_lmis_issue_date, and centralized reminders conform to backend spec", async () => {
@@ -1310,5 +1350,254 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
       (c) => c.url.includes("update_reminder_settings") || c.body?.op === "update_reminder_settings"
     );
     assert.equal(reminderCalls.length, 1);
+  });
+});
+
+describe("Automatic LMIS status-change notifications", () => {
+  test("Acceptance 1-7: emits toasts only for real status changes, excludes dry-run/unchanged/replayed/Labor-ID-only/initial history, and groups bulk batches", () => {
+    resetLmisWatcherSession("lmis@agency.com");
+
+    // 7. Opening frontend after imports already exist does NOT replay historical imports
+    const initialHistory = [
+      {
+        name: "LMI-0001",
+        batch_id: "b-old-1",
+        extracted_at: "2026-12-15T10:00:00Z",
+        imported_by: "lmis@agency.com",
+        imported_on: "2026-12-15 10:01:00",
+        total: 1,
+        summary: { total: 1, changed: 1 },
+      },
+    ];
+    assert.deepEqual(selectNewImportsToInspect(initialHistory, "lmis@agency.com"), []);
+
+    // Subsequent poll returning only LMI-0001 does not inspect or re-toast
+    assert.deepEqual(selectNewImportsToInspect(initialHistory, "lmis@agency.com"), []);
+
+    // New import with 0 status changes (unchanged / Labor-ID-only) skips get_lmis_import completely
+    const laborIdOnlyListItem = {
+      name: "LMI-0002",
+      batch_id: "b-labor-only",
+      extracted_at: null,
+      imported_by: "lmis@agency.com",
+      imported_on: "2026-12-16 10:05:00",
+      total: 2,
+      summary: { total: 2, changed: 0, already_issued: 1, labor_id_replaced: 1 },
+    };
+    assert.equal(importSummaryMayHaveStatusChanges(laborIdOnlyListItem), false);
+    assert.deepEqual(
+      selectNewImportsToInspect([laborIdOnlyListItem, ...initialHistory], "lmis@agency.com"),
+      []
+    );
+
+    // 1. Committed Contracts import with 1 real status change -> 1 individual toast with identity, transition, source & applicant link
+    const singleNewItem = {
+      name: "LMI-0003",
+      batch_id: "b-single-3",
+      extracted_at: null,
+      imported_by: "lmis@agency.com",
+      imported_on: "2026-12-16 10:10:00",
+      total: 3,
+      summary: { total: 3, changed: 2, already_issued: 0, not_found: 1 },
+    };
+    const toInspect = selectNewImportsToInspect(
+      [singleNewItem, laborIdOnlyListItem, ...initialHistory],
+      "lmis@agency.com"
+    );
+    assert.deepEqual(
+      toInspect.map((i) => i.name),
+      ["LMI-0003"]
+    );
+
+    // 4. Polling the same LMI-0003 again produces no duplicate inspect/toast
+    assert.deepEqual(
+      selectNewImportsToInspect([singleNewItem, laborIdOnlyListItem, ...initialHistory], "lmis@agency.com"),
+      []
+    );
+
+    const singleDetail = {
+      import: "LMI-0003",
+      batch_id: "b-single-3",
+      extracted_at: null,
+      imported_by: "lmis@agency.com",
+      imported_on: "2026-12-16 10:10:00",
+      dry_run: false,
+      replayed: false,
+      complete: true,
+      message: null,
+      summary: { total: 3, changed: 2, not_found: 1 },
+      rows: [
+        {
+          line: 1,
+          passport_number: "EQ1991143",
+          labor_name: "BUSSER FOZIYA AMAN",
+          labor_id: "EF12121212",
+          job_position: "House Maid",
+          result: "changed" as const,
+          reason: "Marked Issued",
+          warnings: [],
+          applicant: "APP-00012",
+          full_name: "BUSSER FOZIYA AMAN",
+          placement: "PLM-00012",
+          clearance_step: "CLR-00012",
+          previous_status: "In Progress",
+          lmis_status: "Issued",
+          issued_now: true,
+        },
+        // 6. Labor ID correction alone (even if result === "changed" with already_issued: true, issued_now: false) -> excluded!
+        {
+          line: 2,
+          passport_number: "EP7184843",
+          labor_name: "BEGONET PAULOS BEYENE",
+          labor_id: "EP7184843",
+          previous_labor_id: "EF3433344",
+          labor_id_replaced: true,
+          already_issued: true,
+          issued_now: false,
+          job_position: "House Maid",
+          result: "changed" as const,
+          reason: "Updated Labor ID only",
+          warnings: [],
+          applicant: "APP-00015",
+          full_name: "BEGONET PAULOS BEYENE",
+          placement: "PLM-00015",
+          clearance_step: "CLR-00015",
+          previous_status: "Issued",
+          lmis_status: "Issued",
+        },
+        {
+          line: 3,
+          passport_number: "E9999999",
+          labor_name: "MISSING WORKER",
+          labor_id: "EF000",
+          job_position: "Cook",
+          result: "not_found" as const,
+          reason: "No applicant match",
+          warnings: [],
+          applicant: null,
+          full_name: null,
+          placement: null,
+          clearance_step: null,
+          previous_status: null,
+        },
+      ],
+    };
+
+    const singleTransitions = extractLmisStatusChangesFromImport(singleDetail);
+    assert.equal(singleTransitions.length, 1);
+    assert.equal(singleTransitions[0].applicantName, "BUSSER FOZIYA AMAN");
+    assert.equal(singleTransitions[0].passportNumber, "EQ1991143");
+    assert.equal(singleTransitions[0].previousStatus, "In Progress");
+    assert.equal(singleTransitions[0].newStatus, "Issued");
+    assert.equal(singleTransitions[0].sourceLabel, "LMIS Contracts");
+
+    const singleToasts = buildLmisStatusToastPayloads(singleTransitions);
+    assert.equal(singleToasts.length, 1);
+    assert.equal(singleToasts[0].title, "LMIS Contracts: In Progress → Issued");
+    assert.equal(singleToasts[0].description, "BUSSER FOZIYA AMAN (EQ1991143) — In Progress → Issued");
+    assert.equal(singleToasts[0].actionHref, "/applicants/APP-00012/follow-up");
+
+    // 3 & 4. Dry-run and replayed imports produce ZERO transitions
+    assert.deepEqual(extractLmisStatusChangesFromImport({ ...singleDetail, dry_run: true }), []);
+    assert.deepEqual(extractLmisStatusChangesFromImport({ ...singleDetail, replayed: true }), []);
+
+    // 2 & 6. Unchanged report rows & updated_fields=["labor_id"] produce ZERO transitions
+    const unchangedReport = extractLmisStatusChangesFromReport({
+      dry_run: false,
+      format: "table",
+      unmapped_columns: [],
+      summary: { rows: 2, changed: 0, unchanged: 1, not_found: 1, issued_in_lmis: 0, needs_attention: 0 },
+      rows: [
+        {
+          line: 1,
+          passport_number: "EQ1991143",
+          full_name: "BUSSER FOZIYA AMAN",
+          previous_lmis_status: "In Progress",
+          lmis_status: "In Progress",
+          result: "unchanged",
+        },
+        {
+          line: 2,
+          passport_number: "E0000001",
+          result: "not_found",
+        },
+      ],
+    });
+    assert.deepEqual(unchangedReport, []);
+
+    const laborFieldOnly = extractLmisStatusChangesFromImport({
+      ...singleDetail,
+      rows: [
+        {
+          ...singleDetail.rows[0],
+          issued_now: undefined,
+          updated_fields: ["labor_id"],
+          previous_status: "Pending",
+          lmis_status: undefined,
+        },
+      ],
+    });
+    assert.deepEqual(laborFieldOnly, []);
+
+    // Report transitions (Pending -> In Progress, In Progress -> Rejected) produce warning/success toasts
+    const reportTransitions = extractLmisStatusChangesFromReport({
+      dry_run: false,
+      format: "table",
+      unmapped_columns: [],
+      summary: { rows: 2, changed: 2, unchanged: 0, not_found: 0, issued_in_lmis: 0, needs_attention: 0 },
+      rows: [
+        {
+          line: 1,
+          passport_number: "EQ1111111",
+          full_name: "HANA TESFAYE",
+          applicant: "APP-00021",
+          previous_lmis_status: "Pending",
+          lmis_status: "In Progress",
+          result: "changed",
+        },
+        {
+          line: 2,
+          passport_number: "EQ2222222",
+          full_name: "MERON ALEMU",
+          applicant: "APP-00022",
+          previous_lmis_status: "In Progress",
+          lmis_status: "Rejected",
+          result: "changed",
+        },
+      ],
+    });
+    assert.equal(reportTransitions.length, 2);
+    const reportToasts = buildLmisStatusToastPayloads(reportTransitions);
+    assert.equal(reportToasts[0].title, "LMIS Status Report: Pending → In Progress");
+    assert.equal(reportToasts[1].variant, "warning");
+    assert.equal(reportToasts[1].title, "LMIS Status Report: In Progress → Rejected");
+
+    // 5. Multiple changed applicants (3+) in one batch are grouped into one summary toast with import deep link
+    const bulkTransitions = extractLmisStatusChangesFromImport({
+      ...singleDetail,
+      import: "LMI-0004",
+      rows: [1, 2, 3, 4].map((idx) => ({
+        ...singleDetail.rows[0],
+        line: idx,
+        applicant: `APP-0003${idx}`,
+        full_name: `APPLICANT ${idx}`,
+        passport_number: `EQ00000${idx}`,
+      })),
+    });
+    const groupedToasts = buildLmisStatusToastPayloads(bulkTransitions);
+    assert.equal(groupedToasts.length, 1);
+    assert.equal(groupedToasts[0].title, "4 applicants updated • LMIS Contracts");
+    assert.ok(groupedToasts[0].description.includes("+1 more"));
+    assert.equal(groupedToasts[0].actionHref, "/applicants?tab=follow_up&lmis_import=LMI-0004");
+
+    // Live-alert / Web Push LMIS classification & routing
+    const liveLmisPrio = classifyNotificationPriority({
+      type: "lmis_status_changed",
+      title: "LMIS Status Updated",
+    });
+    assert.equal(liveLmisPrio.shouldToast, true);
+    assert.equal(liveLmisPrio.label, "LMIS Update");
+    const liveLmisTarget = resolveNotificationTarget({ type: "lmis_status_changed" });
+    assert.equal(liveLmisTarget.href, "/applicants?tab=follow_up");
   });
 });

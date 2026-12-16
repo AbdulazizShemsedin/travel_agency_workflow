@@ -197,6 +197,21 @@ export function classifyNotificationPriority(
     };
   }
 
+  if (
+    type.includes("lmis_status") ||
+    type.includes("lmis_import") ||
+    type.includes("lmis_issued") ||
+    type.includes("lmis_rejected")
+  ) {
+    return {
+      rank: 4,
+      key: "high_deadline",
+      label: "LMIS Update",
+      toastVariant: type.includes("reject") || severity === "urgent" ? "warning" : "info",
+      shouldToast: true,
+    };
+  }
+
   if (type.includes("contract_end") || severity === "warning" || backendPriority === "normal") {
     return {
       rank: 5,
@@ -378,6 +393,14 @@ export function resolveNotificationTarget(
       href: hasSpecificRecordUrl ? rawUrl! : "/workspaces?tab=lms",
       label: "Open Clearance Step",
       category: "appointment",
+    };
+  }
+
+  if (type.includes("lmis")) {
+    return {
+      href: hasSpecificRecordUrl ? rawUrl! : "/applicants?tab=follow_up",
+      label: "Open Follow-up",
+      category: "general",
     };
   }
 

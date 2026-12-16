@@ -110,7 +110,6 @@ const backendResultRows = document.getElementById("backend-result-rows") as HTML
 const btnSendToSystem = document.getElementById("btn-send-to-system") as HTMLButtonElement;
 const btnConfirmImport = document.getElementById("btn-confirm-import") as HTMLButtonElement;
 const btnCopyFallback = document.getElementById("btn-copy-fallback") as HTMLButtonElement;
-const linkOpenReview = document.getElementById("link-open-review") as HTMLAnchorElement;
 
 type FrameCandidate = ContractGridCandidate & { frameId: number };
 
@@ -301,26 +300,34 @@ function renderContractsBackendResult(res: ContractsImportResponse) {
 
   clearElement(backendResultCounts);
   const updatedCount = (res.summary.changed ?? 0) + (res.summary.updated ?? 0);
-  const replacedCount = res.summary.labor_id_replaced ?? 0;
+  const rowReplacedCount = res.rows.filter(
+    (r) =>
+      r.labor_id_replaced ||
+      Boolean(
+        (r.previous_labor_id || r.old_labor_id) &&
+          r.labor_id &&
+          String(r.previous_labor_id || r.old_labor_id).trim() !== r.labor_id
+      )
+  ).length;
+  const replacedCount = res.summary.labor_id_replaced ?? rowReplacedCount;
+  const conflictCount =
+    res.summary.labor_id_conflict ??
+    res.rows.filter((r) => r.labor_id_conflict || r.result === "labor_id_conflict").length;
   const alreadyCount = (res.summary.already_changed ?? 0) + (res.summary.already_issued ?? 0);
   const reviewCount = (res.summary.needs_attention ?? 0) + (res.summary.needs_review ?? 0);
 
   const chipTexts: string[] = [
-    `${res.dry_run ? "Ready to update" : "Updated"}: ${updatedCount}`,
+    `${res.dry_run ? "Ready to update" : "Changed"}: ${updatedCount}`,
     ...(replacedCount > 0
-      ? [`${res.dry_run ? "Labor ID to replace" : "Labor ID replaced"}: ${replacedCount}`]
+      ? [`${res.dry_run ? "Labor ID to replace" : "Labor ID corrected"}: ${replacedCount}`]
       : []),
     `Already Issued: ${alreadyCount}`,
     `Not found: ${res.summary.not_found ?? 0}`,
     ...((res.summary.ambiguous ?? 0) > 0 ? [`Ambiguous: ${res.summary.ambiguous}`] : []),
-    ...((res.summary.labor_id_conflict ?? 0) > 0
-      ? [`Labor ID conflict: ${res.summary.labor_id_conflict}`]
-      : []),
+    ...(conflictCount > 0 ? [`Labor ID conflict: ${conflictCount}`] : []),
     ...((res.summary.invalid ?? 0) > 0 ? [`Invalid: ${res.summary.invalid}`] : []),
     ...((res.summary.failed ?? 0) > 0 ? [`Failed: ${res.summary.failed}`] : []),
-    ...(reviewCount > 0 || (replacedCount === 0 && (res.summary.labor_id_conflict ?? 0) === 0)
-      ? [`Needs attention: ${reviewCount}`]
-      : []),
+    `Needs attention: ${reviewCount}`,
   ];
   chipTexts.forEach((txt) => {
     const span = document.createElement("span");
@@ -341,14 +348,22 @@ function renderContractsBackendResult(res: ContractsImportResponse) {
     const item = document.createElement("div");
     item.className = "backend-row-item";
     const summaryLine = document.createElement("div");
-    summaryLine.textContent = `#${r.line} ${r.passport_number || "—"} • ${r.full_name || r.labor_name || "—"} — ${formatContractResultLabel(r.result, res.dry_run)}`;
+    const rowLabel =
+      r.labor_id_conflict
+        ? "Labor ID conflict"
+        : r.result === "changed" && r.already_issued && !r.issued_now
+        ? res.dry_run
+          ? "Already Issued (will correct Labor ID)"
+          : "Already Issued — Labor ID corrected"
+        : formatContractResultLabel(r.result, res.dry_run);
+    summaryLine.textContent = `#${r.line} ${r.passport_number || "—"} • ${r.full_name || r.labor_name || "—"} — ${rowLabel}`;
     item.appendChild(summaryLine);
     const prevLaborId = String(r.previous_labor_id || r.old_labor_id || "").trim();
-    if (prevLaborId && r.labor_id && prevLaborId !== r.labor_id) {
+    if ((r.labor_id_replaced || (prevLaborId && r.labor_id && prevLaborId !== r.labor_id)) && prevLaborId && r.labor_id) {
       const replaceEl = document.createElement("div");
       replaceEl.textContent = res.dry_run
-        ? `Will update Labor ID from ${prevLaborId} to ${r.labor_id}.`
-        : `Labor ID updated from ${prevLaborId} to ${r.labor_id}.`;
+        ? `Will update Labor ID: ${prevLaborId} → ${r.labor_id}`
+        : `Labor ID corrected: ${prevLaborId} → ${r.labor_id}`;
       item.appendChild(replaceEl);
     }
     if (r.reason) {
@@ -410,7 +425,14 @@ function renderStatusReportBackendResult(res: ReportImportResponse) {
     line1.textContent = `#${r.line} ${r.passport_number || "—"} • ${r.full_name || r.name || "—"} — ${formatReportResultLabel(r.result)} (${checkText})`;
     item.appendChild(line1);
     const line2 = document.createElement("div");
-    line2.textContent = `LMIS: ${r.lmis_status || r.report_status || "—"}${r.reason ? ` — ${r.reason}` : ""}`;
+    const nextLmisStatus = r.lmis_status || r.report_status || "—";
+    const statusText =
+      r.previous_lmis_status &&
+      r.lmis_status &&
+      r.previous_lmis_status.trim().toLowerCase() !== r.lmis_status.trim().toLowerCase()
+        ? `${r.previous_lmis_status} → ${nextLmisStatus}`
+        : nextLmisStatus;
+    line2.textContent = `LMIS: ${statusText}${r.reason ? ` — ${r.reason}` : ""}`;
     item.appendChild(line2);
     if (r.source_text) {
       const src = document.createElement("div");
@@ -445,7 +467,6 @@ function renderModeAPreview() {
   previewSection.style.display = "flex";
   previewDetailWrap.style.display = "none";
   previewTableWrap.style.display = "block";
-  linkOpenReview.style.display = "none";
 
   let valid = 0;
   let incomplete = 0;
@@ -500,7 +521,6 @@ function renderModeBPreview(scan: ApplicantDetailScanResult) {
   previewSection.style.display = "flex";
   previewTableWrap.style.display = "none";
   previewDetailWrap.style.display = "grid";
-  linkOpenReview.style.display = "none";
 
   previewModeBadge.textContent = "APPLICANT DETAIL";
   const stateLabel =
@@ -568,7 +588,6 @@ function renderStatusReportPreview(reportScan: LmisReportScanResult) {
   previewSection.style.display = "flex";
   previewTableWrap.style.display = "none";
   previewDetailWrap.style.display = "grid";
-  linkOpenReview.style.display = "none";
 
   previewModeBadge.textContent = "STATUS REPORT";
   previewCounts.textContent = reportScan.hasReportTable
@@ -1109,14 +1128,47 @@ async function executeBackendImport(dryRun: boolean) {
       }
 
       renderContractsBackendResult(res.data);
-      if (dryRun) {
+      if (dryRun && !res.data.replayed) {
         hasDryRunPreview = true;
         btnConfirmImport.style.display = "block";
         showStatus("success", "Contracts preview ready", "Review the summary below, then click Confirm & Apply Import.");
+      } else if (res.data.replayed) {
+        btnConfirmImport.style.display = "none";
+        hasDryRunPreview = false;
+        showStatus("success", "Batch already imported", res.data.message || "This batch was already imported. The existing result is shown below.");
       } else {
         btnConfirmImport.style.display = "none";
         hasDryRunPreview = false;
-        showStatus("success", "Contracts import completed", res.data.message || "Contracts have been imported.");
+        const statusChangeCount = res.data.rows.filter(
+          (r) =>
+            r.issued_now === true ||
+            ((r.result === "changed" || r.result === "updated") &&
+              r.issued_now !== false &&
+              !(r.already_issued && !r.issued_now) &&
+              !r.labor_id_replaced)
+        ).length;
+        const alreadyCount =
+          (res.data.summary.already_changed ?? 0) + (res.data.summary.already_issued ?? 0);
+        const notFoundCount = res.data.summary.not_found ?? 0;
+        const issueCount =
+          (res.data.summary.needs_attention ?? 0) +
+          (res.data.summary.needs_review ?? 0) +
+          (res.data.summary.labor_id_conflict ?? 0) +
+          (res.data.summary.failed ?? 0) +
+          (res.data.summary.invalid ?? 0);
+        const summaryParts = [
+          `${statusChangeCount} status change(s)`,
+          `${alreadyCount} already Issued`,
+          ...(notFoundCount > 0 ? [`${notFoundCount} not found`] : []),
+          ...(issueCount > 0 ? [`${issueCount} need attention`] : []),
+        ];
+        showStatus(
+          "success",
+          issueCount > 0 && statusChangeCount === 0
+            ? "Contracts import finished with attention needed"
+            : "Contracts import succeeded",
+          res.data.message || summaryParts.join(" • ")
+        );
         void notifyOpenAgencyTabsOfImport(authSession.agencyOrigin);
       }
       return;
@@ -1151,7 +1203,15 @@ async function executeBackendImport(dryRun: boolean) {
     } else {
       btnConfirmImport.style.display = "none";
       hasDryRunPreview = false;
-      showStatus("success", "Status report saved", "Applicant check dates and statuses have been updated.");
+      const changed = res.data.summary.changed ?? 0;
+      const unchanged = res.data.summary.unchanged ?? 0;
+      const notFound = res.data.summary.not_found ?? 0;
+      const issuedInLmis = res.data.summary.issued_in_lmis ?? 0;
+      showStatus(
+        "success",
+        "Status report imported",
+        `${changed} status change(s) • ${unchanged} unchanged • ${notFound} not found${issuedInLmis > 0 ? ` • ${issuedInLmis} issued in LMIS` : ""}`
+      );
       void notifyOpenAgencyTabsOfImport(authSession.agencyOrigin);
     }
   } finally {

@@ -1,5 +1,5 @@
 /**
- * Extension -> Travel Agency Backend API Client & Optional Modal Handoff
+ * Extension -> Travel Agency Backend API Client
  *
  * Uses the two official backend LMIS import endpoints directly via the user's
  * browser session cookies + X-Frappe-CSRF-Token:
@@ -73,7 +73,11 @@ export interface ContractsImportRowResult {
   previous_labor_id?: string | null;
   old_labor_id?: string | null;
   labor_id_replaced?: boolean;
+  labor_id_conflict?: boolean;
   updated_fields?: string[];
+  lmis_status?: string | null;
+  issued_now?: boolean;
+  already_issued?: boolean;
   job_position: string;
   result:
     | "changed"
@@ -148,13 +152,6 @@ export interface ApiCallResult<T> {
   ok: boolean;
   statusCode: number;
   data?: T;
-  message: string;
-}
-
-export interface AgencyDeliveryResult {
-  ok: boolean;
-  targetUrl?: string;
-  reusedTab?: boolean;
   message: string;
 }
 
@@ -422,67 +419,4 @@ export async function submitLmisReportImport(params: {
     report: cleanReport,
     ...(params.dryRun ? { dry_run: 1 } : {}),
   });
-}
-
-/**
- * Optional manual handoff: sends an extracted Contracts Table package to the web app's
- * Follow-up Contracts Import modal when the user chooses web review.
- */
-export async function sendPackageToAgencyImportPage(params: {
-  session: ExtensionAuthSession;
-  pkg: UnifiedLmisPackage;
-}): Promise<AgencyDeliveryResult> {
-  const { session, pkg } = params;
-
-  if (!isApprovedAgencyOrigin(session.agencyOrigin)) {
-    return {
-      ok: false,
-      message: "Unapproved Travel Agency System origin.",
-    };
-  }
-  if (pkg.source_mode !== "contracts_table") {
-    return {
-      ok: false,
-      message: "Use Preview Status Report directly for non-Contracts pages.",
-    };
-  }
-  if (pkg.records.length === 0) {
-    return {
-      ok: false,
-      message: "No Contracts records are eligible for transfer.",
-    };
-  }
-
-  const chromeExt = (globalThis as any).chrome;
-  if (!chromeExt?.runtime?.sendMessage) {
-    return {
-      ok: false,
-      message: "Extension messaging unavailable. Use 'Copy for Manual Paste' instead.",
-    };
-  }
-
-  try {
-    const response = (await chromeExt.runtime.sendMessage({
-      type: "OPEN_AND_DELIVER_LMIS_IMPORT",
-      agencyOrigin: session.agencyOrigin,
-      payloadJson: JSON.stringify(pkg),
-    })) as AgencyDeliveryResult | undefined;
-
-    if (!response || !response.ok) {
-      return {
-        ok: false,
-        message:
-          response?.message ||
-          "Could not deliver records to the agency system tab. Use 'Copy for Manual Paste' below.",
-      };
-    }
-
-    return response;
-  } catch {
-    return {
-      ok: false,
-      message:
-        "Could not open or reach the agency system tab. Use 'Copy for Manual Paste' instead.",
-    };
-  }
 }

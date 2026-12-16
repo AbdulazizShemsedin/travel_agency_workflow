@@ -38,7 +38,13 @@ export interface V2LmisImportRow {
   previous_labor_id?: string | null;
   old_labor_id?: string | null;
   labor_id_replaced?: boolean;
+  labor_id_conflict?: boolean;
   updated_fields?: string[];
+  lmis_status?: string | null;
+  previous_lmis_status?: string | null;
+  report_status?: string | null;
+  issued_now?: boolean;
+  already_issued?: boolean;
   job_position: string;
   result: LmisImportResult;
   reason: string;
@@ -50,12 +56,18 @@ export interface V2LmisImportRow {
   previous_status: string | null;
 }
 
-export type V2LmisImportSummary = { total: number } & Partial<Record<LmisImportResult, number>>;
+export type LmisImportHistoryResult = LmisImportResult | "unchanged" | "issued_in_lmis";
+
+export type V2LmisImportSummary = { total?: number; rows?: number } & Partial<
+  Record<LmisImportHistoryResult, number>
+>;
 
 export interface V2LmisImport {
   /** The saved import's name; null for a dry run. */
   import: string | null;
   batch_id: string;
+  source?: string | null;
+  import_type?: string | null;
   extracted_at: string | null;
   imported_by: string;
   imported_on: string;
@@ -72,6 +84,8 @@ export interface V2LmisImport {
 export interface V2LmisImportListItem {
   name: string;
   batch_id: string;
+  source?: string | null;
+  import_type?: string | null;
   extracted_at: string | null;
   imported_by: string;
   imported_on: string;
