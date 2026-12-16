@@ -3,38 +3,67 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
   <title>Ethio-LMIS Contracts Collector</title>
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
   <div class="collector-shell">
+    <!-- Top Branded Header (matches Travel Agency header & icon) -->
     <header class="collector-header">
-      <div class="brand-mark" aria-hidden="true">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-          <path d="M14 2v6h6"/>
-          <path d="m9 15 2 2 4-4"/>
-        </svg>
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 64 64" fill="none">
+            <defs>
+              <linearGradient id="ext-plane-grad" x1="0%" y1="100%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#059669" />
+                <stop offset="100%" stop-color="#14b8a6" />
+              </linearGradient>
+            </defs>
+            <rect width="64" height="64" rx="16" fill="url(#ext-plane-grad)" />
+            <g transform="translate(32, 32) scale(1.4) rotate(-45) translate(-12, -12)">
+              <path
+                d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"
+                fill="none"
+                stroke="#ffffff"
+                stroke-width="2.4"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </g>
+          </svg>
+        </div>
+        <div class="header-titles">
+          <h1>LMIS Contracts</h1>
+          <span id="header-user-sub" class="subtitle">Connecting to Travel Agency…</span>
+        </div>
       </div>
-      <div class="header-titles">
-        <h1>LMIS Contracts</h1>
-        <span class="subtitle">Send records to Travel Agency System</span>
+
+      <div class="header-actions">
+        <select id="agency-origin-select" class="origin-pill" title="Travel Agency System environment" aria-label="Environment">
+          <option value="https://travel-agency-workflow-c9cp.vercel.app">Prod</option>
+          <option value="http://localhost:3000">Local</option>
+        </select>
+        <button
+          type="button"
+          id="btn-logout"
+          class="btn-signout"
+          title="Sign out of your Travel Agency System browser session"
+          style="display: none;"
+        >
+          Sign out
+        </button>
       </div>
-      <select id="agency-origin-select" class="origin-pill" title="Travel Agency System environment">
-        <option value="https://travel-agency-workflow-c9cp.vercel.app">Production</option>
-        <option value="http://localhost:3000">Local Dev</option>
-      </select>
     </header>
 
     <main class="collector-body">
-      <!-- Authentication Section -->
-      <section id="auth-panel" class="panel-card auth-card" aria-live="polite">
+      <!-- Authentication Card (hidden automatically once signed in for clean workspace) -->
+      <section id="auth-panel" class="panel-card auth-card" aria-live="polite" style="display: none;">
         <div class="auth-header-row">
           <div>
-            <div id="auth-badge" class="auth-badge auth-connecting">Connecting to your agency account…</div>
+            <div id="auth-badge" class="auth-badge auth-connecting">Checking session…</div>
             <div id="auth-user-line" class="auth-user-line"></div>
           </div>
-          <button type="button" id="btn-logout" class="btn-link" title="Signs out of your shared Travel Agency System browser session" style="display: none;">Sign out</button>
         </div>
 
         <div id="auth-handoff-row" class="auth-actions-row" style="display: none;">
@@ -66,40 +95,62 @@
         </details>
       </section>
 
-      <!-- Active Scan Status -->
+      <!-- Utility Action Bar (Rescan on left, Copy on right — matches wireframe) -->
+      <div id="utility-bar" class="utility-bar">
+        <div class="utility-left">
+          <button type="button" id="btn-retry" class="btn-utility" title="Rescan current LMIS tab">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+              <path d="M21 3v5h-5" />
+              <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+              <path d="M8 16H3v5" />
+            </svg>
+            <span>Rescan</span>
+          </button>
+          <button type="button" id="btn-next-page" class="btn-utility" style="display: none;" title="Scan and append next table page">
+            <span>+ Next page</span>
+          </button>
+        </div>
+
+        <button type="button" id="btn-copy-fallback" class="btn-utility btn-utility-outline" disabled>
+          <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+            <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+          </svg>
+          <span>Copy</span>
+        </button>
+      </div>
+
+      <!-- Status / Completion Feedback Pill (compact, shows scan state, errors, or save summary) -->
       <section id="status-card" class="status-card status-working" role="status" aria-live="polite">
-        <div id="status-title" class="status-title">Checking current tab…</div>
+        <div id="status-title" class="status-title">Scanning LMIS page…</div>
         <div id="status-detail" class="status-detail"></div>
       </section>
 
       <!-- Site Approval Prompt -->
       <section id="domain-unapproved-box" class="panel-card" style="display: none;">
-        <p>
-          Allow this website only if it is your LMIS site: <strong id="portal-domain-label"></strong>
+        <p class="prompt-text">
+          Allow this website to scan LMIS records: <strong id="portal-domain-label"></strong>
         </p>
         <button type="button" id="btn-authorize-domain" class="btn btn-primary">
-          Allow this website and scan
+          Allow Website &amp; Scan
         </button>
       </section>
 
-      <!-- Mode Switcher when multiple scan views apply -->
+      <!-- Mode Switcher (only shown when multiple extraction types are available on page) -->
       <div id="mode-switch-bar" class="mode-switch-bar" style="display: none;">
-        <button type="button" id="btn-mode-table" class="btn btn-outline btn-sm">Contracts Table</button>
-        <button type="button" id="btn-mode-report" class="btn btn-outline btn-sm">Status Report</button>
-        <button type="button" id="btn-mode-detail" class="btn btn-outline btn-sm">Detail Page</button>
+        <button type="button" id="btn-mode-table" class="mode-tab-btn">Contracts Table</button>
+        <button type="button" id="btn-mode-report" class="mode-tab-btn">Status Report</button>
+        <button type="button" id="btn-mode-detail" class="mode-tab-btn">Detail Page</button>
       </div>
 
-      <!-- Mode A: Grid Picker & Pagination -->
-      <section id="grid-picker-section" class="panel-card" style="display: none;">
-        <label for="grid-candidate-select" class="field-caption">Wrong table? Pick another</label>
+      <!-- Mode A: Grid Picker (only if >1 table detected) -->
+      <section id="grid-picker-section" class="panel-card compact-card" style="display: none;">
+        <label for="grid-candidate-select" class="field-caption">Detected Table</label>
         <select id="grid-candidate-select" class="collector-select"></select>
       </section>
 
-      <button type="button" id="btn-next-page" class="btn btn-outline" style="display: none;">
-        Add the next page too
-      </button>
-
-      <!-- Mode A: Column Mapper -->
+      <!-- Mode A: Column Mapper (only if columns could not be auto-mapped) -->
       <section id="column-mapper-section" class="panel-card" style="display: none;">
         <div class="mapper-grid">
           <div class="mapper-row">
@@ -135,38 +186,52 @@
         </label>
 
         <button type="button" id="btn-confirm-mapping" class="btn btn-primary">
-          Confirm Columns &amp; Preview
+          Confirm Columns
         </button>
       </section>
 
-      <!-- Extraction Preview Card (Shared for Mode A & Mode B) -->
-      <section id="preview-section" class="panel-card" style="display: none;">
-        <div class="preview-header-row">
-          <span id="preview-mode-badge" class="mode-pill">CONTRACTS TABLE</span>
-          <span id="preview-counts" class="preview-counts"></span>
-        </div>
-
+      <!-- Extraction Workspace (Screen 1: Summary Hero OR Screen 2: Applicant Name + Labour ID Preview) -->
+      <section id="preview-section" class="workspace-stack" style="display: none;">
         <div id="preview-warnings" class="warning-list" style="display: none;"></div>
 
-        <!-- Mode A Preview List -->
-        <div id="preview-table-wrap" class="preview-table-wrap" style="display: none;">
-          <table class="preview-table">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Labor ID</th>
-                <th>Passport</th>
-                <th>Return</th>
-              </tr>
-            </thead>
-            <tbody id="preview-table-body"></tbody>
-          </table>
+        <!-- Screen 1: Summary View (Left Wireframe) -->
+        <div id="summary-view" class="hero-card">
+          <div id="summary-mode-pill" class="mode-pill">CONTRACTS TABLE</div>
+          <div id="summary-count-num" class="hero-number">0</div>
+          <div id="summary-headline" class="hero-headline">RECORDS HAVE BEEN CAPTURED</div>
+          <div id="summary-subtext" class="hero-subtext">Ready to import into the Travel Agency System</div>
         </div>
 
-        <!-- Mode B Detail / Status Report Text Summary -->
-        <div id="preview-detail-wrap" class="detail-grid" style="display: none;"></div>
+        <!-- Screen 2: Clean Preview Table View (Right Wireframe) -->
+        <div id="preview-view" class="panel-card preview-card" style="display: none;">
+          <div class="preview-header-row">
+            <div class="preview-title-group">
+              <span id="preview-mode-badge" class="mode-pill">CONTRACTS TABLE</span>
+              <span id="preview-counts" class="preview-counts"></span>
+            </div>
+            <button type="button" id="btn-preview-back" class="btn-back-pill" title="Return to summary view">
+              ‹ Summary
+            </button>
+          </div>
 
-        <!-- Backend Dry-Run Preview & Final Result Box -->
+          <!-- Two-column crisp Applicant Name | Labour ID list -->
+          <div id="preview-table-wrap" class="preview-table-wrap" style="display: none;">
+            <table class="preview-table">
+              <thead>
+                <tr>
+                  <th>Applicant Name</th>
+                  <th class="col-right">Labour ID</th>
+                </tr>
+              </thead>
+              <tbody id="preview-table-body"></tbody>
+            </table>
+          </div>
+
+          <!-- Status Report / Detail Page clean key-value view -->
+          <div id="preview-detail-wrap" class="detail-grid" style="display: none;"></div>
+        </div>
+
+        <!-- Backend Verification / Save Outcome Box -->
         <div id="backend-result-box" class="backend-result-box" style="display: none;">
           <div id="backend-result-header" class="backend-result-header"></div>
           <div id="backend-result-counts" class="backend-result-counts"></div>
@@ -174,23 +239,16 @@
           <div id="backend-result-rows" class="backend-result-rows"></div>
         </div>
 
-        <!-- Explicit User Backend Import Actions -->
-        <div class="transfer-actions">
-          <button type="button" id="btn-send-to-system" class="btn btn-primary">
-            Preview Import
+        <!-- Bottom Primary Action Stack (Save + Preview on Screen 1; Save on Screen 2) -->
+        <div class="action-stack">
+          <button type="button" id="btn-save-import" class="btn btn-primary btn-lg">
+            Save
           </button>
-          <button type="button" id="btn-confirm-import" class="btn btn-primary" style="display: none;">
-            Confirm &amp; Apply Import
-          </button>
-          <button type="button" id="btn-copy-fallback" class="btn btn-outline btn-sm">
-            Copy Data
+          <button type="button" id="btn-preview-toggle" class="btn btn-outline btn-lg">
+            Preview
           </button>
         </div>
       </section>
-
-      <button type="button" id="btn-retry" class="btn btn-outline btn-sm" style="display: none;">
-        Rescan Page
-      </button>
     </main>
   </div>
 
