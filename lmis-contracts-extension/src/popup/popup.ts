@@ -28,6 +28,7 @@ import {
 } from "../lib/statusReportScanner";
 import {
   clearAuthDiagnostics,
+  DEFAULT_AGENCY_ORIGIN,
   detectExistingSession,
   getAuthDiagnostics,
   getConfiguredAgencyOrigin,
@@ -118,7 +119,7 @@ let activeTabUrl = "";
 let activeDomain = "";
 let domainAuthorized = false;
 
-let agencyOrigin = "https://travel-agency-workflow-8n47.vercel.app";
+let agencyOrigin = DEFAULT_AGENCY_ORIGIN;
 let authSession: ExtensionAuthSession | null = null;
 type UiAuthState = ExtensionAuthResult["state"] | "connecting";
 
@@ -903,12 +904,12 @@ authLoginForm?.addEventListener("submit", async (e) => {
 
 btnLogout?.addEventListener("click", async () => {
   btnLogout.disabled = true;
-  await signOutExtensionSession(authSession);
+  const logoutRes = await signOutExtensionSession(authSession);
   btnLogout.disabled = false;
   renderAuthState({
     state: "sign_in_required",
     session: null,
-    message: "Signed out of your Travel Agency System session.",
+    message: logoutRes.message,
   });
 });
 

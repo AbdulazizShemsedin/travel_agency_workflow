@@ -633,7 +633,7 @@ describe("Adaptive Ethiopian LMIS Extension & Bulk Contracts Import", () => {
     assert.equal(Boolean(manifestJson.externally_connectable), false);
     assert.equal(manifestJson.permissions.includes("cookies"), false);
     assert.ok(
-      manifestJson.host_permissions.includes("https://travel-agency-workflow-8n47.vercel.app/*")
+      manifestJson.host_permissions.includes("https://travel-agency-workflow-c9cp.vercel.app/*")
     );
     assert.equal(collectorPopupSrc.includes("Autofill"), false);
     assert.equal(collectorPopupSrc.includes("Selected Applicant"), false);
@@ -924,15 +924,15 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
 
     try {
       // 1. Existing active browser session is reused automatically via GET (never hitting 400 CSRFTokenError)
-      const autoDetected = await detectExistingSession("https://travel-agency-workflow-8n47.vercel.app");
+      const autoDetected = await detectExistingSession("https://travel-agency-workflow-c9cp.vercel.app");
       assert.equal(autoDetected.state, "authenticated");
       assert.equal(autoDetected.reusedExistingSession, true);
       assert.equal(autoDetected.session?.user.email, "lmis@agency.com");
       assert.equal(calls[0].credentials, "include");
       assert.equal(calls[0].method, "GET");
-      assert.equal(calls[0].url, "https://travel-agency-workflow-8n47.vercel.app/api/method/agency_tracking.api.auth.read?op=get_current_user");
+      assert.equal(calls[0].url, "https://travel-agency-workflow-c9cp.vercel.app/api/method/agency_tracking.api.auth.read?op=get_current_user");
       assert.equal(calls[1].method, "GET");
-      assert.equal(calls[1].url, "https://travel-agency-workflow-8n47.vercel.app/api/method/agency_tracking.api.auth.read?op=get_csrf_token");
+      assert.equal(calls[1].url, "https://travel-agency-workflow-c9cp.vercel.app/api/method/agency_tracking.api.auth.read?op=get_csrf_token");
 
       // 2. Logout clears session with X-Frappe-CSRF-Token
       await signOutExtensionSession(autoDetected.session);
@@ -941,11 +941,11 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
       assert.equal(logoutCall?.csrf, "csrf_session_token");
 
       // 3. When Guest, prompts for normal login and rejects invalid credentials honestly
-      const guestCheck = await detectExistingSession("https://travel-agency-workflow-8n47.vercel.app");
+      const guestCheck = await detectExistingSession("https://travel-agency-workflow-c9cp.vercel.app");
       assert.equal(guestCheck.state, "sign_in_required");
 
       const badLogin = await signInExtensionWithCredentials({
-        agencyOrigin: "https://travel-agency-workflow-8n47.vercel.app",
+        agencyOrigin: "https://travel-agency-workflow-c9cp.vercel.app",
         email: "lmis@agency.com",
         password: "wrong-password",
       });
@@ -955,7 +955,7 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
 
       // 4. Valid staff credentials authenticate via /api/method/login and verify get_current_user via GET
       const goodLogin = await signInExtensionWithCredentials({
-        agencyOrigin: "https://travel-agency-workflow-8n47.vercel.app",
+        agencyOrigin: "https://travel-agency-workflow-c9cp.vercel.app",
         email: "lmis@agency.com",
         password: "valid-pass",
       });
@@ -964,21 +964,24 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
       const loginCall = calls.findLast((c) => c.url.endsWith("/api/method/login"));
       assert.deepEqual(loginCall?.body, { usr: "lmis@agency.com", pwd: "valid-pass" });
 
-      // 5. Proxy 404 on GET falls back to POST without duplicating op; HTTP 400 maps cleanly & logs safe diagnostics
+      // 5. Proxy 404 or /v1 redirect on GET stops without sending an unsafe POST fallback; diagnostics capture host
       clearAuthDiagnostics();
+      const postAttempts: string[] = [];
       globalThis.fetch = (async (_u: any, init?: any) => {
-        if ((init?.method || "GET") === "GET") return new Response("404 page not found", { status: 404 });
-        return new Response(JSON.stringify({ exc_type: "CSRFTokenError", message: "Invalid Request" }), {
-          status: 400,
-          headers: { "content-type": "application/json" },
-        });
+        if ((init?.method || "GET") !== "GET") postAttempts.push(String(_u));
+        return new Response("404 page not found", { status: 404 });
       }) as typeof fetch;
-      const csrf400Res = await detectExistingSession("https://travel-agency-workflow-8n47.vercel.app");
-      assert.equal(csrf400Res.state, "invalid_request");
-      assert.equal(csrf400Res.message, "We could not verify your session. Please sign in again.");
+      const proxy404Res = await detectExistingSession("https://travel-agency-workflow-c9cp.vercel.app");
+      assert.equal(postAttempts.length, 0);
+      assert.equal(proxy404Res.state, "service_unavailable");
+      assert.equal(proxy404Res.message, "The agency service is temporarily unavailable.");
 
-      const diagDump = JSON.stringify(getAuthDiagnostics());
-      assert.match(diagDump, /CSRFTokenError/);
+      const diags = getAuthDiagnostics();
+      assert.equal(diags.length, 1);
+      assert.equal(diags[0].host, "travel-agency-workflow-c9cp.vercel.app");
+      assert.equal(diags[0].errorType, "EndpointNotFound");
+      assert.equal(diags[0].source, "proxy");
+      const diagDump = JSON.stringify(diags);
       assert.equal(diagDump.includes("valid-pass"), false);
       assert.equal(diagDump.includes("csrf_session_token"), false);
     } finally {
@@ -1001,7 +1004,7 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
 
     const blockedTransfer = await sendPackageToAgencyImportPage({
       session: {
-        agencyOrigin: "https://travel-agency-workflow-8n47.vercel.app",
+        agencyOrigin: "https://travel-agency-workflow-c9cp.vercel.app",
         user: { email: "lmis@agency.com", fullName: "LMIS Officer", roles: ["LMIS Officer"] },
       },
       pkg: pendingPkg,
@@ -1127,7 +1130,7 @@ describe("Mode B applicant detail recognition, unified packages & extension auth
       ),
     });
     const session = {
-      agencyOrigin: "https://travel-agency-workflow-8n47.vercel.app",
+      agencyOrigin: "https://travel-agency-workflow-c9cp.vercel.app",
       user: { email: "lmis@agency.com", fullName: "LMIS Officer", roles: ["LMIS Officer"] },
       csrfToken: "csrf-ext-1",
     };

@@ -990,9 +990,9 @@ function scanPageForLmisReport(rootDoc) {
 }
 
 // src/lib/extensionAuth.ts
-var DEFAULT_AGENCY_ORIGIN = "https://travel-agency-workflow-8n47.vercel.app";
+var DEFAULT_AGENCY_ORIGIN = "https://travel-agency-workflow-c9cp.vercel.app";
 var APPROVED_AGENCY_ORIGINS = [
-  "https://travel-agency-workflow-8n47.vercel.app",
+  "https://travel-agency-workflow-c9cp.vercel.app",
   "http://localhost:3000",
   "http://127.0.0.1:3000"
 ];
@@ -1020,11 +1020,19 @@ function sanitizePathForDiagnostic(rawUrl) {
     return rawUrl.split("?")[0] || rawUrl;
   }
 }
+function sanitizeHostForDiagnostic(rawUrl) {
+  try {
+    return new URL(rawUrl).host;
+  } catch {
+    return "";
+  }
+}
 function recordAuthDiagnostic(evt) {
   const entry = {
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
     stage: evt.stage,
     environment: environmentLabelForOrigin(evt.origin),
+    host: sanitizeHostForDiagnostic(evt.rawUrl || evt.origin),
     method: evt.method,
     path: sanitizePathForDiagnostic(evt.rawUrl),
     status: evt.status,
@@ -1164,44 +1172,18 @@ function unwrapCurrentUser(data) {
 }
 async function fetchSessionCsrfToken(agencyOrigin2, tokenRefreshAttempted = false) {
   const getUrl = `${agencyOrigin2}/api/method/agency_tracking.api.auth.read?op=get_csrf_token`;
-  let methodUsed = "GET";
-  let requestUrl = getUrl;
-  let res = await fetchJsonWithSession(getUrl, { method: "GET" });
-  if (res.status === 404) {
-    recordAuthDiagnostic({
-      stage: "csrf_fetch",
-      origin: agencyOrigin2,
-      rawUrl: getUrl,
-      method: "GET",
-      status: res.status,
-      contentType: res.contentType,
-      errorType: res.redirectedPath ? "ProxyV1Redirect404" : "EndpointNotFound",
-      redirectedPath: res.redirectedPath,
-      credentialsIncluded: true,
-      csrfHeaderSent: false,
-      tokenRefreshAttempted,
-      userState: "unknown",
-      source: "proxy"
-    });
-    methodUsed = "POST";
-    requestUrl = `${agencyOrigin2}/api/method/agency_tracking.api.auth.read`;
-    res = await fetchJsonWithSession(requestUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ op: "get_csrf_token" })
-    });
-  }
+  const res = await fetchJsonWithSession(getUrl, { method: "GET" });
   const msg = res.data?.message;
   const token = res.ok && res.data ? String(
     (typeof msg === "string" ? msg : null) || (msg && typeof msg === "object" ? msg.csrf_token || "" : "") || res.data.csrf_token || ""
   ).trim() : "";
-  const serverMsg = extractFriendlyMessage(res.data);
-  const errorType = res.ok ? null : res.status === 400 && (res.data?.exc_type === "CSRFTokenError" || serverMsg.toLowerCase().includes("invalid request")) ? "CSRFTokenError" : res.data?.exc_type || (res.status === 0 ? "NetworkError" : `HTTP_${res.status}`);
+  const isProxyRedirect = res.status === 404 || Boolean(res.redirectedPath?.startsWith("/v1/"));
+  const errorType = res.ok ? null : res.redirectedPath?.startsWith("/v1/") ? "ProxyV1Redirect404" : res.status === 404 ? "EndpointNotFound" : res.data?.exc_type || (res.status === 0 ? "NetworkError" : `HTTP_${res.status}`);
   recordAuthDiagnostic({
     stage: "csrf_fetch",
     origin: agencyOrigin2,
-    rawUrl: requestUrl,
-    method: methodUsed,
+    rawUrl: getUrl,
+    method: "GET",
     status: res.status,
     contentType: res.contentType,
     errorType,
@@ -1210,7 +1192,7 @@ async function fetchSessionCsrfToken(agencyOrigin2, tokenRefreshAttempted = fals
     csrfHeaderSent: false,
     tokenRefreshAttempted,
     userState: "unknown",
-    source: res.status === 0 ? "network" : res.redirectedPath ? "proxy" : "backend"
+    source: res.status === 0 ? "network" : isProxyRedirect ? "proxy" : "backend"
   });
   return token || void 0;
 }
@@ -1286,40 +1268,15 @@ function extractFriendlyMessage(data) {
 }
 async function probeOriginSession(origin, stage = "session_check") {
   const getUrl = `${origin}/api/method/agency_tracking.api.auth.read?op=get_current_user`;
-  let methodUsed = "GET";
-  let requestUrl = getUrl;
-  let res = await fetchJsonWithSession(getUrl, { method: "GET" });
-  if (res.status === 404) {
+  const res = await fetchJsonWithSession(getUrl, { method: "GET" });
+  const wasRedirectedToV1 = Boolean(res.redirectedPath?.startsWith("/v1/"));
+  if (res.ok && !wasRedirectedToV1) {
+    const identity = unwrapCurrentUser(res.data);
     recordAuthDiagnostic({
       stage,
       origin,
       rawUrl: getUrl,
       method: "GET",
-      status: res.status,
-      contentType: res.contentType,
-      errorType: res.redirectedPath ? "ProxyV1Redirect404" : "EndpointNotFound",
-      redirectedPath: res.redirectedPath,
-      credentialsIncluded: true,
-      csrfHeaderSent: false,
-      tokenRefreshAttempted: false,
-      userState: "unknown",
-      source: "proxy"
-    });
-    methodUsed = "POST";
-    requestUrl = `${origin}/api/method/agency_tracking.api.auth.read`;
-    res = await fetchJsonWithSession(requestUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ op: "get_current_user" })
-    });
-  }
-  if (res.ok) {
-    const identity = unwrapCurrentUser(res.data);
-    recordAuthDiagnostic({
-      stage,
-      origin,
-      rawUrl: requestUrl,
-      method: methodUsed,
       status: res.status,
       contentType: res.contentType,
       errorType: null,
@@ -1350,21 +1307,30 @@ async function probeOriginSession(origin, stage = "session_check") {
       message: "Sign in with your Travel Agency staff email and password."
     };
   }
+  const isProxyFailure = res.status === 404 || wasRedirectedToV1;
+  const errorType = wasRedirectedToV1 ? "ProxyV1Redirect404" : res.status === 404 ? "EndpointNotFound" : isCsrfFailure(res.status, res.data) ? "CSRFTokenError" : res.data?.exc_type || (res.status === 0 ? "NetworkError" : `HTTP_${res.status}`);
   recordAuthDiagnostic({
     stage,
     origin,
-    rawUrl: requestUrl,
-    method: methodUsed,
+    rawUrl: getUrl,
+    method: "GET",
     status: res.status,
     contentType: res.contentType,
-    errorType: isCsrfFailure(res.status, res.data) ? "CSRFTokenError" : res.data?.exc_type || (res.status === 0 ? "NetworkError" : `HTTP_${res.status}`),
+    errorType,
     redirectedPath: res.redirectedPath,
     credentialsIncluded: true,
     csrfHeaderSent: false,
     tokenRefreshAttempted: false,
     userState: "unknown",
-    source: res.status === 0 ? "network" : res.redirectedPath ? "proxy" : "backend"
+    source: res.status === 0 ? "network" : isProxyFailure ? "proxy" : "backend"
   });
+  if (wasRedirectedToV1 || res.status === 404) {
+    return {
+      state: "service_unavailable",
+      session: null,
+      message: "The agency service is temporarily unavailable."
+    };
+  }
   return classifyFailure(res.status, res.data);
 }
 async function detectExistingSession(originOverride) {
@@ -1497,7 +1463,7 @@ async function signOutExtensionSession(session) {
     userState: res.ok ? "guest" : "unknown",
     source: res.status === 0 ? "network" : "backend"
   });
-  return { ok: true, message: "Signed out of your Travel Agency System session." };
+  return { ok: true, message: "Signed out (shared browser session ended)." };
 }
 async function ensureSessionCsrfToken(session, forceRefresh = false) {
   if (!forceRefresh && session.csrfToken) return session.csrfToken;
@@ -1737,7 +1703,7 @@ var activeTabId = null;
 var activeTabUrl = "";
 var activeDomain = "";
 var domainAuthorized = false;
-var agencyOrigin = "https://travel-agency-workflow-8n47.vercel.app";
+var agencyOrigin = DEFAULT_AGENCY_ORIGIN;
 var authSession = null;
 var lastScan = [];
 var currentCandidate = null;
@@ -2384,12 +2350,12 @@ authLoginForm?.addEventListener("submit", async (e) => {
 });
 btnLogout?.addEventListener("click", async () => {
   btnLogout.disabled = true;
-  await signOutExtensionSession(authSession);
+  const logoutRes = await signOutExtensionSession(authSession);
   btnLogout.disabled = false;
   renderAuthState({
     state: "sign_in_required",
     session: null,
-    message: "Signed out of your Travel Agency System session."
+    message: logoutRes.message
   });
 });
 btnModeTable?.addEventListener("click", () => {

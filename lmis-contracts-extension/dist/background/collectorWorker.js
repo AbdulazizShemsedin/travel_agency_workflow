@@ -1,7 +1,7 @@
 // src/lib/extensionAuth.ts
-var DEFAULT_AGENCY_ORIGIN = "https://travel-agency-workflow-8n47.vercel.app";
+var DEFAULT_AGENCY_ORIGIN = "https://travel-agency-workflow-c9cp.vercel.app";
 var APPROVED_AGENCY_ORIGINS = [
-  "https://travel-agency-workflow-8n47.vercel.app",
+  "https://travel-agency-workflow-c9cp.vercel.app",
   "http://localhost:3000",
   "http://127.0.0.1:3000"
 ];

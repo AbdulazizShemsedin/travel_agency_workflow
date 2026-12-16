@@ -13,10 +13,10 @@
  * - Session cookies remain managed exclusively by the browser for approved agency origins.
  */
 
-export const DEFAULT_AGENCY_ORIGIN = "https://travel-agency-workflow-8n47.vercel.app";
+export const DEFAULT_AGENCY_ORIGIN = "https://travel-agency-workflow-c9cp.vercel.app";
 
 export const APPROVED_AGENCY_ORIGINS: readonly string[] = [
-  "https://travel-agency-workflow-8n47.vercel.app",
+  "https://travel-agency-workflow-c9cp.vercel.app",
   "http://localhost:3000",
   "http://127.0.0.1:3000",
 ];
@@ -62,6 +62,7 @@ export interface AuthDiagnosticEvent {
   timestamp: string;
   stage: AuthDiagnosticStage;
   environment: string;
+  host: string;
   method: string;
   path: string;
   status: number;
@@ -103,8 +104,16 @@ function sanitizePathForDiagnostic(rawUrl: string): string {
   }
 }
 
+function sanitizeHostForDiagnostic(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).host;
+  } catch {
+    return "";
+  }
+}
+
 export function recordAuthDiagnostic(
-  evt: Omit<AuthDiagnosticEvent, "timestamp" | "environment" | "path"> & {
+  evt: Omit<AuthDiagnosticEvent, "timestamp" | "environment" | "host" | "path"> & {
     origin: string;
     rawUrl: string;
   }
@@ -113,6 +122,7 @@ export function recordAuthDiagnostic(
     timestamp: new Date().toISOString(),
     stage: evt.stage,
     environment: environmentLabelForOrigin(evt.origin),
+    host: sanitizeHostForDiagnostic(evt.rawUrl || evt.origin),
     method: evt.method,
     path: sanitizePathForDiagnostic(evt.rawUrl),
     status: evt.status,
@@ -286,38 +296,9 @@ async function fetchSessionCsrfToken(
   agencyOrigin: string,
   tokenRefreshAttempted = false
 ): Promise<string | undefined> {
-  // Read endpoints use GET (?op in query) so Frappe never triggers CSRFTokenError on the token fetch itself.
+  // Always use the supported GET endpoint (?op in query); never fall back to POST without CSRF.
   const getUrl = `${agencyOrigin}/api/method/agency_tracking.api.auth.read?op=get_csrf_token`;
-  let methodUsed = "GET";
-  let requestUrl = getUrl;
-  let res = await fetchJsonWithSession(getUrl, { method: "GET" });
-
-  // Fallback for proxies redirecting GET to an unimplemented /v1 route: POST with op in JSON body only.
-  if (res.status === 404) {
-    recordAuthDiagnostic({
-      stage: "csrf_fetch",
-      origin: agencyOrigin,
-      rawUrl: getUrl,
-      method: "GET",
-      status: res.status,
-      contentType: res.contentType,
-      errorType: res.redirectedPath ? "ProxyV1Redirect404" : "EndpointNotFound",
-      redirectedPath: res.redirectedPath,
-      credentialsIncluded: true,
-      csrfHeaderSent: false,
-      tokenRefreshAttempted,
-      userState: "unknown",
-      source: "proxy",
-    });
-
-    methodUsed = "POST";
-    requestUrl = `${agencyOrigin}/api/method/agency_tracking.api.auth.read`;
-    res = await fetchJsonWithSession(requestUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ op: "get_csrf_token" }),
-    });
-  }
+  const res = await fetchJsonWithSession(getUrl, { method: "GET" });
 
   const msg = res.data?.message;
   const token =
@@ -330,20 +311,20 @@ async function fetchSessionCsrfToken(
         ).trim()
       : "";
 
-  const serverMsg = extractFriendlyMessage(res.data);
+  const isProxyRedirect = res.status === 404 || Boolean(res.redirectedPath?.startsWith("/v1/"));
   const errorType = res.ok
     ? null
-    : res.status === 400 &&
-      (res.data?.exc_type === "CSRFTokenError" ||
-        serverMsg.toLowerCase().includes("invalid request"))
-    ? "CSRFTokenError"
+    : res.redirectedPath?.startsWith("/v1/")
+    ? "ProxyV1Redirect404"
+    : res.status === 404
+    ? "EndpointNotFound"
     : res.data?.exc_type || (res.status === 0 ? "NetworkError" : `HTTP_${res.status}`);
 
   recordAuthDiagnostic({
     stage: "csrf_fetch",
     origin: agencyOrigin,
-    rawUrl: requestUrl,
-    method: methodUsed,
+    rawUrl: getUrl,
+    method: "GET",
     status: res.status,
     contentType: res.contentType,
     errorType,
@@ -352,7 +333,7 @@ async function fetchSessionCsrfToken(
     csrfHeaderSent: false,
     tokenRefreshAttempted,
     userState: "unknown",
-    source: res.status === 0 ? "network" : res.redirectedPath ? "proxy" : "backend",
+    source: res.status === 0 ? "network" : isProxyRedirect ? "proxy" : "backend",
   });
 
   return token || undefined;
@@ -443,46 +424,19 @@ async function probeOriginSession(
   origin: string,
   stage: AuthDiagnosticStage = "session_check"
 ): Promise<ExtensionAuthResult> {
-  // Primary check uses GET (?op in query) so an active session cookie never hits Frappe's POST CSRF gate.
+  // Always use the supported GET endpoint (?op in query); never send an un-tokened POST fallback.
   const getUrl = `${origin}/api/method/agency_tracking.api.auth.read?op=get_current_user`;
-  let methodUsed = "GET";
-  let requestUrl = getUrl;
-  let res = await fetchJsonWithSession(getUrl, { method: "GET" });
+  const res = await fetchJsonWithSession(getUrl, { method: "GET" });
 
-  // Fallback ONLY if GET hits 404 (e.g., an older proxy redirecting GET to /v1/me): POST with op in JSON body only.
-  if (res.status === 404) {
+  const wasRedirectedToV1 = Boolean(res.redirectedPath?.startsWith("/v1/"));
+
+  if (res.ok && !wasRedirectedToV1) {
+    const identity = unwrapCurrentUser(res.data);
     recordAuthDiagnostic({
       stage,
       origin,
       rawUrl: getUrl,
       method: "GET",
-      status: res.status,
-      contentType: res.contentType,
-      errorType: res.redirectedPath ? "ProxyV1Redirect404" : "EndpointNotFound",
-      redirectedPath: res.redirectedPath,
-      credentialsIncluded: true,
-      csrfHeaderSent: false,
-      tokenRefreshAttempted: false,
-      userState: "unknown",
-      source: "proxy",
-    });
-
-    methodUsed = "POST";
-    requestUrl = `${origin}/api/method/agency_tracking.api.auth.read`;
-    res = await fetchJsonWithSession(requestUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ op: "get_current_user" }),
-    });
-  }
-
-  if (res.ok) {
-    const identity = unwrapCurrentUser(res.data);
-    recordAuthDiagnostic({
-      stage,
-      origin,
-      rawUrl: requestUrl,
-      method: methodUsed,
       status: res.status,
       contentType: res.contentType,
       errorType: null,
@@ -515,23 +469,38 @@ async function probeOriginSession(
     };
   }
 
+  const isProxyFailure = res.status === 404 || wasRedirectedToV1;
+  const errorType = wasRedirectedToV1
+    ? "ProxyV1Redirect404"
+    : res.status === 404
+    ? "EndpointNotFound"
+    : isCsrfFailure(res.status, res.data)
+    ? "CSRFTokenError"
+    : res.data?.exc_type || (res.status === 0 ? "NetworkError" : `HTTP_${res.status}`);
+
   recordAuthDiagnostic({
     stage,
     origin,
-    rawUrl: requestUrl,
-    method: methodUsed,
+    rawUrl: getUrl,
+    method: "GET",
     status: res.status,
     contentType: res.contentType,
-    errorType: isCsrfFailure(res.status, res.data)
-      ? "CSRFTokenError"
-      : res.data?.exc_type || (res.status === 0 ? "NetworkError" : `HTTP_${res.status}`),
+    errorType,
     redirectedPath: res.redirectedPath,
     credentialsIncluded: true,
     csrfHeaderSent: false,
     tokenRefreshAttempted: false,
     userState: "unknown",
-    source: res.status === 0 ? "network" : res.redirectedPath ? "proxy" : "backend",
+    source: res.status === 0 ? "network" : isProxyFailure ? "proxy" : "backend",
   });
+
+  if (wasRedirectedToV1 || res.status === 404) {
+    return {
+      state: "service_unavailable",
+      session: null,
+      message: "The agency service is temporarily unavailable.",
+    };
+  }
 
   return classifyFailure(res.status, res.data);
 }
@@ -722,7 +691,7 @@ export async function signOutExtensionSession(
     source: res.status === 0 ? "network" : "backend",
   });
 
-  return { ok: true, message: "Signed out of your Travel Agency System session." };
+  return { ok: true, message: "Signed out (shared browser session ended)." };
 }
 
 export async function ensureSessionCsrfToken(
