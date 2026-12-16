@@ -1722,7 +1722,7 @@ export function ApplicantFollowUpWorkspace({
                     </span>
                     <span>•</span>
                     <span>
-                      Duration: <strong className="text-slate-800 dark:text-zinc-200">{currentRow.duration ? `${currentRow.duration} days` : currentRow.contractDays || "—"}</strong>
+                      Duration: <strong className="text-slate-800 dark:text-zinc-200">{currentRow.contractDays || (typeof currentRow.duration === "number" ? `${currentRow.duration} ${currentRow.duration === 1 ? "day" : "days"}` : "—")}</strong>
                     </span>
                     <span>•</span>
                     <span className="truncate max-w-[200px]">

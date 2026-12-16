@@ -146,6 +146,7 @@ export function OperationalTable<T extends Record<string, any> = any>({
         col.id.toLowerCase().includes("remaining") ||
         (typeof col.header === "string" && col.header.toLowerCase().includes("remaining")) ||
         col.accessorKey === "medicalRemaining";
+      const isDurationCol = col.id === "duration" || col.accessorKey === "duration";
 
       return {
         id: col.id,
@@ -164,6 +165,14 @@ export function OperationalTable<T extends Record<string, any> = any>({
                   ? parseInt(rowB.original.medicalRemaining, 10)
                   : 9999);
               return (isNaN(aVal) ? 9999 : aVal) - (isNaN(bVal) ? 9999 : bVal);
+            }
+          : isDurationCol
+          ? (rowA: any, rowB: any) => {
+              const aRaw = rowA.original.duration;
+              const bRaw = rowB.original.duration;
+              const aVal = typeof aRaw === "number" && !isNaN(aRaw) ? aRaw : 999999;
+              const bVal = typeof bRaw === "number" && !isNaN(bRaw) ? bRaw : 999999;
+              return aVal - bVal;
             }
           : undefined,
         cell: (info) => {

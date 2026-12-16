@@ -1632,13 +1632,58 @@ async function submitLmisContractsImport(params) {
     ...params.dryRun ? { dry_run: 1 } : {}
   });
 }
+function normalizeLmisReportPayload(report) {
+  if (typeof report !== "string") {
+    return report;
+  }
+  const trimmed = report.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed) || parsed && typeof parsed === "object") {
+        return parsed;
+      }
+    } catch {
+    }
+  }
+  return trimmed;
+}
+function buildStructuredDetailReportPayload(params) {
+  const { detailScan, fallbackText } = params;
+  const fallback = String(fallbackText || "").trim();
+  if (!detailScan?.isApplicantDetailPage) {
+    return fallback;
+  }
+  const passportNo = String(detailScan.applicant?.passportNumber || "").trim();
+  const laborId = String(detailScan.applicant?.laborId || "").trim();
+  const laborName = String(detailScan.applicant?.fullName || "").trim();
+  const issuedDate = String(detailScan.issuedDate || "").trim();
+  if (!passportNo && !laborId) {
+    return fallback;
+  }
+  const row = {};
+  if (passportNo) row.passport_no = passportNo;
+  if (laborName) row.labor_name = laborName;
+  if (laborId) row.labor_id = laborId;
+  if (detailScan.issuedMilestoneState === "completed") {
+    row.status = "Issued";
+  } else if (detailScan.issuedMilestoneState === "pending") {
+    row.status = "Pending";
+  }
+  if (issuedDate) {
+    row.date = issuedDate;
+  }
+  return JSON.stringify([row], null, 2);
+}
 async function submitLmisReportImport(params) {
-  const cleanReport = String(params.report || "").trim();
-  if (!cleanReport) {
+  const normalizedReport = normalizeLmisReportPayload(params.report);
+  const isEmpty = typeof normalizedReport === "string" ? normalizedReport.length === 0 : Array.isArray(normalizedReport) ? normalizedReport.length === 0 : Object.keys(normalizedReport || {}).length === 0;
+  if (isEmpty) {
     return { ok: false, statusCode: 400, message: "No LMIS report content to submit." };
   }
   return postClearanceWrite(params.session, "import_lmis_report", {
-    report: cleanReport,
+    report: normalizedReport,
     ...params.dryRun ? { dry_run: 1 } : {}
   });
 }
@@ -1794,9 +1839,18 @@ function resetBackendPreviewState() {
   hasDryRunPreview = false;
   if (backendResultBox) backendResultBox.style.display = "none";
 }
+function getActiveReportPayload() {
+  if (activeMode === "applicant_detail") {
+    return buildStructuredDetailReportPayload({
+      detailScan: lastDetailScan,
+      fallbackText: lastReportScan?.reportPayload
+    });
+  }
+  return lastReportScan?.reportPayload || "";
+}
 function isCurrentExtractionReady() {
   const contracts = activeMode === "contracts_table" && collectedRows.some((r) => Boolean(r.passport_no && r.labor_id));
-  const report = (activeMode === "status_report" || activeMode === "applicant_detail") && Boolean(lastReportScan?.reportPayload?.trim());
+  const report = (activeMode === "status_report" || activeMode === "applicant_detail") && Boolean(getActiveReportPayload().trim());
   return { contracts, report, any: contracts || report };
 }
 function updateActionButtonsState() {
@@ -2462,7 +2516,7 @@ async function runBackendPreviewCheck() {
     );
     return true;
   }
-  const reportPayload = pendingReportText || lastReportScan?.reportPayload || "";
+  const reportPayload = pendingReportText || getActiveReportPayload();
   if (!reportPayload.trim()) return false;
   pendingReportText = reportPayload;
   showStatus("working", "Checking status report\u2026");
@@ -2540,7 +2594,7 @@ async function handleSaveToSystem() {
       void notifyOpenAgencyTabsOfImport(authSession.agencyOrigin);
       return;
     }
-    const reportPayload = pendingReportText || lastReportScan?.reportPayload || "";
+    const reportPayload = pendingReportText || getActiveReportPayload();
     if (!reportPayload.trim()) return;
     showStatus("working", "Saving status report\u2026");
     const res = await submitLmisReportImport({
@@ -2753,7 +2807,7 @@ btnCopyFallback?.addEventListener("click", async () => {
     );
     return;
   }
-  const txt = lastReportScan?.reportPayload || "";
+  const txt = getActiveReportPayload();
   if (!txt) return;
   const copied = await copyText(txt);
   showStatus(

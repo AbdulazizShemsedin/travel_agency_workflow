@@ -7,7 +7,13 @@ import {
   parseLmisContractsInput,
   formatReadOnlyLmisStatus,
   formatReadOnlyLaborId,
+  resolveApplicantsLmisStatus,
 } from "../src/lib/lmis/contractsImport";
+import {
+  calculateElapsedCalendarDays,
+  formatElapsedDuration,
+} from "../src/lib/api/v2/medical";
+import { fetchOperationalWorkspaceDataV2 } from "../src/lib/api/v2/operational";
 import {
   getLmisImportV2,
   importLmisContractsV2,
@@ -49,6 +55,7 @@ import {
 import { scanPageForApplicantDetail } from "../lmis-contracts-extension/src/lib/applicantDetailScanner";
 import { scanPageForLmisReport } from "../lmis-contracts-extension/src/lib/statusReportScanner";
 import {
+  buildStructuredDetailReportPayload,
   buildUnifiedContractsPackage,
   buildUnifiedDetailPackage,
   submitLmisContractsImport,
@@ -1599,5 +1606,351 @@ describe("Automatic LMIS status-change notifications", () => {
     assert.equal(liveLmisPrio.label, "LMIS Update");
     const liveLmisTarget = resolveNotificationTarget({ type: "lmis_status_changed" });
     assert.equal(liveLmisTarget.href, "/applicants?tab=follow_up");
+
+    // LMIS Checks defaults to All / All Issued States so imported Checked+Issued records are visible immediately
+    const lmisChecksSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/components/operational/workspaces/LmisChecksWorkspace.tsx"),
+      "utf8"
+    );
+    assert.ok(lmisChecksSrc.includes('useState<"not_checked" | "checked" | "all">("all")'));
+    assert.ok(lmisChecksSrc.includes('useState<"0" | "1" | "all">("all")'));
+  });
+});
+
+describe("LMIS Status Presentation Separation & Follow-up Musaned Duration", () => {
+  test("Applicants LMIS Status shows actual statuses, preserves In Progress, and never renders Checked/Not checked", () => {
+    // 1. Checked + Issued displays Issued, never Checked
+    assert.equal(
+      resolveApplicantsLmisStatus({ lmis_status: "Issued", step_status: "Issued" }),
+      "Issued"
+    );
+    // 2. Checked + In Progress displays In Progress
+    assert.equal(
+      resolveApplicantsLmisStatus({ lmis_status: "In Progress", step_status: "In Progress" }),
+      "In Progress"
+    );
+    assert.equal(formatReadOnlyLmisStatus("In Progress"), "In Progress");
+    assert.equal(
+      resolveApplicantsLmisStatus({ lmis_status: "Rejected", step_status: "Rejected" }),
+      "Rejected"
+    );
+    // 3 & 4. Verification tokens (Checked / Not checked) or missing values never appear as LMIS status
+    assert.equal(resolveApplicantsLmisStatus({ lmis_status: "Checked", step_status: null }), "—");
+    assert.equal(resolveApplicantsLmisStatus({ lmis_status: "Not checked", step_status: "Pending" }), "Pending");
+    assert.equal(resolveApplicantsLmisStatus({ lmis_status: null, step_status: null }), "—");
+    assert.equal(formatReadOnlyLmisStatus("Checked"), "Awaiting LMIS import");
+    assert.equal(formatReadOnlyLmisStatus("not_checked"), "Awaiting LMIS import");
+
+    // FollowUpWorkspace LMIS STATUS column must NOT render Checked / Not checked verification pill
+    const followUpSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/components/operational/workspaces/FollowUpWorkspace.tsx"),
+      "utf8"
+    );
+    const lmisColStart = followUpSrc.indexOf('id: "lmisStatus"');
+    const lmisColEnd = followUpSrc.indexOf('id: "teshirStatus"');
+    const lmisColBlock = followUpSrc.slice(lmisColStart, lmisColEnd);
+    assert.equal(lmisColBlock.includes('"Checked"'), false);
+    assert.equal(lmisColBlock.includes('"Not checked"'), false);
+    assert.ok(lmisColBlock.includes("resolveApplicantsLmisStatus"));
+
+    // LmisChecksWorkspace keeps verification column & filters while separating LMIS Status column
+    const checksSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/components/operational/workspaces/LmisChecksWorkspace.tsx"),
+      "utf8"
+    );
+    assert.ok(checksSrc.includes('Check Status'));
+    assert.ok(checksSrc.includes('LMIS Status'));
+    assert.ok(checksSrc.includes('isChecked ? "Checked" : "Not checked"'));
+    assert.ok(checksSrc.includes("resolveApplicantsLmisStatus"));
+    assert.ok(checksSrc.includes("lmis_checked_on"));
+    assert.ok(checksSrc.includes("lmis_checked_via"));
+    assert.ok(checksSrc.includes("lmis_checked_by"));
+  });
+
+  test("Duration calculates calendar days from musaned_created_on cleanly and ignores forbidden/invalid/future dates", () => {
+    const refToday = new Date(2026, 11, 16, 22, 45, 0); // Dec 16, 2026 late local night
+
+    // 1. Contract date today -> 0 days
+    assert.equal(calculateElapsedCalendarDays("2026-12-16", refToday), 0);
+    assert.equal(formatElapsedDuration(0), "0 days");
+
+    // 2. Contract date yesterday -> 1 day (singular)
+    assert.equal(calculateElapsedCalendarDays("2026-12-15", refToday), 1);
+    assert.equal(formatElapsedDuration(1), "1 day");
+
+    // 3. Dec 10 -> Dec 16 = 6 days
+    assert.equal(calculateElapsedCalendarDays("2026-12-10", refToday), 6);
+    assert.equal(formatElapsedDuration(6), "6 days");
+
+    // 4. Missing and invalid dates -> null / "—"
+    assert.equal(calculateElapsedCalendarDays(null, refToday), null);
+    assert.equal(calculateElapsedCalendarDays("", refToday), null);
+    assert.equal(calculateElapsedCalendarDays("not-a-date", refToday), null);
+    assert.equal(calculateElapsedCalendarDays("2026-02-31", refToday), null);
+    assert.equal(formatElapsedDuration(null), "—");
+    assert.equal(formatElapsedDuration(undefined), "—");
+    assert.equal(formatElapsedDuration(Number.NaN), "—");
+
+    // 5. Future dates -> null / "—" (never negative)
+    assert.equal(calculateElapsedCalendarDays("2026-12-17", refToday), null);
+    assert.equal(calculateElapsedCalendarDays("2099-01-01", refToday), null);
+    assert.equal(formatElapsedDuration(-3), "—");
+
+    // 6. Timestamp with late hour still resolves Dec 10 local calendar day without timezone off-by-one
+    assert.equal(calculateElapsedCalendarDays("2026-12-10 23:55:00", refToday), 6);
+    assert.equal(calculateElapsedCalendarDays("2026-12-10T23:30:00Z", refToday), 6);
+  });
+
+  test("fetchOperationalWorkspaceDataV2 hydrates musaned_created_on via get_placement and avoids forbidden fallbacks", async () => {
+    const originalFetch = globalThis.fetch;
+    const yesterdayDate = new Date();
+    yesterdayDate.setDate(yesterdayDate.getDate() - 6);
+    const yyyy = yesterdayDate.getFullYear();
+    const mm = String(yesterdayDate.getMonth() + 1).padStart(2, "0");
+    const dd = String(yesterdayDate.getDate()).padStart(2, "0");
+    const sixDaysAgoIso = `${yyyy}-${mm}-${dd}`;
+
+    globalThis.fetch = (async (url: any, init?: any) => {
+      const urlStr = String(url);
+      if (urlStr.startsWith("/v1/")) {
+        return new Response("Not Found", { status: 404 });
+      }
+      const body = init?.body ? JSON.parse(init.body) : {};
+      const op = body?.op || (urlStr.includes("op=") ? new URL("http://x" + urlStr).searchParams.get("op") : "");
+
+      if (op === "get_csrf_token" || urlStr.includes("csrf")) {
+        return new Response(JSON.stringify({ message: { csrf_token: "t" } }), {
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (op === "list_applicants") {
+        return new Response(
+          JSON.stringify({
+            message: [
+              { name: "APP-M1", full_name: "Applicant With Musaned", creation: "2020-01-01 00:00:00", destination_country: "Saudi Arabia" },
+              { name: "APP-M2", full_name: "Applicant Missing Musaned", creation: "2020-01-01 00:00:00", destination_country: "Saudi Arabia" },
+            ],
+          }),
+          { headers: { "content-type": "application/json" } }
+        );
+      }
+      if (op === "list_placements") {
+        return new Response(
+          JSON.stringify({
+            message: [
+              // list row omits musaned_created_on while still having contract_signed_date: null
+              { name: "PLM-M1", applicant: "APP-M1", status: "Processing", destination_country: "Saudi Arabia", contract_signed_date: null },
+              // has musaned_imported_on and contract_signed_date ONLY, NO musaned_created_on -> Duration must remain "—"
+              { name: "PLM-M2", applicant: "APP-M2", status: "Processing", destination_country: "Saudi Arabia", contract_signed_date: "2025-01-01", musaned_created_on: null, musaned_imported_on: "2025-01-02" },
+            ],
+          }),
+          { headers: { "content-type": "application/json" } }
+        );
+      }
+      if (op === "get_placement") {
+        return new Response(
+          JSON.stringify({
+            message: {
+              name: "PLM-M1",
+              applicant: "APP-M1",
+              status: "Processing",
+              destination_country: "Saudi Arabia",
+              musaned_created_on: sixDaysAgoIso,
+            },
+          }),
+          { headers: { "content-type": "application/json" } }
+        );
+      }
+      if (op === "list_my_clearance_steps") {
+        return new Response(
+          JSON.stringify({
+            message: [
+              {
+                name: "CLR-M1",
+                placement: "PLM-M1",
+                applicant: "APP-M1",
+                step_type: "LMIS Clearance",
+                status: "In Progress",
+                lmis_status: "In Progress",
+                lmis_check_status: "checked",
+              },
+              {
+                name: "CLR-M2",
+                placement: "PLM-M2",
+                applicant: "APP-M2",
+                step_type: "LMIS Clearance",
+                status: "",
+                lmis_status: null,
+                lmis_check_status: "not_checked",
+              },
+            ],
+          }),
+          { headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ message: [] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const rows = await fetchOperationalWorkspaceDataV2("follow_up", "All");
+      const r1 = rows.find((r) => r.applicantId === "APP-M1");
+      const r2 = rows.find((r) => r.applicantId === "APP-M2");
+
+      assert.ok(r1);
+      assert.equal(r1.duration, 6);
+      assert.equal(r1.contractDays, "6 days");
+      assert.equal(r1.lmisStatus, "In Progress");
+      assert.equal(r1.lmisCheckStatus, "checked");
+
+      assert.ok(r2);
+      assert.equal(r2.duration, undefined);
+      assert.equal(r2.contractDays, "—");
+      assert.equal(r2.lmisStatus, "");
+      assert.equal(r2.lmisCheckStatus, "not_checked");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("Applicant detail mode formats clean organized JSON report payload and sends native JSON array", async () => {
+    const completedPayload = buildStructuredDetailReportPayload({
+      detailScan: {
+        isApplicantDetailPage: true,
+        confidence: "high",
+        confidenceReasons: [],
+        pageUrl: "https://lmis.gov.et/applicant/1654982",
+        pageTitle: "Applicant Detail",
+        sourceMode: "applicant_detail",
+        issuedMilestoneState: "completed",
+        issuedDate: "2026-12-10",
+        issuedEvidenceReasons: ["Issued on 2026-12-10"],
+        applicant: {
+          fullName: "SELAMAWIT BEKELE WORKU",
+          laborId: "EF14009876",
+          passportNumber: "EQ7788990",
+          jobPosition: "House Maid",
+          unclassifiedReference: "1654982",
+        },
+        needsAdditionalVerification: false,
+        warnings: [],
+      },
+      fallbackText: "SELAMAWIT BEKELE WORKU\nPassport No\nEQ7788990",
+    });
+
+    const parsedCompleted = JSON.parse(completedPayload);
+    assert.deepEqual(parsedCompleted, [
+      {
+        passport_no: "EQ7788990",
+        labor_name: "SELAMAWIT BEKELE WORKU",
+        labor_id: "EF14009876",
+        status: "Issued",
+        date: "2026-12-10",
+      },
+    ]);
+
+    const pendingPayload = buildStructuredDetailReportPayload({
+      detailScan: {
+        isApplicantDetailPage: true,
+        confidence: "high",
+        confidenceReasons: [],
+        pageUrl: "https://lmis.gov.et/applicant/1654983",
+        pageTitle: "Applicant Detail",
+        sourceMode: "applicant_detail",
+        issuedMilestoneState: "pending",
+        issuedDate: "",
+        issuedEvidenceReasons: [],
+        applicant: {
+          fullName: "AYELECH TADESSE",
+          laborId: "EF14009999",
+          passportNumber: "EQ7788991",
+          jobPosition: "House Maid",
+          unclassifiedReference: "",
+        },
+        needsAdditionalVerification: false,
+        warnings: [],
+      },
+      fallbackText: "raw text",
+    });
+    assert.deepEqual(JSON.parse(pendingPayload), [
+      {
+        passport_no: "EQ7788991",
+        labor_name: "AYELECH TADESSE",
+        labor_id: "EF14009999",
+        status: "Pending",
+      },
+    ]);
+
+    const fallbackOnly = buildStructuredDetailReportPayload({
+      detailScan: {
+        isApplicantDetailPage: true,
+        confidence: "low",
+        confidenceReasons: [],
+        pageUrl: "https://lmis.gov.et/applicant/1654984",
+        pageTitle: "Applicant Detail",
+        sourceMode: "applicant_detail",
+        issuedMilestoneState: "unknown",
+        issuedDate: "",
+        issuedEvidenceReasons: [],
+        applicant: {
+          fullName: "NO IDENTIFIERS",
+          laborId: "",
+          passportNumber: "",
+          jobPosition: "",
+          unclassifiedReference: "",
+        },
+        needsAdditionalVerification: true,
+        warnings: [],
+      },
+      fallbackText: "fallback raw detail text",
+    });
+    assert.equal(fallbackOnly, "fallback raw detail text");
+
+    const postedBodies: any[] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: any, init?: any) => {
+      postedBodies.push(init?.body ? JSON.parse(init.body) : undefined);
+      return new Response(
+        JSON.stringify({
+          message: {
+            dry_run: Boolean(postedBodies[postedBodies.length - 1]?.dry_run),
+            format: "json",
+            unmapped_columns: [],
+            summary: { rows: 1, changed: 1, unchanged: 0, not_found: 0, issued_in_lmis: 1, needs_attention: 0 },
+            rows: [],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }) as typeof fetch;
+
+    try {
+      const session = {
+        agencyOrigin: "https://travel-agency-workflow-c9cp.vercel.app",
+        user: { email: "lmis@agency.com", fullName: "LMIS Officer", roles: ["LMIS Officer"] },
+        csrfToken: "csrf-detail-json",
+      };
+      const dryRunRes = await submitLmisReportImport({ session, report: completedPayload, dryRun: true });
+      const commitRes = await submitLmisReportImport({ session, report: completedPayload, dryRun: false });
+      const webRes = await importLmisReportV2({ report: parsedCompleted, dryRun: true });
+      assert.equal(dryRunRes.ok, true);
+      assert.equal(commitRes.ok, true);
+      assert.ok(webRes.summary);
+      assert.equal(postedBodies[0].dry_run, 1);
+      assert.equal(Array.isArray(postedBodies[0].report), true);
+      assert.deepEqual(postedBodies[0].report, parsedCompleted);
+      assert.equal("dry_run" in postedBodies[1], false);
+      assert.deepEqual(postedBodies[1].report, parsedCompleted);
+      assert.equal(Array.isArray(postedBodies[2].report), true);
+      assert.deepEqual(postedBodies[2].report, parsedCompleted);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    const popupPath = path.join(process.cwd(), "lmis-contracts-extension", "src", "popup", "popup.ts");
+    const popupSource = fs.readFileSync(popupPath, "utf8");
+    assert.match(popupSource, /buildStructuredDetailReportPayload/);
+    assert.match(popupSource, /getActiveReportPayload/);
   });
 });

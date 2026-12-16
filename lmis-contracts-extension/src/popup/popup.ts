@@ -39,6 +39,7 @@ import {
   type ExtensionAuthSession,
 } from "../lib/extensionAuth";
 import {
+  buildStructuredDetailReportPayload,
   buildUnifiedContractsPackage,
   submitLmisContractsImport,
   submitLmisReportImport,
@@ -235,13 +236,23 @@ function resetBackendPreviewState() {
   if (backendResultBox) backendResultBox.style.display = "none";
 }
 
+function getActiveReportPayload(): string {
+  if (activeMode === "applicant_detail") {
+    return buildStructuredDetailReportPayload({
+      detailScan: lastDetailScan,
+      fallbackText: lastReportScan?.reportPayload,
+    });
+  }
+  return lastReportScan?.reportPayload || "";
+}
+
 function isCurrentExtractionReady(): { contracts: boolean; report: boolean; any: boolean } {
   const contracts =
     activeMode === "contracts_table" &&
     collectedRows.some((r) => Boolean(r.passport_no && r.labor_id));
   const report =
     (activeMode === "status_report" || activeMode === "applicant_detail") &&
-    Boolean(lastReportScan?.reportPayload?.trim());
+    Boolean(getActiveReportPayload().trim());
   return { contracts, report, any: contracts || report };
 }
 
@@ -1074,7 +1085,7 @@ async function runBackendPreviewCheck(): Promise<boolean> {
     return true;
   }
 
-  const reportPayload = pendingReportText || lastReportScan?.reportPayload || "";
+  const reportPayload = pendingReportText || getActiveReportPayload();
   if (!reportPayload.trim()) return false;
   pendingReportText = reportPayload;
 
@@ -1185,7 +1196,7 @@ async function handleSaveToSystem() {
       return;
     }
 
-    const reportPayload = pendingReportText || lastReportScan?.reportPayload || "";
+    const reportPayload = pendingReportText || getActiveReportPayload();
     if (!reportPayload.trim()) return;
 
     showStatus("working", "Saving status report…");
@@ -1426,7 +1437,7 @@ btnCopyFallback?.addEventListener("click", async () => {
     return;
   }
 
-  const txt = lastReportScan?.reportPayload || "";
+  const txt = getActiveReportPayload();
   if (!txt) return;
   const copied = await copyText(txt);
   showStatus(

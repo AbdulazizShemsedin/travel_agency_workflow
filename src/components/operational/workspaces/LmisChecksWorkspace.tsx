@@ -19,7 +19,10 @@ import {
   type V2LmisCheckRow,
 } from "@/lib/api/v2/lmisImport";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
-import { formatReadOnlyLmisStatus, formatReadOnlyLaborId } from "@/lib/lmis/contractsImport";
+import {
+  formatReadOnlyLaborId,
+  resolveApplicantsLmisStatus,
+} from "@/lib/lmis/contractsImport";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -34,8 +37,8 @@ export function LmisChecksWorkspace({
   corridorFilter?: string;
 }) {
   const router = useRouter();
-  const [checkTab, setCheckTab] = React.useState<"not_checked" | "checked" | "all">("not_checked");
-  const [issuedFilter, setIssuedFilter] = React.useState<"0" | "1" | "all">("0");
+  const [checkTab, setCheckTab] = React.useState<"not_checked" | "checked" | "all">("all");
+  const [issuedFilter, setIssuedFilter] = React.useState<"0" | "1" | "all">("all");
   const [stepTypeFilter, setStepTypeFilter] = React.useState<"" | "LMIS Clearance" | "Kuwait LMIS">(
     () =>
       corridorFilter === "Kuwait"
@@ -45,6 +48,16 @@ export function LmisChecksWorkspace({
         : ""
   );
   const [includeDeparted, setIncludeDeparted] = React.useState(false);
+
+  React.useEffect(() => {
+    setStepTypeFilter(
+      corridorFilter === "Kuwait"
+        ? "Kuwait LMIS"
+        : corridorFilter === "Saudi Arabia"
+        ? "LMIS Clearance"
+        : ""
+    );
+  }, [corridorFilter]);
   const [searchInput, setSearchInput] = React.useState("");
   const [debouncedSearch, setDebouncedSearch] = React.useState("");
   const [pageIndex, setPageIndex] = React.useState(0);
@@ -221,8 +234,28 @@ export function LmisChecksWorkspace({
             <span>{formatCleanErrorMessage(query.error)}</span>
           </div>
         ) : rows.length === 0 ? (
-          <div className="py-12 text-center text-xs text-slate-500 dark:text-zinc-400">
-            No LMIS steps match the current filter.
+          <div className="py-12 px-4 text-center text-xs text-slate-500 dark:text-zinc-400 space-y-2.5">
+            <div>No LMIS steps match the current filter.</div>
+            {(checkTab !== "all" || issuedFilter !== "all" || stepTypeFilter !== "" || !includeDeparted || Boolean(debouncedSearch)) && (
+              <div className="flex items-center justify-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setCheckTab("all");
+                    setIssuedFilter("all");
+                    setStepTypeFilter("");
+                    setIncludeDeparted(true);
+                    setSearchInput("");
+                    setDebouncedSearch("");
+                  }}
+                  className="h-7 px-2.5 text-[11px]"
+                >
+                  Show all LMIS steps (including Departed)
+                </Button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -241,10 +274,13 @@ export function LmisChecksWorkspace({
               <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
                 {rows.map((r: V2LmisCheckRow) => {
                   const isChecked = String(r.lmis_check_status).toLowerCase() === "checked";
-                  const lmisLabel = formatReadOnlyLmisStatus(r.lmis_status);
-                  const isIssued =
-                    String(r.step_status).toLowerCase() === "issued" ||
-                    lmisLabel.toUpperCase() === "ISSUED";
+                  const resolvedStatus = resolveApplicantsLmisStatus({
+                    lmis_status: r.lmis_status,
+                    step_status: r.step_status,
+                  });
+                  const isIssued = resolvedStatus.toUpperCase() === "ISSUED";
+                  const isRejected = resolvedStatus.toUpperCase() === "REJECTED";
+                  const lmisLabel = resolvedStatus === "—" ? "Unavailable" : resolvedStatus;
                   const reasons = formatReasons(r.lmis_rejection_reasons);
                   return (
                     <tr
@@ -311,10 +347,14 @@ export function LmisChecksWorkspace({
                             "text-[10px] font-semibold",
                             isIssued
                               ? "border-emerald-300 bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
-                              : "border-slate-300 text-slate-700 dark:text-zinc-300"
+                              : isRejected
+                              ? "border-rose-300 bg-rose-50 text-rose-800 dark:bg-rose-950/50 dark:text-rose-300"
+                              : resolvedStatus === "—"
+                              ? "border-slate-200 text-slate-500 dark:border-zinc-700 dark:text-zinc-400"
+                              : "border-blue-300 bg-blue-50 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300"
                           )}
                         >
-                          {isIssued ? "ISSUED" : lmisLabel}
+                          {lmisLabel}
                         </Badge>
                         {reasons && (
                           <div className="text-[10px] text-rose-700 dark:text-rose-300 mt-0.5">

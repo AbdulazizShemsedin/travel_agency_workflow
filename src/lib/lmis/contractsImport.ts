@@ -332,13 +332,61 @@ function parseDelimitedInput(text: string): ParsedLmisContractsInput {
   return { sourceMode: "contracts_table", rows, parseErrors: [] };
 }
 
+const VERIFICATION_ONLY_TOKENS = new Set(["CHECKED", "NOT CHECKED", "NOT_CHECKED"]);
+
+function stripVerificationToken(value?: string | null): string {
+  const clean = String(value ?? "").trim();
+  if (!clean) return "";
+  if (VERIFICATION_ONLY_TOKENS.has(clean.toUpperCase())) return "";
+  return clean;
+}
+
+/**
+ * Resolves the applicant's actual LMIS clearance status for the Applicants / Follow-up table.
+ * Strictly excludes verification indicators (`Checked`, `Not checked`) and never invents a status
+ * when the backend has not set one (returns `"—"`).
+ */
+export function resolveApplicantsLmisStatus(input?: {
+  lmis_status?: string | null;
+  step_status?: string | null;
+} | string | null): string {
+  const raw =
+    typeof input === "string" || input === null || input === undefined
+      ? stripVerificationToken(input)
+      : stripVerificationToken(input.lmis_status) || stripVerificationToken(input.step_status);
+
+  if (!raw) return "—";
+
+  const upper = raw.toUpperCase();
+  if (upper === "ISSUED" || upper === "COMPLETE" || upper === "COMPLETED") {
+    return "Issued";
+  }
+  if (upper === "IN PROGRESS") {
+    return "In Progress";
+  }
+  if (upper === "REJECTED") {
+    return "Rejected";
+  }
+  if (upper === "PENDING") {
+    return "Pending";
+  }
+  return raw;
+}
+
 export function formatReadOnlyLmisStatus(status?: string | null): string {
-  const clean = String(status ?? "").trim();
-  if (!clean || ["PENDING", "IN PROGRESS", "AWAITING LMIS IMPORT"].includes(clean.toUpperCase())) {
+  const clean = stripVerificationToken(status);
+  if (!clean || ["PENDING", "AWAITING LMIS IMPORT"].includes(clean.toUpperCase())) {
     return "Awaiting LMIS import";
   }
-  if (clean.toUpperCase() === "ISSUED" || clean.toUpperCase() === "COMPLETE" || clean.toUpperCase() === "COMPLETED") {
+  const upper = clean.toUpperCase();
+  if (upper === "ISSUED" || upper === "COMPLETE" || upper === "COMPLETED") {
     return "ISSUED";
+  }
+  if (upper === "IN PROGRESS") {
+    return "In Progress";
+  }
+  if (upper === "REJECTED") {
+    return "Rejected";
   }
   return clean;
 }

@@ -45,6 +45,33 @@ export function getCalendarDaysRemaining(
 }
 
 /**
+ * Returns non-negative integer calendar days elapsed since `dateStr`.
+ * Returns `null` when missing, invalid, or in the future (never NaN or negative).
+ */
+export function calculateElapsedCalendarDays(
+  dateStr?: string | null,
+  referenceDate: Date = new Date()
+): number | null {
+  const start = parseLocalCalendarDay(dateStr);
+  if (!start) return null;
+  const elapsed = differenceInCalendarDays(startOfDay(referenceDate), start);
+  if (!Number.isFinite(elapsed) || Number.isNaN(elapsed) || elapsed < 0) {
+    return null;
+  }
+  return elapsed;
+}
+
+/**
+ * Formats elapsed days safely (`"0 days"`, `"1 day"`, `"6 days"`, or `"—"`).
+ */
+export function formatElapsedDuration(days: number | null | undefined): string {
+  if (typeof days !== "number" || !Number.isFinite(days) || Number.isNaN(days) || days < 0) {
+    return "—";
+  }
+  return days === 1 ? "1 day" : `${days} days`;
+}
+
+/**
  * True when `dateStr` represents today or a future calendar date.
  */
 export function isTodayOrFuture(

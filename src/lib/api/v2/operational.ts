@@ -19,7 +19,13 @@ import { getApplicantV2, listApplicantsV2, V2ApplicantDetails } from "./applican
 import { getPlacementV2, listPlacementsForApplicantV2, listPlacementsV2, V2PlacementRecord } from "./placements";
 import { listMyClearanceStepsV2, getClearanceStepDocV2, V2ClearanceStepItem } from "./clearance";
 import { listClearanceGridV2, ClearanceGridRow } from "./clearance_grid";
-import { getCalendarDaysRemaining, resolveEffectiveMedical } from "./medical";
+import {
+  calculateElapsedCalendarDays,
+  formatElapsedDuration,
+  getCalendarDaysRemaining,
+  resolveEffectiveMedical,
+} from "./medical";
+import { resolveApplicantsLmisStatus } from "@/lib/lmis/contractsImport";
 import type { WorkspaceApplicantRow, OperationalStreamType } from "@/types/workspace";
 
 /**
@@ -95,23 +101,32 @@ export function resolveApplicantStage(app: any, plc: any): string {
 }
 
 /**
- * Adds `contract_signed_date` to listed placements whose list row does not carry the field, by
- * reading the full placement. A row that has the field, even empty, costs no extra request. A
- * placement that cannot be read keeps its list row, so its duration stays blank.
+ * Enriches listed placements that omit `musaned_created_on` or `contract_signed_date`
+ * by reading the full Placement via `get_placement`.
  */
-async function withContractSignedDates(placements: V2PlacementRecord[]): Promise<V2PlacementRecord[]> {
+async function withFollowUpPlacementDetails(placements: V2PlacementRecord[]): Promise<V2PlacementRecord[]> {
   const result = [...placements];
   const missing = result
     .map((p, index) => ({ p, index }))
-    .filter(({ p }) => p.name && p.status !== "Cancelled" && !("contract_signed_date" in p));
+    .filter(
+      ({ p }) =>
+        p.name &&
+        p.status !== "Cancelled" &&
+        (!("musaned_created_on" in p) || !("contract_signed_date" in p))
+    );
 
   const atOnce = 6;
   for (let start = 0; start < missing.length; start += atOnce) {
     await Promise.all(
       missing.slice(start, start + atOnce).map(async ({ p, index }) => {
         const full = await getPlacementV2(p.name).catch(() => null);
-        if (full?.contract_signed_date) {
-          result[index] = { ...p, contract_signed_date: full.contract_signed_date };
+        if (full) {
+          result[index] = {
+            ...p,
+            ...(full.contract_signed_date ? { contract_signed_date: full.contract_signed_date } : {}),
+            ...(full.musaned_created_on ? { musaned_created_on: full.musaned_created_on } : {}),
+            ...(full.musaned ? { musaned: full.musaned } : {}),
+          };
         }
       })
     );
@@ -218,8 +233,8 @@ export async function fetchOperationalWorkspaceDataV2(
       throw (placementsError || applicantsError);
     }
 
-    // The Follow-Up duration counts from the contract signed date, which the list may leave out.
-    const casePlacements = streamType === "follow_up" ? await withContractSignedDates(placements) : placements;
+    // The Follow-Up duration counts from `musaned_created_on`, which the list response may omit.
+    const casePlacements = streamType === "follow_up" ? await withFollowUpPlacementDetails(placements) : placements;
 
     const placementsByApplicant = new Map<string, V2PlacementRecord>();
     for (const p of casePlacements) {
@@ -541,17 +556,16 @@ export async function fetchOperationalWorkspaceDataV2(
         }
       }
 
-      const contractDate =
-        plc?.contract_signed_date ||
-        (applicant.creation ? String(applicant.creation).split(" ")[0] : "");
+      const contractDate = plc?.contract_signed_date || "";
+      // Authoritative Musaned contract date only (never musaned_imported_on, creation, or modified)
+      const musanedContractDate =
+        plc?.musaned_created_on ||
+        (plc as any)?.musaned?.musaned_created_on ||
+        (applicant as any)?.musaned_created_on ||
+        "";
 
-      let duration = 0;
-      if (contractDate) {
-        const cd = new Date(contractDate);
-        if (!isNaN(cd.getTime())) {
-          duration = Math.max(0, Math.floor((Date.now() - cd.getTime()) / (1000 * 60 * 60 * 24)));
-        }
-      }
+      const durationDays = calculateElapsedCalendarDays(musanedContractDate);
+      const formattedDuration = formatElapsedDuration(durationDays);
 
       const medicalDate =
         applicant.medical_issue_date ||
@@ -580,13 +594,11 @@ export async function fetchOperationalWorkspaceDataV2(
           : rawInjazPayment.toLowerCase() === "printed"
           ? "Printed"
           : "Unpaid";
-      const lmisStatus =
-        lmsStep?.lmis_status ||
-        (lmsStep?.status === "Issued" || lmsStep?.status === "Complete" || lmsStep?.status === "Completed"
-          ? "ISSUED"
-          : lmsStep?.status === "Rejected"
-          ? "REJECTED"
-          : lmsStep?.status || (plc ? "In Progress" : "Pending"));
+      const resolvedLmisStatus = resolveApplicantsLmisStatus({
+        lmis_status: lmsStep?.lmis_status,
+        step_status: lmsStep?.status,
+      });
+      const lmisStatus = resolvedLmisStatus === "—" ? "" : resolvedLmisStatus;
       const lmisRejectionReasons =
         lmsStep?.lmis_rejection_reasons ||
         (lmsStep as any)?.rejection_reasons ||
@@ -690,7 +702,7 @@ export async function fetchOperationalWorkspaceDataV2(
         emergencyContactPhone: applicant.emergency_contact_phone || (applicant as any).relative_phone || "",
         cocStatus: isKuwait ? "—" : (toClientCocStatus(applicant.coc_status) || "No COC"),
         contractDate: contractDate || "—",
-        duration: duration || 0,
+        duration: durationDays ?? undefined,
         medicalRemaining,
         medicalRemainingDays,
         injazPayment,
@@ -731,12 +743,7 @@ export async function fetchOperationalWorkspaceDataV2(
         company: plc?.contractor_name || plc?.contractor || "—",
         agencyName: plc?.contractor_name || plc?.contractor || plc?.saudi_agency_name || (plc as any)?.kuwait_agency_name || (applicant as any).agent || "—",
         stageStatus: resolveApplicantStage(applicant, plc),
-        contractDays: (() => {
-          const cDate = plc?.contract_issue_date || plc?.contract_date || plc?.contract_signed_date || (applicant as any).contract_issue_date || (applicant as any).contract_date;
-          if (!cDate) return "—";
-          const diff = Math.max(0, Math.floor((Date.now() - new Date(cDate).getTime()) / (1000 * 60 * 60 * 24)));
-          return isNaN(diff) ? "—" : `${diff} days`;
-        })(),
+        contractDays: formattedDuration,
         teshirStatus: (() => {
           if (isKuwait) {
             const rawStatus = injazStep?.status || "Pending";
@@ -780,7 +787,7 @@ export async function fetchOperationalWorkspaceDataV2(
             : "",
         lmisCheckStatus:
           lmsStep?.lmis_check_status ||
-          (lmisStatus === "ISSUED" ? "checked" : "not_checked"),
+          (lmisStatus.toUpperCase() === "ISSUED" ? "checked" : "not_checked"),
         lmisCheckedOn: lmsStep?.lmis_checked_on ? String(lmsStep.lmis_checked_on) : "",
         lmisCheckedBy: lmsStep?.lmis_checked_by ? String(lmsStep.lmis_checked_by) : "",
         lmisCheckedVia: lmsStep?.lmis_checked_via ? String(lmsStep.lmis_checked_via) : "",

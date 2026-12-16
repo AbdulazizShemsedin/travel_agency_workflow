@@ -27,7 +27,9 @@ import { LmisBulkImportModal } from "../LmisBulkImportModal";
 import {
   formatReadOnlyLmisStatus,
   formatReadOnlyLaborId,
+  resolveApplicantsLmisStatus,
 } from "@/lib/lmis/contractsImport";
+import { formatElapsedDuration } from "@/lib/api/v2/medical";
 import { OperationalColumn, WorkspaceApplicantRow } from "@/types/workspace";
 import { OperationalTable } from "../OperationalTable";
 import { ExcelSelect, ExcelDateInput } from "../ExcelCellComponents";
@@ -1821,20 +1823,20 @@ export function FollowUpWorkspace({
         );
       },
     },
-    // 6. Duration
+    // 6. Duration (calendar days since Musaned contract date `musaned_created_on`)
     {
       id: "duration",
       header: "DURATION",
-      accessorKey: "contractDays",
-      width: "55px",
+      accessorKey: "duration",
+      width: "65px",
       isReadOnly: true,
       cell: (row) => (
         <span className="font-mono text-slate-700 dark:text-zinc-300 text-[10.5px]">
-          {row.contractDays || (row.duration ? `${row.duration}d` : "—")}
+          {row.contractDays || formatElapsedDuration(row.duration)}
         </span>
       ),
     },
-    // 7. LMIS Status (Read-only — updated via Import Issued Records from LMIS)
+    // 7. LMIS Status (Read-only — actual LMIS clearance status only; verification stays on LMIS Checks)
     {
       id: "lmisStatus",
       header: isKuwaitCorridor ? "KUWAIT LMIS" : "LMIS STATUS",
@@ -1842,48 +1844,34 @@ export function FollowUpWorkspace({
       width: "120px",
       isReadOnly: true,
       cell: (row) => {
-        const displayLabel = formatReadOnlyLmisStatus(row.lmisStatus);
+        const displayLabel = resolveApplicantsLmisStatus({
+          lmis_status: row.lmisStatus,
+          step_status: row.lms?.status,
+        });
+        if (displayLabel === "—") {
+          return <span className="text-[10.5px] text-slate-400 dark:text-zinc-500">—</span>;
+        }
         const upper = displayLabel.toUpperCase();
         const isIssued = upper === "ISSUED";
         const isRejected = upper === "REJECTED";
-        const isAwaiting = displayLabel === "Awaiting LMIS import";
-        const isChecked =
-          String(row.lmisCheckStatus || (row.lms as any)?.lmis_check_status || "").toLowerCase() === "checked" ||
-          isIssued;
+        const isPending = upper === "PENDING";
         return (
-          <div className="flex flex-col items-start gap-0.5">
-            <Badge
-              variant="outline"
-              className={cn(
-                "text-[9.5px] py-0 px-1.5 font-semibold whitespace-nowrap",
-                isIssued
-                  ? "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-300"
-                  : isRejected
-                  ? "bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950 dark:text-rose-300"
-                  : isAwaiting
-                  ? "bg-slate-100 text-slate-500 border-slate-200 dark:bg-zinc-800/80 dark:text-zinc-400 dark:border-zinc-700"
-                  : "bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800"
-              )}
-              title="LMIS status is read-only and updated via LMIS import"
-            >
-              {displayLabel}
-            </Badge>
-            <span
-              className={cn(
-                "text-[8.5px] font-medium px-1 rounded border",
-                isChecked
-                  ? "text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800/70 bg-sky-50/70 dark:bg-sky-950/30"
-                  : "text-slate-400 dark:text-zinc-500 border-slate-200/80 dark:border-zinc-800"
-              )}
-              title={
-                isChecked && row.lmisCheckedOn
-                  ? `Checked ${row.lmisCheckedOn}${row.lmisCheckedVia ? ` via ${row.lmisCheckedVia}` : ""}`
-                  : "Whether LMIS status has been checked"
-              }
-            >
-              {isChecked ? "Checked" : "Not checked"}
-            </span>
-          </div>
+          <Badge
+            variant="outline"
+            className={cn(
+              "text-[9.5px] py-0 px-1.5 font-semibold whitespace-nowrap",
+              isIssued
+                ? "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-300"
+                : isRejected
+                ? "bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950 dark:text-rose-300"
+                : isPending
+                ? "bg-slate-100 text-slate-600 border-slate-200 dark:bg-zinc-800/80 dark:text-zinc-400 dark:border-zinc-700"
+                : "bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800"
+            )}
+            title="LMIS status is read-only and updated via LMIS import"
+          >
+            {displayLabel}
+          </Badge>
         );
       },
     },

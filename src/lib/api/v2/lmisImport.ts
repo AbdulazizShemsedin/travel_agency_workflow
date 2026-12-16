@@ -202,10 +202,21 @@ export async function importLmisReportV2(params: {
   report: string | unknown[] | Record<string, unknown>;
   dryRun?: boolean;
 }): Promise<V2LmisReportImport> {
-  const payloadReport =
-    typeof params.report === "string"
-      ? params.report
-      : JSON.stringify(params.report);
+  let payloadReport: string | unknown[] | Record<string, unknown> = params.report;
+  if (typeof params.report === "string") {
+    const trimmed = params.report.trim();
+    payloadReport = trimmed;
+    if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed) || (parsed && typeof parsed === "object")) {
+          payloadReport = parsed;
+        }
+      } catch {
+        // Keep raw plain-text report when not valid JSON
+      }
+    }
+  }
 
   const res = await requestV2<any>(
     "/api/method/agency_tracking.api.clearance.write?op=import_lmis_report",

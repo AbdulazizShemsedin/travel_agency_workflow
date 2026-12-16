@@ -401,22 +401,98 @@ export async function submitLmisContractsImport(params: {
   });
 }
 
+export type LmisReportPayload =
+  | string
+  | Array<Record<string, unknown>>
+  | Record<string, unknown>;
+
+/**
+ * Unwraps structured JSON report strings into native JSON arrays/objects so the
+ * HTTP request sends clean JSON (`"report": [{ ... }]`) instead of an escaped
+ * stringified JSON string, while leaving plain-text reports intact.
+ */
+export function normalizeLmisReportPayload(report: LmisReportPayload): LmisReportPayload {
+  if (typeof report !== "string") {
+    return report;
+  }
+  const trimmed = report.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed) || (parsed && typeof parsed === "object")) {
+        return parsed;
+      }
+    } catch {
+      // Plain text fallback (e.g. copied page lines starting with bracketed text)
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * Formats an Applicant Detail page scan into a clean structured 1-row JSON array
+ * matching `import_lmis_report`'s documented row keys, falling back to raw page
+ * text only when neither `passport_no` nor verified `labor_id` could be extracted.
+ */
+export function buildStructuredDetailReportPayload(params: {
+  detailScan?: ApplicantDetailScanResult | null;
+  fallbackText?: string | null;
+}): string {
+  const { detailScan, fallbackText } = params;
+  const fallback = String(fallbackText || "").trim();
+  if (!detailScan?.isApplicantDetailPage) {
+    return fallback;
+  }
+
+  const passportNo = String(detailScan.applicant?.passportNumber || "").trim();
+  const laborId = String(detailScan.applicant?.laborId || "").trim();
+  const laborName = String(detailScan.applicant?.fullName || "").trim();
+  const issuedDate = String(detailScan.issuedDate || "").trim();
+
+  if (!passportNo && !laborId) {
+    return fallback;
+  }
+
+  const row: Record<string, string> = {};
+  if (passportNo) row.passport_no = passportNo;
+  if (laborName) row.labor_name = laborName;
+  if (laborId) row.labor_id = laborId;
+
+  if (detailScan.issuedMilestoneState === "completed") {
+    row.status = "Issued";
+  } else if (detailScan.issuedMilestoneState === "pending") {
+    row.status = "Pending";
+  }
+  if (issuedDate) {
+    row.date = issuedDate;
+  }
+
+  return JSON.stringify([row], null, 2);
+}
+
 /**
  * Directly invokes `import_lmis_report` for ordinary LMIS status tables or
- * Applicant Detail page text fallback. Never marks clearance steps Issued.
+ * Applicant Detail pages. Never marks clearance steps Issued.
  */
 export async function submitLmisReportImport(params: {
   session: ExtensionAuthSession;
-  report: string;
+  report: LmisReportPayload;
   dryRun: boolean;
 }): Promise<ApiCallResult<ReportImportResponse>> {
-  const cleanReport = String(params.report || "").trim();
-  if (!cleanReport) {
+  const normalizedReport = normalizeLmisReportPayload(params.report);
+  const isEmpty =
+    typeof normalizedReport === "string"
+      ? normalizedReport.length === 0
+      : Array.isArray(normalizedReport)
+      ? normalizedReport.length === 0
+      : Object.keys(normalizedReport || {}).length === 0;
+  if (isEmpty) {
     return { ok: false, statusCode: 400, message: "No LMIS report content to submit." };
   }
 
   return postClearanceWrite<ReportImportResponse>(params.session, "import_lmis_report", {
-    report: cleanReport,
+    report: normalizedReport,
     ...(params.dryRun ? { dry_run: 1 } : {}),
   });
 }
