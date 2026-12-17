@@ -61,10 +61,11 @@ Returns pre-aggregated, RBAC-scoped counts and modal row payloads across all 4 d
 
 **Requested Additions:**
 1. Include `cv_generated_on` (ISO datetime/date or `null`, reflecting latest `CV Record.generated_on` for applicants in CV Generated / eligible pre-placement status) in `applicant.read?op=list_applicants` and `get_applicant` — **OR** return `musaned.not_imported_30d` in `get_operations_cards`.
-2. Add Musaned batch import history endpoint:
+2. Return a full UTC ISO-8601 timestamp for `musaned_imported_on` (e.g., `2026-12-17T20:58:00Z`) in `list_placements`, `get_placement`, and `list_musaned_imports` rather than truncating to date-only `YYYY-MM-DD`, so elapsed relative time (`Just now`, `X minutes ago`, `X hours ago`) and `Africa/Addis_Ababa` tooltip formatting remain exact across midnight.
+3. Add Musaned batch import history endpoint:
    - `POST /api/method/agency_tracking.api.document.read?op=list_musaned_imports`
-   - Response: `{ last_imported_on, batches: [{ import_id, imported_on, imported_by, file_name, matched_count, created_count, needs_attention_count, attention_items: [...] }] }`
-3. Ensure `import_musaned_report` populates and returns `employer_name` / `sponsor_name` and `musaned_imported_on` directly on `list_placements`.
+   - Response: `{ last_imported_on, batches: [{ import_id, imported_on, imported_by, file_name, matched_count, created_count }] }`
+4. Ensure `import_musaned_report` populates and returns `employer_name` / `sponsor_name` and `musaned_imported_on` directly on `list_placements`.
 
 ### 4.3 Departure & Reschedule (`record_reschedule`)
 1. Support optional **`missed_reason`** (string) on `placement.write?op=record_reschedule` (currently `record_reschedule` only accepts `reschedule_cause: "Internal" | "Airport"`, `reschedule_date`, and `reschedule_cost`).
@@ -87,25 +88,8 @@ Returns pre-aggregated, RBAC-scoped counts and modal row payloads across all 4 d
 
 ---
 
-## 5. Backend Permission Changes Required for Monitor-Only Admin (Owner)
-
-Currently, the frontend enforces Monitor-Only Admin restrictions (`isMonitorOnlyAdmin`), hiding task-execution controls and blocking client-side submission for `Admin` / `Administrator` / `System Manager` on operational workflow actions (`registerApplicant`, `generateCv`, `manageClearances`, `manageMedical`, `manageTicketing`, `editLms`, `editInjaz`, `editWakala`, `createStamp`, `createTicket`, `createDeparture`, `editEmbassy`, `editTelesign`, bulk LMIS/Musaned workflow execution, reschedule, and undo step).
-
-**Backend Gap:** Backend RBAC (`roles.py`) currently treats `Admin` / `Administrator` / `System Manager` as universal write roles on operational RPCs.  
-**Requested Backend Update:**  
-Block write access for `Admin` (or designated Owner monitoring role) on applicant-workflow mutations while **retaining** Admin access to:
-- Monitoring / Read RPCs (`list_*`, `get_*`, `reports.*`, `dashboard.*`, `notification.read`)
-- System configuration (`settings.write`, user/employee management `frappe.client.*`, contractor directory management, RBAC configuration)
-- Management domains (`finance`, `complaint`, `communication`) per policy.
-
-Specifically, restrict `Admin` from calling operational workflow execution RPCs unless explicitly authorized as an operator:
-- `applicant.write?op=register_applicant`, `update_applicant`, `generate_cv`
-- `placement.write?op=select_candidate`, `advance_placement`, `record_ticket`, `record_departure`, `record_reschedule`, `cancel_case`
-- `clearance.write?op=start_clearance_step`, `complete_clearance_step`, `reopen_clearance_step`, `record_medical_result`, `record_selected_medical_result`, `update_lmis_issue_date`, `import_lmis_contracts`, `import_lmis_status_report`
-- `document.write?op=import_musaned_report`
-- `system.write?op=undo_last_step` (on `Applicant`, `Placement`, `Clearance Step`)
-
-Return structured HTTP `403 PermissionError` with clean message `"Admin / Owner accounts are monitor-only for operational workflow tasks."`
+## 5. Role & Permission Alignment
+`Admin` / `Administrator` / `System Manager` retains full administrative and operational workflow privileges across the portal (matching existing `roles.py` universal access). No backend restriction blocking Admin from operational RPCs is requested unless a distinct read-only/Owner role is introduced later.
 
 ---
 
