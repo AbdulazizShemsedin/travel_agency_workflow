@@ -1,4 +1,5 @@
 import type {
+  V2LmisCheckRow,
   V2LmisImport,
   V2LmisImportListItem,
   V2LmisImportRow,
@@ -481,9 +482,11 @@ export function resetLmisWatcherSession(userKey?: string): void {
   if (userKey) {
     const norm = normalizeUserKey(userKey);
     userWatcherStates.delete(norm);
+    checkWatcherStates.delete(norm);
     if (typeof window !== "undefined") {
       try {
         window.sessionStorage.removeItem(getStorageKey(norm));
+        window.sessionStorage.removeItem(getCheckStorageKey(norm));
       } catch {
         // Ignore
       }
@@ -491,4 +494,177 @@ export function resetLmisWatcherSession(userKey?: string): void {
     return;
   }
   userWatcherStates.clear();
+  checkWatcherStates.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Session baseline & dedup for `list_lmis_checks` (catches `import_lmis_report` / Mode B Issued transitions)
+// ---------------------------------------------------------------------------
+
+interface CheckStepSnapshot {
+  stepStatus: string;
+  checkedOn: string;
+}
+
+interface UserCheckWatcherState {
+  initialized: boolean;
+  stepsByName: Map<string, CheckStepSnapshot>;
+  toastedKeys: Set<string>;
+}
+
+const checkWatcherStates = new Map<string, UserCheckWatcherState>();
+let lmisCheckChannel: BroadcastChannel | null = null;
+
+function getCheckStorageKey(userKey: string): string {
+  return `lmis_seen_check_issued_v1:${normalizeUserKey(userKey)}`;
+}
+
+function loadPersistedCheckKeys(userKey: string): Set<string> {
+  const seen = new Set<string>();
+  if (typeof window === "undefined") return seen;
+  try {
+    const raw = window.sessionStorage.getItem(getCheckStorageKey(userKey));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        parsed.forEach((k) => {
+          if (typeof k === "string" && k.trim()) seen.add(k.trim());
+        });
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return seen;
+}
+
+function persistCheckKeys(userKey: string, keys: Set<string>): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(getCheckStorageKey(userKey), JSON.stringify(Array.from(keys).slice(-250)));
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+function getOrCreateCheckWatcherState(userKey: string): UserCheckWatcherState {
+  const norm = normalizeUserKey(userKey);
+  let state = checkWatcherStates.get(norm);
+  if (!state) {
+    state = {
+      initialized: false,
+      stepsByName: new Map(),
+      toastedKeys: loadPersistedCheckKeys(norm),
+    };
+    checkWatcherStates.set(norm, state);
+  }
+  return state;
+}
+
+function broadcastCheckKeys(userKey: string, keys: string[]): void {
+  if (typeof window === "undefined" || keys.length === 0) return;
+  const norm = normalizeUserKey(userKey);
+  try {
+    if (!lmisCheckChannel && "BroadcastChannel" in window) {
+      lmisCheckChannel = new BroadcastChannel("lmis_report_check_toast_dedup");
+      lmisCheckChannel.onmessage = (event) => {
+        const msg = event.data;
+        if (msg && typeof msg.userKey === "string" && Array.isArray(msg.keys)) {
+          const target = getOrCreateCheckWatcherState(msg.userKey);
+          msg.keys.forEach((k: string) => {
+            if (typeof k === "string" && k.trim()) target.toastedKeys.add(k.trim());
+          });
+          persistCheckKeys(msg.userKey, target.toastedKeys);
+        }
+      };
+    }
+    lmisCheckChannel?.postMessage({ userKey: norm, keys });
+  } catch {
+    // Ignore BroadcastChannel unavailability
+  }
+}
+
+/**
+ * Detects newly Issued transitions produced by `import_lmis_report` (Mode B / Status Report)
+ * from `list_lmis_checks` polling without replaying historical rows or duplicating Mode A (`lmis_contracts`) toasts.
+ */
+export function selectNewLmisReportTransitionsFromChecks(
+  rows: V2LmisCheckRow[],
+  userKey: string
+): LmisStatusTransitionItem[] {
+  const state = getOrCreateCheckWatcherState(userKey);
+  if (!Array.isArray(rows) || rows.length === 0) {
+    state.initialized = true;
+    return [];
+  }
+
+  if (!state.initialized) {
+    state.initialized = true;
+    const baselineKeys: string[] = [];
+    for (const row of rows) {
+      const stepName = String(row?.clearance_step || "").trim();
+      if (!stepName) continue;
+      const stepStatus = String(row?.step_status || "").trim();
+      const checkedOn = String(row?.lmis_checked_on || "").trim();
+      state.stepsByName.set(stepName, { stepStatus, checkedOn });
+      if (normalizeStatusToken(stepStatus) === "issued") {
+        const dedupKey = `check:${stepName}:${checkedOn || "issued"}`;
+        if (!state.toastedKeys.has(dedupKey)) {
+          state.toastedKeys.add(dedupKey);
+          baselineKeys.push(dedupKey);
+        }
+      }
+    }
+    if (baselineKeys.length > 0) {
+      persistCheckKeys(userKey, state.toastedKeys);
+      broadcastCheckKeys(userKey, baselineKeys);
+    }
+    return [];
+  }
+
+  const transitions: LmisStatusTransitionItem[] = [];
+  const newKeys: string[] = [];
+
+  for (const row of rows) {
+    const stepName = String(row?.clearance_step || "").trim();
+    if (!stepName) continue;
+
+    const prev = state.stepsByName.get(stepName);
+    const stepStatus = String(row?.step_status || "").trim();
+    const checkedOn = String(row?.lmis_checked_on || "").trim();
+    const checkedVia = normalizeStatusToken(row?.lmis_checked_via);
+
+    state.stepsByName.set(stepName, { stepStatus, checkedOn });
+
+    if (normalizeStatusToken(stepStatus) !== "issued") continue;
+    // `import_lmis_contracts` already has dedicated batch history via `list_lmis_imports`
+    if (checkedVia === "lmis_contracts") continue;
+    if (prev && normalizeStatusToken(prev.stepStatus) === "issued") continue;
+
+    const dedupKey = `check:${stepName}:${checkedOn || "issued"}`;
+    if (state.toastedKeys.has(dedupKey)) continue;
+
+    state.toastedKeys.add(dedupKey);
+    newKeys.push(dedupKey);
+
+    const prevDisplay = prev?.stepStatus ? cleanDisplayStatus(prev.stepStatus) : null;
+    transitions.push({
+      key: dedupKey,
+      applicantId: cleanDisplayStatus(row.applicant),
+      applicantName: formatApplicantDisplayName(row.full_name, null),
+      passportNumber: cleanDisplayStatus(row.passport_number),
+      previousStatus: prevDisplay && normalizeStatusToken(prevDisplay) !== "issued" ? prevDisplay : null,
+      newStatus: "Issued",
+      sourceLabel: "LMIS Status Report",
+      importName: null,
+      batchId: null,
+    });
+  }
+
+  if (newKeys.length > 0) {
+    persistCheckKeys(userKey, state.toastedKeys);
+    broadcastCheckKeys(userKey, newKeys);
+  }
+
+  return transitions;
 }

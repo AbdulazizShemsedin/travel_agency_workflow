@@ -124,6 +124,9 @@ export function QueryProvider({ children }: { children: React.ReactNode }) {
         "applicants-placement-join",
         "v2_lmis_imports",
         "v2_lmis_checks",
+        "v2_live_alerts",
+        "v2_sent_notifications",
+        "v2_my_todos",
       ];
       refreshKeys.forEach((key) => {
         void queryClient.invalidateQueries({ queryKey: [key] });

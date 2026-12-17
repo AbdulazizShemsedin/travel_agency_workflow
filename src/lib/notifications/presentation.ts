@@ -505,6 +505,18 @@ function markKeyAsToasted(userKey: string, key: string): void {
   }
 }
 
+export function hasAlertKeyBeenSeen(userKey: string, key: string): boolean {
+  if (!key) return false;
+  return getSessionSeenSet(userKey).has(key);
+}
+
+export function markAlertKeysDelivered(userKey: string, keys: string[]): void {
+  const validKeys = keys.map((k) => String(k || "").trim()).filter(Boolean);
+  for (const key of validKeys) {
+    markKeyAsToasted(userKey, key);
+  }
+}
+
 export function resetSessionToastDeduplication(userKey?: string): void {
   if (userKey) {
     const normalized = userKey.toLowerCase().trim();

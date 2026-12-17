@@ -76,7 +76,9 @@ function NotificationsContent() {
   } = useQuery({
     queryKey: ["v2_live_alerts"],
     queryFn: getLiveAlertsV2,
+    staleTime: 0,
     refetchInterval: 30000,
+    refetchOnWindowFocus: true,
   });
 
   const alerts = React.useMemo<V2LiveAlertItem[]>(() => {
@@ -97,7 +99,9 @@ function NotificationsContent() {
   } = useQuery({
     queryKey: ["v2_sent_notifications", sentPage],
     queryFn: () => getSentNotificationsV2(sentPage, 50),
+    staleTime: 0,
     refetchInterval: 30000,
+    refetchOnWindowFocus: true,
   });
 
   // Tab 3: My Tasks ("list_my_todos")
@@ -109,7 +113,9 @@ function NotificationsContent() {
   } = useQuery<V2UserTodoItem[]>({
     queryKey: ["v2_my_todos", "Open"],
     queryFn: () => listMyTodosV2("Open"),
+    staleTime: 0,
     refetchInterval: 30000,
+    refetchOnWindowFocus: true,
   });
 
   const sentNotifications = React.useMemo<V2SentNotificationItem[]>(() => {

@@ -111,8 +111,39 @@ export function ReminderSettingsPanel({ isAdmin }: { isAdmin: boolean }) {
     },
     onSuccess: (updated) => {
       queryClient.setQueryData(["v2_reminder_settings"], updated);
+      void queryClient.invalidateQueries({ queryKey: ["v2_notification_settings"] });
       setDirtyKeys(new Set());
       toast.success("Reminder settings updated");
+    },
+    onError: (err) => {
+      toast.error(formatCleanErrorMessage(err));
+    },
+  });
+
+  const disabledDefinitions = React.useMemo(
+    () => definitions.filter((def) => !Boolean(Number(def.enabled ?? 0))),
+    [definitions]
+  );
+
+  const enableAllMutation = useMutation({
+    mutationFn: async () => {
+      const payload: Record<string, { enabled: 1 }> = {};
+      for (const def of disabledDefinitions) {
+        payload[def.key] = { enabled: 1 };
+      }
+      if (Object.keys(payload).length === 0) {
+        return getReminderSettingsV2();
+      }
+      await updateReminderSettingsV2(payload);
+      // Verify persisted backend state by reading back
+      return getReminderSettingsV2();
+    },
+    onSuccess: (verified) => {
+      queryClient.setQueryData(["v2_reminder_settings"], verified);
+      void queryClient.invalidateQueries({ queryKey: ["v2_notification_settings"] });
+      toast.success("All reminder categories enabled", {
+        description: "Existing trigger days and recipient roles were preserved.",
+      });
     },
     onError: (err) => {
       toast.error(formatCleanErrorMessage(err));
@@ -130,6 +161,7 @@ export function ReminderSettingsPanel({ isAdmin }: { isAdmin: boolean }) {
         },
       });
       queryClient.setQueryData(["v2_reminder_settings"], updated);
+      void queryClient.invalidateQueries({ queryKey: ["v2_notification_settings"] });
       toast.success(`Reset "${def.label}" to backend defaults`);
     } catch (err) {
       toast.error(formatCleanErrorMessage(err));
@@ -150,20 +182,37 @@ export function ReminderSettingsPanel({ isAdmin }: { isAdmin: boolean }) {
             </CardDescription>
           </div>
           {isAdmin && (
-            <Button
-              type="button"
-              size="sm"
-              disabled={dirtyKeys.size === 0 || saveMutation.isPending}
-              onClick={() => saveMutation.mutate(undefined)}
-              className="h-8 text-xs bg-emerald-800 hover:bg-emerald-900 text-white font-semibold"
-            >
-              {saveMutation.isPending ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
-              ) : (
-                <Save className="h-3.5 w-3.5 mr-1.5" />
+            <div className="flex flex-wrap items-center gap-2">
+              {disabledDefinitions.length > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={enableAllMutation.isPending || saveMutation.isPending}
+                  onClick={() => enableAllMutation.mutate()}
+                  className="h-8 text-xs border-emerald-300 text-emerald-800 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/30 font-semibold"
+                >
+                  {enableAllMutation.isPending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
+                  ) : null}
+                  Enable All ({disabledDefinitions.length} Off)
+                </Button>
               )}
-              Save Reminder Changes ({dirtyKeys.size})
-            </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={dirtyKeys.size === 0 || saveMutation.isPending}
+                onClick={() => saveMutation.mutate(undefined)}
+                className="h-8 text-xs bg-emerald-800 hover:bg-emerald-900 text-white font-semibold"
+              >
+                {saveMutation.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
+                ) : (
+                  <Save className="h-3.5 w-3.5 mr-1.5" />
+                )}
+                Save Reminder Changes ({dirtyKeys.size})
+              </Button>
+            </div>
           )}
         </div>
       </CardHeader>

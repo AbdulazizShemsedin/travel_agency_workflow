@@ -411,6 +411,7 @@ export default function SettingsPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["v2_notification_settings"] });
+      queryClient.invalidateQueries({ queryKey: ["v2_reminder_settings"] });
       toast.success("Notification Settings Saved");
     },
     onError: (err: any) => {

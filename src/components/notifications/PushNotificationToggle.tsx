@@ -37,44 +37,40 @@ import {
   getLiveAlertsV2,
   setAlertStateV2,
   getPushSubscriptionStatusV2,
-  subscribeToPushV2,
-  unsubscribeFromPushV2,
   sendTestPushV2,
-  getVapidPublicKeyV2,
   regenerateVapidKeysV2,
   V2LiveAlertItem,
 } from "@/lib/api/v2/notifications";
 import {
   classifyNotificationPriority,
   getAlertStableKey,
+  hasAlertKeyBeenSeen,
   isAlertUnread,
+  markAlertKeysDelivered,
   resolveNotificationTarget,
   sanitizeNotificationText,
   selectLiveAlertsToToast,
   sortLiveAlertsByPriority,
 } from "@/lib/notifications/presentation";
 import {
+  getBlockedPermissionGuidance,
+  syncOrRecoverPushSubscription,
+  unregisterDevicePushSubscription,
+  type PushRegistrationStatus,
+} from "@/lib/notifications/pushSubscription";
+import {
   testStorageConnectionV2,
   V2StorageConnectionStatus,
 } from "@/lib/api/v2/storage";
 import { useAuth } from "@/components/providers/AuthProvider";
-
-function urlBase64ToUint8Array(base64String: string): Uint8Array {
-  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
-  const rawData = window.atob(base64);
-  const outputArray = new Uint8Array(rawData.length);
-  for (let i = 0; i < rawData.length; ++i) {
-    outputArray[i] = rawData.charCodeAt(i);
-  }
-  return outputArray;
-}
 
 export function PushNotificationToggle() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { user, roles, authUser } = useAuth();
   const [isPushEnabled, setIsPushEnabled] = React.useState<boolean>(false);
+  const [pushStatus, setPushStatus] = React.useState<PushRegistrationStatus>("default");
+  const [permissionState, setPermissionState] = React.useState<NotificationPermission | "unsupported">("default");
   const [isSupported, setIsSupported] = React.useState<boolean>(true);
   const [isLoading, setIsLoading] = React.useState<boolean>(false);
   const [isModalOpen, setIsModalOpen] = React.useState<boolean>(false);
@@ -100,13 +96,108 @@ export function PushNotificationToggle() {
     });
   }, [authUser, roles]);
 
-  // Fetch authoritative server-backed live alerts for internal staff (every 30s)
+  // Fetch authoritative server-backed live alerts for internal staff (every 30s + on tab visibility return)
   const { data: liveAlertsData } = useQuery({
     queryKey: ["v2_live_alerts"],
     queryFn: getLiveAlertsV2,
     enabled: Boolean(user),
+    staleTime: 0,
     refetchInterval: 30000,
+    refetchOnWindowFocus: true,
   });
+
+  // Visibility-aware synchronization when user switches back to an open agency tab
+  React.useEffect(() => {
+    if (!user || typeof document === "undefined" || typeof window === "undefined") return;
+    const syncAlertsNow = () => {
+      if (document.visibilityState === "visible") {
+        void queryClient.invalidateQueries({ queryKey: ["v2_live_alerts"] });
+        void queryClient.invalidateQueries({ queryKey: ["v2_sent_notifications"] });
+        void queryClient.invalidateQueries({ queryKey: ["v2_my_todos"] });
+      }
+    };
+    document.addEventListener("visibilitychange", syncAlertsNow);
+    window.addEventListener("focus", syncAlertsNow);
+    return () => {
+      document.removeEventListener("visibilitychange", syncAlertsNow);
+      window.removeEventListener("focus", syncAlertsNow);
+    };
+  }, [queryClient, user]);
+
+  // Helper to show one deduplicated in-app alert toast with safe route action
+  const showAlertToast = React.useCallback(
+    (alert: Partial<V2LiveAlertItem> & { url?: string; tag?: string }) => {
+      const priority = classifyNotificationPriority(alert);
+      const target = resolveNotificationTarget(alert, { isAgency: false });
+      const title = sanitizeNotificationText(alert.title || "Operational Alert", "Operational Alert");
+      const rawBody = sanitizeNotificationText(alert.body || alert.description || "");
+      const candidateTag =
+        alert.applicant_name && !title.includes(alert.applicant_name) && !rawBody.includes(alert.applicant_name)
+          ? `${alert.applicant_name}${alert.passport_number ? ` (${alert.passport_number})` : ""}`
+          : "";
+      const description = [candidateTag, rawBody].filter(Boolean).join(" — ");
+      const key = getAlertStableKey(alert);
+
+      const toastOptions = {
+        id: `live-alert-${key || Date.now()}`,
+        description: description || undefined,
+        action: {
+          label: target.label,
+          onClick: () => {
+            router.push(target.href);
+          },
+        },
+        duration: priority.rank <= 2 ? 10000 : 7500,
+      };
+
+      if (priority.toastVariant === "error") {
+        sonnerToast.error(title, toastOptions);
+      } else if (priority.toastVariant === "info") {
+        sonnerToast.info(title, toastOptions);
+      } else {
+        sonnerToast.warning(title, toastOptions);
+      }
+    },
+    [router]
+  );
+
+  // Listen for Service Worker messages: foreground push -> immediate toast (no OS duplicate), background push -> dedup key
+  React.useEffect(() => {
+    if (!user || typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const msg = event?.data;
+      if (!msg || typeof msg !== "object") return;
+
+      if (msg.type === "PUSH_FOREGROUND_ALERT" && msg.alert) {
+        const alert = msg.alert as V2LiveAlertItem & { tag?: string; url?: string };
+        const key = String(alert.alert_key || alert.tag || getAlertStableKey(alert)).trim();
+        if (key && hasAlertKeyBeenSeen(user, key)) {
+          return;
+        }
+        if (key) {
+          markAlertKeysDelivered(user, [key]);
+        }
+        showAlertToast(alert);
+        void queryClient.invalidateQueries({ queryKey: ["v2_live_alerts"] });
+        void queryClient.invalidateQueries({ queryKey: ["v2_sent_notifications"] });
+        void queryClient.invalidateQueries({ queryKey: ["v2_my_todos"] });
+      } else if (msg.type === "PUSH_BACKGROUND_DELIVERED") {
+        const key = String(msg.alert_key || "").trim();
+        if (key) {
+          markAlertKeysDelivered(user, [key]);
+        }
+        void queryClient.invalidateQueries({ queryKey: ["v2_live_alerts"] });
+        void queryClient.invalidateQueries({ queryKey: ["v2_sent_notifications"] });
+        void queryClient.invalidateQueries({ queryKey: ["v2_my_todos"] });
+      }
+    };
+
+    navigator.serviceWorker.addEventListener("message", handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener("message", handleSwMessage);
+    };
+  }, [queryClient, showAlertToast, user]);
 
   const sortedLiveAlerts = React.useMemo<V2LiveAlertItem[]>(() => {
     return sortLiveAlertsByPriority(liveAlertsData?.alerts || []);
@@ -127,55 +218,51 @@ export function PushNotificationToggle() {
     staleTime: 15000,
   });
 
-  React.useEffect(() => {
-    if (serverPushStatus && typeof serverPushStatus.subscribed === "boolean") {
-      setIsPushEnabled(serverPushStatus.subscribed);
-      localStorage.setItem("push_notifications_enabled", String(serverPushStatus.subscribed));
-    }
-  }, [serverPushStatus]);
-
-  // 1. Check browser support and current subscription status on mount
+  // 1. Register /sw.js, check device permission + PushManager state, and auto-recover already-granted subscriptions cleanly
   React.useEffect(() => {
     if (typeof window === "undefined") return;
 
     if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
       setIsSupported(false);
+      setPushStatus("unsupported");
+      setPermissionState("unsupported");
+      setIsPushEnabled(false);
       return;
     }
 
-    const checkSubscriptionStatus = async () => {
-      try {
-        const storedPref = localStorage.getItem("push_notifications_enabled");
-        const permission = Notification.permission;
+    setPermissionState(Notification.permission);
+    if (!user) return;
 
-        if (typeof serverPushStatus?.subscribed === "boolean") {
-          setIsPushEnabled(serverPushStatus.subscribed);
-          return;
-        }
-
-        if (permission === "granted" && storedPref === "true") {
-          const reg = await navigator.serviceWorker.getRegistration("/sw.js");
-          if (reg) {
-            const sub = await reg.pushManager.getSubscription();
-            if (sub) {
-              setIsPushEnabled(true);
-              return;
-            }
-          }
-        }
-
-        setIsPushEnabled(false);
-      } catch (err) {
-        console.warn("Failed to check push subscription status:", err);
+    let cancelled = false;
+    void (async () => {
+      const outcome = await syncOrRecoverPushSubscription({
+        userKey: user,
+        userInitiated: false,
+        serverSubscribed: serverPushStatus?.subscribed,
+      });
+      if (cancelled) return;
+      setPushStatus(outcome.status);
+      setPermissionState(outcome.permission);
+      setIsPushEnabled(outcome.isPushEnabled);
+      if (outcome.recovered) {
+        void queryClient.invalidateQueries({ queryKey: ["push_subscription_status", user] });
       }
+    })();
+
+    return () => {
+      cancelled = true;
     };
+  }, [queryClient, serverPushStatus?.subscribed, user]);
 
-    checkSubscriptionStatus();
-  }, [serverPushStatus]);
-
-  // 2. Prompt user immediately upon login if push notifications are not enabled (max once across sessions)
+  // 2. Prompt user once on first session if desktop notifications are not yet enabled (skip when blocked or already active)
   React.useEffect(() => {
-    if (user && isSupported && !isPushEnabled) {
+    if (
+      user &&
+      isSupported &&
+      !isPushEnabled &&
+      pushStatus === "default" &&
+      permissionState === "default"
+    ) {
       const storageKey = `push_prompt_shown_${user.toLowerCase()}`;
       const alreadyPrompted = localStorage.getItem(storageKey) || sessionStorage.getItem(storageKey);
 
@@ -183,10 +270,10 @@ export function PushNotificationToggle() {
         localStorage.setItem(storageKey, "true");
         sessionStorage.setItem(storageKey, "true");
         const timer = setTimeout(() => {
-          sonnerToast.warning("Push Notifications Disabled", {
-            description: "Real-time desktop push alerts are currently disabled. Enable them to receive instant updates.",
+          sonnerToast.warning("Enable Desktop Notifications", {
+            description: "Allow desktop notifications so urgent flight and deadline alerts reach you even in background tabs.",
             action: {
-              label: "Enable Push",
+              label: "Enable",
               onClick: () => {
                 setModalAction("enable");
                 setIsModalOpen(true);
@@ -199,9 +286,9 @@ export function PushNotificationToggle() {
         return () => clearTimeout(timer);
       }
     }
-  }, [user, isSupported, isPushEnabled]);
+  }, [isPushEnabled, isSupported, permissionState, pushStatus, user]);
 
-  // Server-backed Live Alert Toast Dispatcher (deduped across 30s polls, refreshes & tabs; zero fabricated notifications)
+  // Server-backed Live Alert Toast Dispatcher (deduped across 30s polls, SW messages, refreshes & tabs)
   React.useEffect(() => {
     if (!user) return;
     if (!sortedLiveAlerts || sortedLiveAlerts.length === 0) return;
@@ -210,33 +297,7 @@ export function PushNotificationToggle() {
     if (toShow.length === 0) return;
 
     toShow.forEach((alert) => {
-      const priority = classifyNotificationPriority(alert);
-      const target = resolveNotificationTarget(alert, { isAgency: false });
-      const title = sanitizeNotificationText(alert.title || "Operational Alert", "Operational Alert");
-      const rawBody = sanitizeNotificationText(alert.body || alert.description || "");
-      const candidateTag =
-        alert.applicant_name && !title.includes(alert.applicant_name) && !rawBody.includes(alert.applicant_name)
-          ? `${alert.applicant_name}${alert.passport_number ? ` (${alert.passport_number})` : ""}`
-          : "";
-      const description = [candidateTag, rawBody].filter(Boolean).join(" — ");
-
-      const toastOptions = {
-        id: `live-alert-${getAlertStableKey(alert)}`,
-        description: description || undefined,
-        action: {
-          label: target.label,
-          onClick: () => {
-            router.push(target.href);
-          },
-        },
-        duration: priority.rank <= 2 ? 10000 : 7500,
-      };
-
-      if (priority.toastVariant === "error") {
-        sonnerToast.error(title, toastOptions);
-      } else {
-        sonnerToast.warning(title, toastOptions);
-      }
+      showAlertToast(alert);
     });
 
     if (overflowCount > 0) {
@@ -250,7 +311,7 @@ export function PushNotificationToggle() {
         duration: 6000,
       });
     }
-  }, [router, sortedLiveAlerts, user]);
+  }, [router, showAlertToast, sortedLiveAlerts, user]);
 
   const showFeedback = (text: string, type: "success" | "error" = "success") => {
     const cleanText = type === "error" ? formatCleanErrorMessage(text) : text;
@@ -268,62 +329,34 @@ export function PushNotificationToggle() {
     setIsPopoverOpen(false);
   };
 
-  // 3. Enable Push Notifications
+  // 3. Enable Push Notifications (user-initiated)
   const handleEnablePush = async () => {
     setIsLoading(true);
     try {
-      const reg = await navigator.serviceWorker.register("/sw.js");
-      await navigator.serviceWorker.ready;
+      const outcome = await syncOrRecoverPushSubscription({
+        userKey: user,
+        userInitiated: true,
+        serverSubscribed: serverPushStatus?.subscribed,
+      });
 
-      const permission = await Notification.requestPermission();
-      if (permission !== "granted") {
-        showFeedback("Notification permission was not granted by your browser.", "error");
-        setIsLoading(false);
-        setIsModalOpen(false);
+      setPushStatus(outcome.status);
+      setPermissionState(outcome.permission);
+      setIsPushEnabled(outcome.isPushEnabled);
+
+      if (outcome.status !== "active") {
+        showFeedback(outcome.message || "Notification permission was not granted by your browser.", "error");
+        if (outcome.status !== "denied") {
+          setIsModalOpen(false);
+        }
         return;
       }
 
-      // Fetch authoritative VAPID public key dynamically from backend (zero hardcoding)
-      const vapidKey = await getVapidPublicKeyV2();
-
-      const existing = await reg.pushManager.getSubscription();
-      if (existing) {
-        await existing.unsubscribe();
-      }
-
-      const applicationServerKey = urlBase64ToUint8Array(vapidKey);
-      const subscription = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: applicationServerKey as any,
-      });
-
-      const p256dhKey = subscription.getKey("p256dh");
-      const authKey = subscription.getKey("auth");
-      const p256dh = p256dhKey
-        ? btoa(String.fromCharCode.apply(null, Array.from(new Uint8Array(p256dhKey))))
-        : "";
-      const auth = authKey
-        ? btoa(String.fromCharCode.apply(null, Array.from(new Uint8Array(authKey))))
-        : "";
-
-      await subscribeToPushV2(subscription.endpoint, p256dh, auth);
       queryClient.invalidateQueries({ queryKey: ["push_subscription_status"] });
-
-      localStorage.setItem("push_notifications_enabled", "true");
-      setIsPushEnabled(true);
       setIsModalOpen(false);
-
       showFeedback("✓ Desktop push notifications successfully enabled!");
       sonnerToast.success("Push Notifications Enabled", {
-        description: "You will now receive instant desktop notifications for visas, clearances, and updates.",
+        description: "You will now receive instant alerts while working here or in the background.",
       });
-
-      if (reg && reg.showNotification) {
-        reg.showNotification("Travel Agency Workflow Alert", {
-          body: "Push notifications active! You will receive live alerts for candidate progress.",
-          icon: "/favicon.ico",
-        });
-      }
     } catch (err: any) {
       console.error("Error enabling push notifications:", err);
       showFeedback(err?.message || "Failed to enable push notifications.", "error");
@@ -332,31 +365,18 @@ export function PushNotificationToggle() {
     }
   };
 
-  // 4. Disable Push Notifications
+  // 4. Disable Push Notifications on this device
   const handleDisablePush = async () => {
     setIsLoading(true);
     try {
-      if ("serviceWorker" in navigator) {
-        const reg = await navigator.serviceWorker.getRegistration("/sw.js");
-        if (reg) {
-          const sub = await reg.pushManager.getSubscription();
-          if (sub) {
-            try {
-              await unsubscribeFromPushV2(sub.endpoint);
-            } catch (unsubErr) {
-              console.warn("Backend unsubscribe warning:", unsubErr);
-            }
-            await sub.unsubscribe();
-          }
-        }
-      }
-      localStorage.setItem("push_notifications_enabled", "false");
+      await unregisterDevicePushSubscription(user);
+      setPushStatus("opted_out");
       setIsPushEnabled(false);
       setIsModalOpen(false);
       queryClient.invalidateQueries({ queryKey: ["push_subscription_status"] });
-      showFeedback("Desktop push notifications have been disabled.");
+      showFeedback("Desktop push notifications have been disabled on this device.");
       sonnerToast.info("Push Notifications Disabled", {
-        description: "You will no longer receive desktop OS notifications.",
+        description: "You will no longer receive desktop OS notifications on this browser.",
       });
     } catch (err: any) {
       console.error("Error disabling push notifications:", err);
@@ -564,7 +584,7 @@ export function PushNotificationToggle() {
                 onClick={() => handleOpenPushModal("enable")}
                 className="px-2 py-0.5 rounded-md bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 text-white text-[10px] font-bold transition shadow-2xs cursor-pointer"
               >
-                Enable Push
+                Enable desktop notifications
               </button>
             )}
           </div>
@@ -658,23 +678,35 @@ export function PushNotificationToggle() {
 
           {modalAction === "enable" ? (
             <div className="space-y-3 text-xs text-slate-600 dark:text-zinc-300 leading-relaxed py-2">
-              <p>
-                Get real-time alerts on your computer or phone when applicants or flights are updated.
-              </p>
-              <div className="rounded-xl border border-slate-200 dark:border-[#222227] bg-slate-50/80 dark:bg-[#16161b] p-3.5 space-y-1.5 text-xs">
-                <div className="text-slate-800 dark:text-zinc-200 font-medium">
-                  • Alerts for visas, complaints, and departure flight updates
+              {permissionState === "denied" ? (
+                <div className="rounded-xl border border-rose-200 dark:border-rose-800/80 bg-rose-50/90 dark:bg-rose-950/40 p-3.5 space-y-2 text-xs text-rose-900 dark:text-rose-200">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
+                    Browser permission is currently blocked
+                  </p>
+                  <p className="leading-relaxed">{getBlockedPermissionGuidance()}</p>
                 </div>
-                <div className="text-slate-800 dark:text-zinc-200 font-medium">
-                  • Works in the background even if this website is closed
-                </div>
-                <div className="text-slate-800 dark:text-zinc-200 font-medium">
-                  • You can turn this off at any time
-                </div>
-              </div>
-              <p className="text-[11px] text-slate-400">
-                Click <strong>Turn On</strong>, then click <strong>Allow</strong> in your browser popup.
-              </p>
+              ) : (
+                <>
+                  <p>
+                    Get real-time alerts on your computer or phone when applicants or flights are updated.
+                  </p>
+                  <div className="rounded-xl border border-slate-200 dark:border-[#222227] bg-slate-50/80 dark:bg-[#16161b] p-3.5 space-y-1.5 text-xs">
+                    <div className="text-slate-800 dark:text-zinc-200 font-medium">
+                      • Alerts for flights, visas, medicals, LMIS updates, and complaints
+                    </div>
+                    <div className="text-slate-800 dark:text-zinc-200 font-medium">
+                      • In-app toast while viewing this page; desktop alert in background tabs
+                    </div>
+                    <div className="text-slate-800 dark:text-zinc-200 font-medium">
+                      • You can turn this off at any time
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Click <strong>Enable desktop notifications</strong>, then click <strong>Allow</strong> in your browser popup.
+                  </p>
+                </>
+              )}
             </div>
           ) : (
             <div className="space-y-3 text-xs text-slate-600 dark:text-zinc-300 leading-relaxed py-2">
@@ -720,15 +752,17 @@ export function PushNotificationToggle() {
                   type="button"
                   size="sm"
                   onClick={handleEnablePush}
-                  disabled={isLoading}
+                  disabled={isLoading || permissionState === "denied"}
                   className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl text-xs"
                 >
                   {isLoading ? (
                     <>
                       <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Turning On...
                     </>
+                  ) : permissionState === "denied" ? (
+                    "Blocked in Browser Settings"
                   ) : (
-                    "Turn On"
+                    "Enable desktop notifications"
                   )}
                 </Button>
               ) : (

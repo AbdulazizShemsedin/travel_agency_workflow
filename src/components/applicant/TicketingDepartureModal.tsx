@@ -52,7 +52,7 @@ import {
   isPlacementCancelled,
   isPlacementDeparted,
 } from "@/lib/workflow/prerequisites";
-import { getCalendarDaysRemaining } from "@/lib/api/v2/medical";
+import { formatLocalIsoDate, getCalendarDaysRemaining } from "@/lib/api/v2/medical";
 
 interface TicketingDepartureModalProps {
   isOpen: boolean;
@@ -128,13 +128,13 @@ export function TicketingDepartureModal({
   const [rescheduleCost, setRescheduleCost] = React.useState("");
   const [newTicketNumber, setNewTicketNumber] = React.useState("");
 
-  // Flight Outcome State
-  const [outcomeDate, setOutcomeDate] = React.useState(new Date().toISOString().split("T")[0]);
+  // Flight Outcome State (use local business calendar date, not UTC ISO shift)
+  const [outcomeDate, setOutcomeDate] = React.useState(() => formatLocalIsoDate());
   const [outcomeReason, setOutcomeReason] = React.useState("");
 
   // Medical 2 State
   const [medical2Status, setMedical2Status] = React.useState<"FIT" | "UNFIT">("FIT");
-  const [medical2ExamDate, setMedical2ExamDate] = React.useState(new Date().toISOString().split("T")[0]);
+  const [medical2ExamDate, setMedical2ExamDate] = React.useState(() => formatLocalIsoDate());
   const [isUnfitConfirmOpen, setIsUnfitConfirmOpen] = React.useState(false);
 
   // The form shows this placement's saved ticket (the window is mounted once and reused for every row).
@@ -146,12 +146,15 @@ export function TicketingDepartureModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, placement?.name, placement?.ticket_number, placement?.flight_date, (placement as any)?.flight_time]);
 
-  // After any change here: this window, the tables and the Undo buttons read the new state.
+  // After any change here: this window, the tables, alerts, and the Undo buttons read the new state immediately.
   const afterChange = async () => {
     await refetchPlacement();
     queryClient.invalidateQueries({ queryKey: ["placement"] });
     queryClient.invalidateQueries({ queryKey: ["placements"] });
     queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] });
+    queryClient.invalidateQueries({ queryKey: ["v2_live_alerts"] });
+    queryClient.invalidateQueries({ queryKey: ["v2_sent_notifications"] });
+    queryClient.invalidateQueries({ queryKey: ["v2_my_todos"] });
     onSuccess?.();
   };
 

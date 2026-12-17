@@ -6,11 +6,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast as sonnerToast } from "sonner";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { ApiV2Error } from "@/lib/api/v2/client";
-import { getLmisImportV2, listLmisImportsV2 } from "@/lib/api/v2/lmisImport";
+import { getLmisImportV2, listLmisChecksV2, listLmisImportsV2 } from "@/lib/api/v2/lmisImport";
 import {
   buildLmisStatusToastPayloads,
   extractLmisStatusChangesFromImport,
   selectNewImportsToInspect,
+  selectNewLmisReportTransitionsFromChecks,
   type LmisStatusToastPayload,
 } from "@/lib/notifications/lmisStatusNotifications";
 
@@ -27,6 +28,8 @@ const LMIS_REFRESH_QUERY_KEYS = [
   "placement_clearance_steps",
   "applicants-placement-join",
   "v2_lmis_checks",
+  "v2_live_alerts",
+  "v2_sent_notifications",
 ] as const;
 
 export function dispatchLmisStatusToasts(
@@ -83,6 +86,44 @@ export function LmisImportNotificationWatcher() {
     refetchInterval: 30000,
     retry: false,
   });
+
+  const checksQuery = useQuery({
+    queryKey: ["v2_lmis_checks", "watcher", "checked", "all"],
+    queryFn: async () => {
+      try {
+        return await listLmisChecksV2({
+          check_status: "checked",
+          issued: "all",
+          include_departed: 1,
+          start: 0,
+          length: 100,
+        });
+      } catch (err) {
+        if (err instanceof ApiV2Error && (err.statusCode === 401 || err.statusCode === 403)) {
+          setPollingBlocked(true);
+        }
+        throw err;
+      }
+    },
+    enabled: canWatchImports && !pollingBlocked,
+    refetchInterval: 30000,
+    staleTime: 0,
+    retry: false,
+  });
+
+  // Ensure invalidations from extension (LMIS_IMPORT_COMPLETED) also inspect checks promptly
+  React.useEffect(() => {
+    if (!user || !canWatchImports || !checksQuery.data?.rows) return;
+    const transitions = selectNewLmisReportTransitionsFromChecks(checksQuery.data.rows, user);
+    if (transitions.length === 0) return;
+
+    const payloads = buildLmisStatusToastPayloads(transitions);
+    dispatchLmisStatusToasts(payloads, (href) => router.push(href));
+
+    LMIS_REFRESH_QUERY_KEYS.forEach((key) => {
+      void queryClient.invalidateQueries({ queryKey: [key] });
+    });
+  }, [canWatchImports, checksQuery.data, queryClient, router, user]);
 
   React.useEffect(() => {
     if (!user || !canWatchImports || !importsQuery.data) return;
