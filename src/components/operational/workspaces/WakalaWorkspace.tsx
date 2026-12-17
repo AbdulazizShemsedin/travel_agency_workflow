@@ -64,8 +64,8 @@ export function WakalaWorkspace({
   );
   const isStrictAdmin = hasAnyV2Role(authUserV2, ["Administrator", "System Manager", "Admin"]);
   const [employee, setEmployee] = React.useState("");
-  const isAssignedOfficer = (authUser?.email || "").toLowerCase() === (employee || "").toLowerCase() || (authUser?.full_name || "").toLowerCase() === (employee || "").toLowerCase();
-  const canEdit = isAdmin || can("editWakala") || isAssignedOfficer;
+  const isAssignedOfficer = !isStrictAdmin && ((authUser?.email || "").toLowerCase() === (employee || "").toLowerCase() || (authUser?.full_name || "").toLowerCase() === (employee || "").toLowerCase());
+  const canEdit = can("editWakala") || isAssignedOfficer;
 
   const [selectedRow, setSelectedRow] = React.useState<WorkspaceApplicantRow | null>(null);
 

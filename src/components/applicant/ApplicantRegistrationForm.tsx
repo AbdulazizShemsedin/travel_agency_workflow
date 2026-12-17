@@ -196,10 +196,15 @@ export function ApplicantRegistrationForm({
   const { authUser, can, roles } = useAuth();
 
   const userRoles = Array.isArray(roles) ? roles.map((r) => String(r).toLowerCase().trim()) : [];
+  const isStrictAdminRole =
+    (authUser?.email || "").toLowerCase().trim() === "administrator" ||
+    userRoles.some((r) => ["administrator", "system manager", "admin"].includes(r));
   const isManagerOrAdmin = userRoles.some((r) =>
-    ["administrator", "system manager", "admin", "manager", "operations manager", "operation manager"].includes(r)
+    ["manager", "operations manager", "operation manager"].includes(r)
   );
-  const canRegisterOrEdit = Boolean(can("registerApplicant") || isManagerOrAdmin);
+  const canRegisterOrEdit = Boolean(
+    can("registerApplicant") || (!isStrictAdminRole && isManagerOrAdmin)
+  );
   const isFormReadOnly = Boolean(readOnlyProp || (existingApplicantId && !canRegisterOrEdit));
 
   const musanedLocked = React.useMemo(

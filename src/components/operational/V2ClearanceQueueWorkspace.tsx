@@ -125,19 +125,18 @@ export function V2ClearanceQueueWorkspace() {
   const [reopenReason, setReopenReason] = React.useState("");
   const [reopenTargetStatus, setReopenTargetStatus] = React.useState<"In Progress" | "Pending" | "Submitted">("In Progress");
 
-  // Determine if user has administrative or manager role
+  // Determine if user has operational manager role (Admin/Owner is monitoring/read-only for tasks)
   const isManagerOrAdmin = React.useMemo<boolean>(() => {
     const emailOrName = (authUser?.email || authUser?.full_name || "").toLowerCase().trim();
-    if (emailOrName === "administrator") return true;
+    if (emailOrName === "administrator") return false;
     if (!Array.isArray(roles)) return false;
+    const isStrictAdmin = roles.some((r) =>
+      ["system manager", "administrator", "admin"].includes(String(r).trim().toLowerCase())
+    );
+    if (isStrictAdmin) return false;
     return roles.some((r) => {
       const norm = String(r).trim().toLowerCase();
-      return (
-        norm === "system manager" ||
-        norm === "administrator" ||
-        norm === "manager" ||
-        norm === "agency admin"
-      );
+      return norm === "manager" || norm === "agency admin";
     });
   }, [authUser, roles]);
 

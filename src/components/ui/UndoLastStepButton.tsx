@@ -23,6 +23,7 @@ import {
 } from "@/lib/api/v2/undo";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { useAuth } from "@/components/providers/AuthProvider";
+import { isMonitorOnlyAdmin } from "@/lib/auth/permissions";
 import { cn } from "@/lib/utils";
 
 export interface UndoLastStepButtonProps {
@@ -63,9 +64,15 @@ export function UndoLastStepButton({
   }, [authUser]);
 
   const isViewOnlyUser = React.useMemo(() => {
+    if (
+      isMonitorOnlyAdmin(authUser) &&
+      (doctype === "Applicant" || doctype === "Placement" || doctype === "Clearance Step")
+    ) {
+      return true;
+    }
     if (isAdminOrManager) return false;
     return isReadOnly();
-  }, [isAdminOrManager, isReadOnly]);
+  }, [authUser, doctype, isAdminOrManager, isReadOnly]);
 
   // Rule 0.-24: One call per record shown.
   // Never let an Undo error blank the screen (catch errors and preserve existing page state).

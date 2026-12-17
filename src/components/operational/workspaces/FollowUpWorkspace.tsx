@@ -670,8 +670,24 @@ export function FollowUpWorkspace({
   const queryClient = useQueryClient();
   const { authUser, can } = useAuth();
 
-  // Stage Status Filter state (replaces generic All Statuses filter)
-  const [stageFilter, setStageFilter] = React.useState<string>("ALL");
+  // Stage Status Filter state (synced with ?stage= and ?musaned=pending_lmis dashboard links)
+  const searchParams = useSearchParams();
+  const urlStageParam = (searchParams?.get("stage") || searchParams?.get("status") || "").trim();
+  const urlMusanedParam = (searchParams?.get("musaned") || "").trim().toLowerCase();
+
+  const [stageFilter, setStageFilter] = React.useState<string>(() => urlStageParam || "ALL");
+  const [musanedPendingLmisOnly, setMusanedPendingLmisOnly] = React.useState<boolean>(
+    () => urlMusanedParam === "pending_lmis"
+  );
+
+  React.useEffect(() => {
+    if (urlStageParam) {
+      setStageFilter(urlStageParam);
+    } else if (!urlMusanedParam) {
+      setStageFilter("ALL");
+    }
+    setMusanedPendingLmisOnly(urlMusanedParam === "pending_lmis");
+  }, [urlStageParam, urlMusanedParam]);
 
   const stageOptions = React.useMemo(() => [
     { value: "ALL", label: `All Stages (${data.length})` },
@@ -685,11 +701,21 @@ export function FollowUpWorkspace({
   ], [data.length]);
 
   const filteredData = React.useMemo(() => {
-    if (stageFilter === "ALL") return data;
-    return data.filter(
+    let rows = data;
+    if (musanedPendingLmisOnly) {
+      rows = rows.filter((r) => {
+        const st = String(r.stageStatus || "").toLowerCase().trim();
+        if (st !== "selected" && st !== "processing") return false;
+        const lmisResolved = String(resolveApplicantsLmisStatus(r as any) || "").toLowerCase().trim();
+        const stepStatus = String(r.lms?.status || r.lmisStatus || "").toLowerCase().trim();
+        return lmisResolved !== "issued" && stepStatus !== "issued" && stepStatus !== "complete";
+      });
+    }
+    if (stageFilter === "ALL") return rows;
+    return rows.filter(
       (r) => (r.stageStatus || "").toLowerCase() === stageFilter.toLowerCase()
     );
-  }, [data, stageFilter]);
+  }, [data, stageFilter, musanedPendingLmisOnly]);
 
   // Candidate selection for Te'shir export
   const [selectedApplicantIds, setSelectedApplicantIds] = React.useState<Set<string>>(new Set());
@@ -823,21 +849,23 @@ export function FollowUpWorkspace({
       )
   );
 
-  const isAdmin =
-    isStrictAdmin ||
-    (authUserV2?.roles || []).some((r: any) =>
-      ["manager", "agency admin"].includes(String(r).trim().toLowerCase())
-    );
+  const isManagerRole = Boolean(
+    !isStrictAdmin &&
+      (authUserV2?.roles || []).some((r: any) =>
+        ["manager", "agency admin"].includes(String(r).trim().toLowerCase())
+      )
+  );
 
   const isFollowUpOperator =
-    isAdmin ||
+    isManagerRole ||
     can("manageClearances") ||
-    hasAnyV2Role(authUserV2, ["Manager", "Clearance Officer", "Placement Officer", "Agency Coordinator"]);
+    (!isStrictAdmin &&
+      hasAnyV2Role(authUserV2, ["Manager", "Clearance Officer", "Placement Officer", "Agency Coordinator"]));
 
   const canEditLmis = isFollowUpOperator || can("editLms");
   const canEditTaeshir = isFollowUpOperator || can("editInjaz") || can("editTelesign");
   const canEditEmbassy = isFollowUpOperator || can("editEmbassy");
-  const canEditDeparture = isAdmin || can("manageTicketing");
+  const canEditDeparture = can("manageTicketing") || can("createTicket") || can("createDeparture");
 
   // --- STAGE COMPLETION & VALIDATION MODAL STATE (Cases A, B, C, D) ---
   interface StageModalState {
@@ -850,7 +878,6 @@ export function FollowUpWorkspace({
   }
 
   const [stageModalState, setStageModalState] = React.useState<StageModalState | null>(null);
-  const searchParams = useSearchParams();
   const lmisImportParam = searchParams?.get("lmis_import");
   const canOpenLmisHistory = isFollowUpOperator || can("editLms") || can("viewClearances");
   const [bulkLmisImportOpen, setBulkLmisImportOpen] = React.useState(false);
@@ -2111,6 +2138,25 @@ export function FollowUpWorkspace({
   // Extra Header Actions: Bulk LMIS Import + Export for Te'shir button + Filter by Stage Status
   const extraHeaderControls = (
     <div className="flex items-center gap-2">
+      {musanedPendingLmisOnly && (
+        <Badge
+          variant="outline"
+          className="h-8 gap-1.5 px-2.5 text-xs bg-teal-50 text-teal-900 border-teal-300 dark:bg-teal-950/40 dark:text-teal-200 dark:border-teal-800"
+        >
+          <span>Musaned: Selected / Processing (LMIS pending)</span>
+          <button
+            type="button"
+            onClick={() => {
+              setMusanedPendingLmisOnly(false);
+              router.replace("?tab=follow_up", { scroll: false });
+            }}
+            className="hover:text-rose-600 cursor-pointer"
+            aria-label="Clear Musaned filter"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </Badge>
+      )}
       {canEditLmis && (
         <Button
           type="button"

@@ -229,21 +229,20 @@ export function ApplicantFollowUpWorkspace({
       : null;
   }, [authUser, roles]);
 
-  const isAdmin = React.useMemo(() => {
+  const isStrictAdmin = React.useMemo(() => {
     const emailOrName = (authUser?.email || authUser?.full_name || "").toLowerCase().trim();
     if (emailOrName === "administrator") return true;
-    if (!Array.isArray(roles)) return false;
-    return roles.some((r) => {
-      const norm = String(r).trim().toLowerCase();
-      return (
-        norm === "system manager" ||
-        norm === "administrator" ||
-        norm === "manager" ||
-        norm === "agency admin" ||
-        norm === "admin"
-      );
-    });
+    return Array.isArray(roles) && roles.some((r) =>
+      ["system manager", "administrator", "admin"].includes(String(r).trim().toLowerCase())
+    );
   }, [authUser, roles]);
+
+  const isManagerRole = React.useMemo(() => {
+    if (isStrictAdmin || !Array.isArray(roles)) return false;
+    return roles.some((r) =>
+      ["manager", "agency admin"].includes(String(r).trim().toLowerCase())
+    );
+  }, [isStrictAdmin, roles]);
 
   const hasRoleKeyword = React.useCallback(
     (keywords: string[]) => {
@@ -254,9 +253,10 @@ export function ApplicantFollowUpWorkspace({
   );
 
   const isFollowUpOperator =
-    isAdmin ||
-    hasAnyV2Role(authUserV2, ["Manager", "Clearance Officer", "Placement Officer", "Agency Coordinator"]) ||
-    hasRoleKeyword(["manager", "clearance", "placement", "follow-up", "followup", "coordinator"]);
+    isManagerRole ||
+    (!isStrictAdmin &&
+      (hasAnyV2Role(authUserV2, ["Manager", "Clearance Officer", "Placement Officer", "Agency Coordinator"]) ||
+        hasRoleKeyword(["manager", "clearance", "placement", "follow-up", "followup", "coordinator"])));
 
   const countryForPermissions =
     currentRow?.destinationCountry ||
@@ -266,28 +266,37 @@ export function ApplicantFollowUpWorkspace({
   const isKuwaitForPerm = isKuwaitCountry(countryForPermissions);
 
   const canEditLmis =
-    isFollowUpOperator ||
-    canUserOperateClearanceStep(
-      authUser,
-      isKuwaitForPerm ? "Kuwait LMIS" : "LMIS Clearance",
-      countryForPermissions
-    ).allowed;
+    !isStrictAdmin &&
+    (isFollowUpOperator ||
+      canUserOperateClearanceStep(
+        authUser,
+        isKuwaitForPerm ? "Kuwait LMIS" : "LMIS Clearance",
+        countryForPermissions
+      ).allowed);
   const canEditTaeshir =
-    isFollowUpOperator ||
-    canUserOperateClearanceStep(
-      authUser,
-      isKuwaitForPerm ? "Telesign" : "Taeshir",
-      countryForPermissions
-    ).allowed;
+    !isStrictAdmin &&
+    (isFollowUpOperator ||
+      canUserOperateClearanceStep(
+        authUser,
+        isKuwaitForPerm ? "Telesign" : "Taeshir",
+        countryForPermissions
+      ).allowed);
   const canEditEmbassy =
-    isFollowUpOperator ||
-    canUserOperateClearanceStep(
-      authUser,
-      isKuwaitForPerm ? "Kuwait Embassy" : "Embassy",
-      countryForPermissions
-    ).allowed;
-  const canEditDeparture = isAdmin || hasAnyV2Role(authUserV2, ["Ticketer"]) || hasRoleKeyword(["ticket", "ticketer"]);
-  const canEditMedical = isAdmin || hasAnyV2Role(authUserV2, ["Manager", "Contract Parser", "Ticketer", "Medical Officer"]) || hasRoleKeyword(["medical"]);
+    !isStrictAdmin &&
+    (isFollowUpOperator ||
+      canUserOperateClearanceStep(
+        authUser,
+        isKuwaitForPerm ? "Kuwait Embassy" : "Embassy",
+        countryForPermissions
+      ).allowed);
+  const canEditDeparture =
+    !isStrictAdmin &&
+    (isManagerRole || hasAnyV2Role(authUserV2, ["Ticketer"]) || hasRoleKeyword(["ticket", "ticketer"]));
+  const canEditMedical =
+    !isStrictAdmin &&
+    (isManagerRole ||
+      hasAnyV2Role(authUserV2, ["Manager", "Contract Parser", "Ticketer", "Medical Officer"]) ||
+      hasRoleKeyword(["medical"]));
 
   // Candidate stage resolution for follow-up gating
   const currentStageName = React.useMemo(() => {

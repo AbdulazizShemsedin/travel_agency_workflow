@@ -343,20 +343,25 @@ export default function ApplicantDetailPage() {
     },
   });
 
-  const isManagerOrAdmin = React.useMemo(() => {
+  const isStrictAdmin = React.useMemo(() => {
+    const email = (authUser?.email || "").toLowerCase().trim();
+    if (email === "administrator") return true;
     const r = authUser?.roles || [];
-    return r.some((role) =>
-      ["Admin", "Manager", "System Manager", "Administrator"].includes(role)
-    );
+    return r.some((role) => ["admin", "system manager", "administrator"].includes(role.toLowerCase().trim()));
   }, [authUser]);
 
-  // A user whose every role is view-only gets no Cancel / Restore / Restart buttons. Anyone with a
-  // writable role still sees them; the backend decides whether that role may do it.
-  const canChangeCase = isManagerOrAdmin || !isReadOnly();
+  const isManagerOrAdmin = React.useMemo(() => {
+    if (isStrictAdmin) return false;
+    const r = authUser?.roles || [];
+    return r.some((role) => ["manager"].includes(role.toLowerCase().trim()));
+  }, [authUser, isStrictAdmin]);
+
+  // Admin / Owner and read-only roles get monitoring view without operational task execution
+  const canChangeCase = !isStrictAdmin && (isManagerOrAdmin || !isReadOnly());
 
   const canSelectForAgency = React.useMemo(() => {
     // Saudi applicants are selected by the Musaned import, not by hand.
-    if (!isManagerOrAdmin || isSelectedByMusaned(applicant?.destination_country)) return false;
+    if (isStrictAdmin || !isManagerOrAdmin || isSelectedByMusaned(applicant?.destination_country)) return false;
     return checkStandardSelectionGate({
       applicant: applicant
         ? {
@@ -368,26 +373,20 @@ export default function ApplicantDetailPage() {
         : null,
       authUser,
     }).allowed;
-  }, [isManagerOrAdmin, applicant, currentStage, activePlacement?.name, authUser]);
+  }, [isStrictAdmin, isManagerOrAdmin, applicant, currentStage, activePlacement?.name, authUser]);
 
   const canCreateMuayena = React.useMemo(() => {
+    if (isStrictAdmin) return false;
     if (!authUser && roles.length === 0) return false;
     const isSuper = Boolean(
-      hasRole("Admin") ||
       hasRole("Manager") ||
-      hasRole("System Manager") ||
-      (authUser?.roles || []).some(
-        (r) =>
-          r.toLowerCase() === "admin" ||
-          r.toLowerCase() === "manager" ||
-          r.toLowerCase() === "system manager"
-      )
+      (authUser?.roles || []).some((r) => r.toLowerCase() === "manager")
     );
     if (isSuper) return true;
     if (hasRole("Registrar") && !isReadOnly("Registrar")) return true;
     if (hasRole("Contract Parser") && !isReadOnly("Contract Parser")) return true;
     return false;
-  }, [authUser, roles, hasRole, isReadOnly]);
+  }, [isStrictAdmin, authUser, roles, hasRole, isReadOnly]);
 
   if (isLoading) {
     return (
@@ -563,6 +562,7 @@ export default function ApplicantDetailPage() {
               activePlacement &&
               docReadiness.hasRequiredDocument &&
               selectedMedicalEligibility.isEligible &&
+              !isStrictAdmin &&
               !isReadOnly() && (
                 <Button
                   type="button"
@@ -631,15 +631,17 @@ export default function ApplicantDetailPage() {
             )}
 
             {/* Undo Applicant Step */}
-            <UndoLastStepButton
-              doctype="Applicant"
-              name={applicant.name}
-              label="Undo Applicant Step"
-              onSuccess={refetchAll}
-            />
+            {!isStrictAdmin && (
+              <UndoLastStepButton
+                doctype="Applicant"
+                name={applicant.name}
+                label="Undo Applicant Step"
+                onSuccess={refetchAll}
+              />
+            )}
 
             {/* Undo Case Step (Placement) */}
-            {activePlacement && (
+            {!isStrictAdmin && activePlacement && (
               <UndoLastStepButton
                 doctype="Placement"
                 name={activePlacement.name}

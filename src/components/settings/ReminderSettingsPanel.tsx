@@ -74,8 +74,17 @@ export function ReminderSettingsPanel({ isAdmin }: { isAdmin: boolean }) {
     const raw = (dayInputs[def.key] || "").trim();
     if (!raw) return;
     const num = Number(raw);
+    if (!Number.isFinite(num) || !Number.isInteger(num)) {
+      toast.error("Invalid Reminder Day", {
+        description: "Reminder days must be whole numbers.",
+      });
+      return;
+    }
     const current = drafts[def.key]?.days || [];
     if (current.includes(num)) {
+      toast.info("Duplicate reminder day", {
+        description: `${num} day(s) is already configured for "${def.label}".`,
+      });
       setDayInputs((prev) => ({ ...prev, [def.key]: "" }));
       return;
     }
@@ -173,12 +182,20 @@ export function ReminderSettingsPanel({ isAdmin }: { isAdmin: boolean }) {
       <CardHeader className="pb-3 border-b border-slate-100 dark:border-zinc-800">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <CardTitle className="text-sm font-bold flex items-center gap-2 text-slate-900 dark:text-white">
-              <BellRing className="h-4 w-4 text-emerald-700" />
-              Centralized Reminder Schedule Settings
-            </CardTitle>
-            <CardDescription className="text-xs text-slate-500">
-              Configure enabled state, trigger days, and notified roles across all backend reminder categories. Switched-off reminders send nothing and show no live alert.
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle className="text-sm font-bold flex items-center gap-2 text-slate-900 dark:text-white">
+                <BellRing className="h-4 w-4 text-emerald-700" />
+                Global Organization Reminder Schedule (Admin Only)
+              </CardTitle>
+              <Badge
+                variant="outline"
+                className="border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 text-[10px] font-semibold"
+              >
+                Applies to All Staff
+              </Badge>
+            </div>
+            <CardDescription className="text-xs text-slate-500 mt-0.5">
+              Customize organization-wide day intervals and recipient roles for every reminder category. Changes apply globally across all notified staff. Switched-off reminders send nothing and show no live alert.
             </CardDescription>
           </div>
           {isAdmin && (
@@ -309,16 +326,25 @@ export function ReminderSettingsPanel({ isAdmin }: { isAdmin: boolean }) {
                   {/* Trigger Days Chips + Add */}
                   <div className="space-y-1.5">
                     <div className="text-[10.5px] font-semibold text-slate-600 dark:text-zinc-400">
-                      Trigger Days ({isBefore ? "0 to 3650 days before" : "1 to 3650 days after"}, max 12)
+                      Notify{" "}
+                      {isBefore
+                        ? "before event (0 = same day, up to 3650 days before)"
+                        : "after event (1 to 3650 days after)"}
+                      {" "}— max 12 intervals
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {draft.days.map((d) => (
+                      {draft.days.map((d) => {
+                        const chipText =
+                          d === 0 && isBefore
+                            ? "On the day (0d)"
+                            : `${d} ${d === 1 ? "day" : "days"} ${isBefore ? "before" : "after"}`;
+                        return (
                         <Badge
                           key={d}
                           variant="outline"
                           className="text-[11px] font-mono gap-1 py-0.5 px-2 bg-emerald-50/60 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200"
                         >
-                          <span>{d}d</span>
+                          <span>{chipText}</span>
                           {isAdmin && (
                             <button
                               type="button"
@@ -334,7 +360,8 @@ export function ReminderSettingsPanel({ isAdmin }: { isAdmin: boolean }) {
                             </button>
                           )}
                         </Badge>
-                      ))}
+                      );
+                      })}
                       {isAdmin && draft.days.length < 12 && (
                         <div className="inline-flex items-center gap-1">
                           <Input

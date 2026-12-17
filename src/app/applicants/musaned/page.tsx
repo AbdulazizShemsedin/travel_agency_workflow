@@ -11,7 +11,7 @@ export default function MusanedDocPage() {
   const { can, isReadOnly, isLoading } = useAuth();
   const canAccess =
     !isReadOnly() &&
-    (can("registerApplicant") || can("manageClearances") || can("manageUsers"));
+    (can("registerApplicant") || can("manageClearances") || can("editLms"));
 
   if (!isLoading && !canAccess) {
     return (

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -83,7 +84,9 @@ const COMMON_TIMEZONES = [
   { value: "UTC", label: "UTC (Coordinated Universal Time)" },
 ];
 
-export default function SettingsPage() {
+function SettingsPageContent() {
+  const searchParams = useSearchParams();
+  const tabParam = searchParams?.get("tab");
   const queryClient = useQueryClient();
   const { authUser, user, roles, isReadOnly } = useAuth();
 
@@ -101,7 +104,28 @@ export default function SettingsPage() {
   // Active section tab: Company, Exchange Rates, Notifications, Corridor Fees
   const [settingsTab, setSettingsTab] = React.useState<
     "company" | "exchange" | "notifications" | "corridors"
-  >("company");
+  >(() => {
+    if (
+      tabParam === "company" ||
+      tabParam === "exchange" ||
+      tabParam === "notifications" ||
+      tabParam === "corridors"
+    ) {
+      return tabParam;
+    }
+    return isAdmin || isFinanceManager ? "company" : isManager ? "corridors" : "notifications";
+  });
+
+  React.useEffect(() => {
+    if (
+      tabParam === "company" ||
+      tabParam === "exchange" ||
+      tabParam === "notifications" ||
+      tabParam === "corridors"
+    ) {
+      setSettingsTab(tabParam);
+    }
+  }, [tabParam]);
 
   // ==========================================
   // SECTION 1: Company & Invoice Settings
@@ -702,21 +726,19 @@ export default function SettingsPage() {
           </button>
         )}
 
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={() => setSettingsTab("notifications")}
-            className={cn(
-              "flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap",
-              settingsTab === "notifications"
-                ? "bg-white dark:bg-zinc-900 text-slate-900 dark:text-white shadow-sm font-bold"
-                : "text-slate-600 dark:text-zinc-400 hover:text-slate-900"
-            )}
-          >
-            <Bell className="h-3.5 w-3.5 text-purple-600" />
-            <span>Notifications</span>
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => setSettingsTab("notifications")}
+          className={cn(
+            "flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap",
+            settingsTab === "notifications"
+              ? "bg-white dark:bg-zinc-900 text-slate-900 dark:text-white shadow-sm font-bold"
+              : "text-slate-600 dark:text-zinc-400 hover:text-slate-900"
+          )}
+        >
+          <Bell className="h-3.5 w-3.5 text-purple-600" />
+          <span>Notifications</span>
+        </button>
       </div>
 
       {/* ==========================================
@@ -1146,11 +1168,51 @@ export default function SettingsPage() {
       )}
 
       {/* ==========================================
-          TAB 4: NOTIFICATIONS & WEB PUSH (Admin)
+          TAB 4: NOTIFICATIONS & REMINDER PREFERENCES
           ========================================== */}
-      {settingsTab === "notifications" && isAdmin && (
+      {settingsTab === "notifications" && (
         <div className="space-y-6">
+          {/* Honest Personal Preferences Scope Card (All Signed-In Staff) */}
           <Card className="border-slate-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-900">
+            <CardHeader className="pb-3 border-b border-slate-100 dark:border-zinc-800">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <CardTitle className="text-sm font-bold flex items-center gap-2 text-slate-900 dark:text-white">
+                    <Bell className="h-4 w-4 text-purple-600" />
+                    Personal Notification Intervals (Per-User Override)
+                  </CardTitle>
+                  <CardDescription className="text-xs text-slate-500">
+                    Individual day-interval preferences per logged-in staff user.
+                  </CardDescription>
+                </div>
+                <Link href="/notifications">
+                  <Button type="button" variant="outline" size="sm" className="h-8 text-xs">
+                    <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
+                    Open Notifications Center
+                  </Button>
+                </Link>
+              </div>
+            </CardHeader>
+            <CardContent className="pt-4">
+              <div className="rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20 p-3.5 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+                <Info className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <div className="space-y-1">
+                  <p className="font-semibold">
+                    Per-user reminder interval overrides are not yet supported by the backend API.
+                  </p>
+                  <p className="text-amber-800/90 dark:text-amber-300/90 leading-relaxed">
+                    {isAdmin
+                      ? "Changes made below in Global Organization Reminder Schedule (Admin Only) apply organization-wide to all recipients."
+                      : "Organization-wide notification trigger days are currently managed globally by System Admin. To avoid saving misleading fake preferences, personal interval controls remain disabled until the backend exposes per-user reminder endpoints."}
+                  </p>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
+          {isAdmin && (
+            <>
+              <Card className="border-slate-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-900">
             <CardHeader className="pb-3 border-b border-slate-100 dark:border-zinc-800">
               <div className="flex items-center justify-between">
                 <div>
@@ -1434,6 +1496,8 @@ export default function SettingsPage() {
               </DialogFooter>
             </DialogContent>
           </Dialog>
+            </>
+          )}
         </div>
       )}
 
@@ -1693,5 +1757,20 @@ export default function SettingsPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function SettingsPage() {
+  return (
+    <React.Suspense
+      fallback={
+        <div className="container mx-auto px-4 py-8 max-w-7xl flex items-center gap-2 text-xs text-slate-500">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          Loading settings...
+        </div>
+      }
+    >
+      <SettingsPageContent />
+    </React.Suspense>
   );
 }

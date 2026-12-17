@@ -67,10 +67,14 @@ export function ClearanceGridWorkspace({
   const { roles, can } = useAuth();
 
   const isManagerOrAdmin = React.useMemo(() => {
+    const isStrictAdmin = (roles || []).some((r) =>
+      ["admin", "administrator", "system manager"].includes(String(r).toLowerCase().trim())
+    );
+    if (isStrictAdmin) return false;
     return (
-      can("manageUsers") ||
+      can("manageClearances") ||
       (roles || []).some((r) =>
-        ["manager", "admin", "system manager", "agency admin"].includes(String(r).toLowerCase().trim())
+        ["manager", "agency admin"].includes(String(r).toLowerCase().trim())
       )
     );
   }, [roles, can]);

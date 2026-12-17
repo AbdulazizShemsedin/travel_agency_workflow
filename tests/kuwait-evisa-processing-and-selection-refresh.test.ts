@@ -433,8 +433,8 @@ describe("Reactive Selection Refresh, Kuwait eVisa Processing Gate, and Save Red
       "ApplicantTable must not re-prompt for Medical when registration medical FIT is valid"
     );
     assert.ok(
-      applicantTableSrc.includes("hasRequiredPlacementDoc && isMedicalFit && !isStaffReadOnly"),
-      "ApplicantTable Advance to Processing action must unlock when Kuwait eVisa or contract + valid FIT medical exist"
+      applicantTableSrc.includes("hasRequiredPlacementDoc && isMedicalFit && !isWorkflowTaskReadOnly"),
+      "ApplicantTable Advance to Processing action must unlock when Kuwait eVisa or contract + valid FIT medical exist and user is not monitor-only/read-only"
     );
 
     const saveVisaStart = contractorDocSrc.indexOf("const handleSaveInlineVisaFields");

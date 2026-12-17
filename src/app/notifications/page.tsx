@@ -24,6 +24,7 @@ import {
   X,
   Plane,
   ClipboardList,
+  SlidersHorizontal,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -50,14 +51,45 @@ import {
 import { stripRecordIds, shortRef } from "@/lib/utils/display-id";
 import { cn } from "@/lib/utils";
 
+type ExpiryAlertFilter = "none" | "all" | "passport" | "medical";
+
+function matchesExpiryFilter(alert: V2LiveAlertItem, filter: ExpiryAlertFilter): boolean {
+  if (filter === "none") return true;
+  const record = alert as Record<string, unknown>;
+  const category = String(alert.category || "").toLowerCase();
+  const key = String(record.reminder_key || alert.alert_key || "").toLowerCase();
+  const text = `${alert.title || ""} ${alert.body || ""} ${alert.description || ""}`.toLowerCase();
+
+  // Strictly exclude Visa expiry alerts from Passport & Medical Expiry views
+  if (category.includes("visa") || key.includes("visa") || /\bvisa\b/.test(text)) {
+    return false;
+  }
+
+  const isPassport =
+    category.includes("passport") || key.includes("passport") || /\bpassport\b/.test(text);
+  const isMedical =
+    category.includes("medical") || key.includes("medical") || /\bmedical\b/.test(text);
+
+  if (filter === "passport") return isPassport;
+  if (filter === "medical") return isMedical;
+  return isPassport || isMedical;
+}
+
 function NotificationsContent() {
   const searchParams = useSearchParams();
   const tabParam = searchParams?.get("tab");
+  const expiryParam = searchParams?.get("expiry");
 
   // Three primary tabs: "attention" (Needs attention) | "sent" (Sent to you) | "tasks" (My tasks)
   const [activeTab, setActiveTab] = React.useState<"attention" | "sent" | "tasks">(() => {
     if (tabParam === "sent" || tabParam === "attention" || tabParam === "tasks") return tabParam;
     return "attention";
+  });
+  const [expiryFilter, setExpiryFilter] = React.useState<ExpiryAlertFilter>(() => {
+    if (expiryParam === "all" || expiryParam === "passport" || expiryParam === "medical") {
+      return expiryParam;
+    }
+    return "none";
   });
   const [sentPage, setSentPage] = React.useState<number>(1);
 
@@ -66,6 +98,14 @@ function NotificationsContent() {
       setActiveTab(tabParam);
     }
   }, [tabParam]);
+
+  React.useEffect(() => {
+    if (expiryParam === "all" || expiryParam === "passport" || expiryParam === "medical") {
+      setExpiryFilter(expiryParam);
+    } else if (expiryParam === null) {
+      setExpiryFilter("none");
+    }
+  }, [expiryParam]);
 
   // Tab 1: Live Alerts ("Needs attention")
   const {
@@ -186,12 +226,21 @@ function NotificationsContent() {
 
   // Desktop pagination for Needs Attention tab (5 alerts per page to fit viewport)
   const [alertPage, setAlertPage] = React.useState(1);
+  const filteredAlerts = React.useMemo(
+    () => alerts.filter((alert) => matchesExpiryFilter(alert, expiryFilter)),
+    [alerts, expiryFilter]
+  );
+
+  React.useEffect(() => {
+    setAlertPage(1);
+  }, [expiryFilter]);
+
   const alertsPerPage = 5;
-  const totalAlertPages = Math.max(1, Math.ceil(alerts.length / alertsPerPage));
+  const totalAlertPages = Math.max(1, Math.ceil(filteredAlerts.length / alertsPerPage));
   const paginatedAlerts = React.useMemo(() => {
     const start = (alertPage - 1) * alertsPerPage;
-    return alerts.slice(start, start + alertsPerPage);
-  }, [alerts, alertPage]);
+    return filteredAlerts.slice(start, start + alertsPerPage);
+  }, [filteredAlerts, alertPage]);
 
   const isCurrentRefetching =
     activeTab === "attention"
@@ -272,7 +321,17 @@ function NotificationsContent() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <Link href="/settings?tab=notifications">
+            <Button
+              variant="outline"
+              size="sm"
+              className="text-xs border-slate-200 dark:border-[#26262d] bg-white dark:bg-[#141418] text-slate-700 dark:text-zinc-300"
+            >
+              <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5 text-purple-600" />
+              Notification Preferences
+            </Button>
+          </Link>
           {activeTab === "attention" && unreadAlertsCount > 0 && (
             <Button
               variant="outline"
@@ -366,12 +425,45 @@ function NotificationsContent() {
       {/* ------------------------------------------------------------- */}
       {activeTab === "attention" && (
         <div className="space-y-3">
+          {/* Expiry Category Filters (Passport & Medical only) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 dark:border-[#222227] bg-slate-50/60 dark:bg-[#141418] px-3 py-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "none", label: "All Alerts" },
+                  { id: "all", label: "All Expiries (Passport & Medical)" },
+                  { id: "passport", label: "Passport Expiry" },
+                  { id: "medical", label: "Medical Expiry" },
+                ] as const
+              ).map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setExpiryFilter(chip.id)}
+                  className={cn(
+                    "px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer",
+                    expiryFilter === chip.id
+                      ? "bg-rose-700 text-white shadow-xs"
+                      : "bg-white dark:bg-[#1b1b22] text-slate-700 dark:text-zinc-300 border border-slate-200 dark:border-zinc-700 hover:bg-slate-100"
+                  )}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+            {expiryFilter !== "none" && (
+              <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                Showing {filteredAlerts.length} matching alert(s) (Visa expiries excluded)
+              </span>
+            )}
+          </div>
+
           {isCurrentLoading ? (
             <div className="p-12 text-center text-xs text-slate-500">
               <RefreshCw className="h-5 w-5 animate-spin mx-auto mb-2 text-emerald-600" />
               Loading real-time alerts...
             </div>
-          ) : alerts.length === 0 ? (
+          ) : filteredAlerts.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-200 dark:border-[#222227] p-12 text-center">
               <CheckCircle2 className="h-8 w-8 mx-auto text-emerald-600 dark:text-emerald-400 mb-2" />
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">All Clear</h3>

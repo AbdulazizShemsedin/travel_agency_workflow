@@ -86,7 +86,7 @@ import {
 import { AssignEmployeeModal } from "./AssignEmployeeModal";
 import { SimpleSelect } from "@/components/ui/select";
 import { useAuth } from "@/components/providers/AuthProvider";
-import { extractRoleName } from "@/lib/auth/permissions";
+import { extractRoleName, isMonitorOnlyAdmin } from "@/lib/auth/permissions";
 import { getCalendarDaysRemaining, resolveEffectiveMedical, resolveSelectedMedicalEligibility } from "@/lib/api/v2/medical";
 import { isRoleReadOnly } from "@/lib/auth/v2Roles";
 import { cn } from "@/lib/utils";
@@ -203,6 +203,7 @@ export function ApplicantTable() {
 
   const { authUser, roles = [], can, isReadOnly } = useAuth();
   const isStaffReadOnly = isReadOnly();
+  const isWorkflowTaskReadOnly = isStaffReadOnly || isMonitorOnlyAdmin(authUser);
 
   // Derive corridor restriction from user roles
   const corridorRestriction = React.useMemo(() => {
@@ -1158,7 +1159,7 @@ export function ApplicantTable() {
           </div>
 
           {!isStaffReadOnly &&
-            (can("registerApplicant") || can("manageClearances") || can("manageUsers")) && (
+            (can("registerApplicant") || can("manageClearances") || can("editLms")) && (
               <Link href="/applicants/musaned">
                 <Button
                   type="button"
@@ -1653,7 +1654,7 @@ export function ApplicantTable() {
                           )}
 
                           {/* Advance to Processing — Selected stage with contract or Kuwait eVisa + valid FIT medical */}
-                          {stage === "Selected" && (applicant as any)._activePlacementName && hasRequiredPlacementDoc && isMedicalFit && !isStaffReadOnly && (
+                          {stage === "Selected" && (applicant as any)._activePlacementName && hasRequiredPlacementDoc && isMedicalFit && !isWorkflowTaskReadOnly && (
                             <button
                               type="button"
                               disabled={advanceToProcessingMutation.isPending}
@@ -1942,7 +1943,7 @@ setTicketingTargetApplicantGender(applicant.gender || "");
                                 )}
 
                                 {/* Advance to Processing (Selected stage) */}
-                                {stage === "Selected" && (applicant as any)._activePlacementName && hasRequiredPlacementDoc && isMedicalFit && !isStaffReadOnly && (
+                                {stage === "Selected" && (applicant as any)._activePlacementName && hasRequiredPlacementDoc && isMedicalFit && !isWorkflowTaskReadOnly && (
                                   <button
                                     type="button"
                                     disabled={advanceToProcessingMutation.isPending}
