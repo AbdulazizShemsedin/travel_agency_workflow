@@ -488,32 +488,51 @@ export function PushNotificationToggle() {
             <button
               type="button"
               aria-label={tooltipLabel}
-              className={`relative flex h-9 w-9 items-center justify-center rounded-lg border transition cursor-pointer ${
+              className={`relative flex h-10 w-10 items-center justify-center rounded-xl border transition-all cursor-pointer ${
                 isPushEnabled
-                  ? "border-emerald-300/80 dark:border-emerald-700/80 bg-emerald-50/50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/60"
-                  : "border-slate-200 dark:border-[#26262d] bg-slate-50 dark:bg-[#141418] text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-[#1c1c22]"
+                  ? unreadAlertsCount > 0 && !isPopoverOpen
+                    ? "border-emerald-400 dark:border-emerald-500/80 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 shadow-sm hover:bg-emerald-100/80 dark:hover:bg-emerald-900/70 animate-bell-halo"
+                    : "border-emerald-300/90 dark:border-emerald-700/80 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/60"
+                  : unreadAlertsCount > 0 && !isPopoverOpen
+                  ? "border-rose-400 dark:border-rose-500/80 bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 shadow-sm hover:bg-rose-100/80 dark:hover:bg-rose-900/60 animate-bell-halo"
+                  : "border-slate-300 dark:border-[#2c2c35] bg-slate-50 dark:bg-[#141418] text-rose-500 dark:text-rose-400 hover:bg-slate-100 dark:hover:bg-[#1c1c22]"
               }`}
             >
               {isPushEnabled ? (
                 <>
-                  {/* Active Green Bell + Pulse Dot */}
-                  <span className="absolute top-1 right-1 flex h-2 w-2">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                  {/* Active Green Push Dot in Top-Left (non-overlapping with Top-Right unread counter) */}
+                  <span className="absolute top-1 left-1 flex h-2.5 w-2.5 pointer-events-none">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-80"></span>
+                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500 ring-1 ring-white dark:ring-[#141418]"></span>
                   </span>
-                  <Bell className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  <Bell
+                    strokeWidth={2.2}
+                    className={`h-5 w-5 text-emerald-700 dark:text-emerald-400 ${
+                      !isPopoverOpen && unreadAlertsCount > 0 ? "animate-bell-attention" : ""
+                    }`}
+                  />
                 </>
               ) : (
                 <>
                   {/* Inactive Red Slashed Bell */}
-                  <BellOff className="h-4 w-4 text-rose-500 dark:text-rose-400" />
+                  <BellOff
+                    strokeWidth={2.2}
+                    className={`h-5 w-5 text-rose-600 dark:text-rose-400 ${
+                      !isPopoverOpen && unreadAlertsCount > 0 ? "animate-bell-attention" : ""
+                    }`}
+                  />
                 </>
               )}
 
-              {/* In-App Unread Counter Badge */}
+              {/* In-App Unread Counter Badge in Top-Right */}
               {unreadAlertsCount > 0 && (
-                <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-600 text-[9px] font-bold text-white shadow-xs">
-                  {unreadAlertsCount > 9 ? "9+" : unreadAlertsCount}
+                <span className="absolute -top-1.5 -right-1.5 flex h-5 min-w-[20px] px-1 items-center justify-center rounded-full bg-rose-600 text-[11px] font-bold text-white ring-2 ring-white dark:ring-[#121215] shadow-sm">
+                  {!isPopoverOpen && (
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-60 pointer-events-none" />
+                  )}
+                  <span className="relative">
+                    {unreadAlertsCount > 9 ? "9+" : unreadAlertsCount}
+                  </span>
                 </span>
               )}
             </button>

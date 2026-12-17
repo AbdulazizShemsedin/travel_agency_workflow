@@ -310,6 +310,7 @@ export function MusanedExtractorWorkspace() {
         queryClient.invalidateQueries({ queryKey: ["contractors"] }),
         queryClient.invalidateQueries({ queryKey: ["contractors_v2_page"] }),
         queryClient.invalidateQueries({ queryKey: ["operational_workspace_v2"] }),
+        queryClient.invalidateQueries({ queryKey: ["operations_dashboard_snapshot"] }),
       ]);
 
       const matched = result.summary?.matched ?? 0;

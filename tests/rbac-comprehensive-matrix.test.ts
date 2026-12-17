@@ -115,29 +115,18 @@ describe("Comprehensive RBAC, Multi-Role & Read-Only Audit Test Suite", () => {
   // 3. SINGLE ROLE WRITE & READ PERMISSION ENFORCEMENT
   // =========================================================================
   describe("3. Individual Role Capability Boundaries", () => {
-    test("Admin/Owner has monitoring & management permissions, while operational applicant workflow tasks are staff-only", () => {
+    test("Admin has universal write and view access across all functional domains", () => {
       const admin = makeUser(["Admin"]);
-      // Management, settings, oversight, and view permissions remain enabled
-      assert.equal(can(admin, "viewDashboard"), true);
-      assert.equal(can(admin, "viewApplicants"), true);
-      assert.equal(can(admin, "viewClearances"), true);
-      assert.equal(can(admin, "viewTicketing"), true);
-      assert.equal(can(admin, "viewReports"), true);
-      assert.equal(can(admin, "viewAdminReports"), true);
-      assert.equal(can(admin, "manageUsers"), true);
+      assert.equal(can(admin, "registerApplicant"), true);
       assert.equal(can(admin, "manageFinance"), true);
       assert.equal(can(admin, "manageCommission"), true);
+      assert.equal(can(admin, "manageClearances"), true);
+      assert.equal(can(admin, "manageTicketing"), true);
       assert.equal(can(admin, "manageComplaints"), true);
       assert.equal(can(admin, "manageContractors"), true);
-      // Operational workflow execution actions are hidden for Admin/Owner monitoring experience
-      assert.equal(can(admin, "registerApplicant"), false);
-      assert.equal(can(admin, "generateCv"), false);
-      assert.equal(can(admin, "manageClearances"), false);
-      assert.equal(can(admin, "manageMedical"), false);
-      assert.equal(can(admin, "manageTicketing"), false);
-      assert.equal(can(admin, "editLms"), false);
-      assert.equal(can(admin, "editInjaz"), false);
-      assert.equal(can(admin, "editEmbassy"), false);
+      assert.equal(can(admin, "editLms"), true);
+      assert.equal(can(admin, "editInjaz"), true);
+      assert.equal(can(admin, "editEmbassy"), true);
     });
 
     test("Registrar can view/register applicants, but cannot touch finance or clearance", () => {

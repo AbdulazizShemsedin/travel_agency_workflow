@@ -152,35 +152,6 @@ export function isAdminUser(user: AuthUser | null | undefined): boolean {
 }
 
 /**
- * Operational applicant-workflow execution actions that belong to staff operators
- * and Operations Managers. The Admin / Owner role is strictly a monitoring &
- * management-oversight role and must not perform operational task execution.
- */
-export const OPERATIONAL_WORKFLOW_TASK_ACTIONS = new Set<PermissionAction>([
-  "registerApplicant",
-  "generateCv",
-  "manageClearances",
-  "manageMedical",
-  "manageTicketing",
-  "editLms",
-  "editInjaz",
-  "editWakala",
-  "createStamp",
-  "createTicket",
-  "createDeparture",
-  "editEmbassy",
-  "editTelesign",
-]);
-
-/**
- * Checks whether the user is the Admin / Owner (Administrator / System Manager / Admin),
- * whose dashboard and applicant access is management/monitoring only.
- */
-export function isMonitorOnlyAdmin(user: AuthUser | null | undefined): boolean {
-  return isAdminUser(user);
-}
-
-/**
  * Set of mutation actions that alter server state and require write capability.
  * A role held as read-only cannot execute any mutation action.
  */
@@ -428,10 +399,9 @@ export function can(user: AuthUser | null | undefined, action: PermissionAction)
     emailOrName === "administrator" ||
     isAdminUser(user);
 
-  // Admin / Owner keeps all management, system config, and read/monitoring access,
-  // but must NOT execute operational applicant-workflow tasks in the UI.
+  // Administrative users hold universal permissions across internal actions
   if (isAdmin) {
-    return !OPERATIONAL_WORKFLOW_TASK_ACTIONS.has(action);
+    return true;
   }
 
   const allowedRoles = ACTION_ROLE_MAP[action];

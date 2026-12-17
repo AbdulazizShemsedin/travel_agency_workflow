@@ -1252,4 +1252,74 @@ export async function advancePlacementToDepartedV2({
   return await advancePlacementV2(placementName, "Departed");
 }
 
+export interface V2DepartureWatchRow {
+  placement: string;
+  placement_status: string;
+  contractor?: string | null;
+  destination_country?: string | null;
+  flight_date: string;
+  flight_time?: string | null;
+  ticket_number?: string | null;
+  is_rescheduled?: number | boolean | null;
+  reschedule_date?: string | null;
+  reschedule_cause?: string | null;
+  applicant: string;
+  full_name?: string | null;
+  passport_number?: string | null;
+  days_to_flight: number;
+}
+
+export interface V2DepartureWatchResponse {
+  view: "soon" | "missed" | string;
+  from?: string;
+  to?: string;
+  summary: {
+    soon: number;
+    missed: number;
+  };
+  start: number;
+  length: number;
+  rows: V2DepartureWatchRow[];
+}
+
+/**
+ * Fetches server-computed Departure card counts and rows (`view: "soon" | "missed"`).
+ * Endpoint: POST /api/method/agency_tracking.api.placement.read?op=list_departures
+ */
+export async function listDeparturesV2(params: {
+  view?: "soon" | "missed";
+  search?: string;
+  start?: number;
+  length?: number;
+} = {}): Promise<V2DepartureWatchResponse> {
+  const safeLength = Math.min(500, Math.max(1, Number(params.length ?? 100)));
+  const res = await requestV2<{ message?: Partial<V2DepartureWatchResponse> } & Partial<V2DepartureWatchResponse>>(
+    "/api/method/agency_tracking.api.placement.read?op=list_departures",
+    {
+      method: "POST",
+      legacy: true,
+      body: {
+        view: params.view || "soon",
+        search: (params.search || "").trim(),
+        start: Math.max(0, Number(params.start ?? 0)),
+        length: safeLength,
+      },
+    }
+  );
+  const data = (res?.message && typeof res.message === "object" ? res.message : res) as Partial<V2DepartureWatchResponse>;
+  return {
+    view: String(data?.view || params.view || "soon"),
+    from: data?.from,
+    to: data?.to,
+    summary: {
+      soon: Number(data?.summary?.soon ?? 0),
+      missed: Number(data?.summary?.missed ?? 0),
+    },
+    start: Number(data?.start ?? 0),
+    length: Number(data?.length ?? safeLength),
+    rows: Array.isArray(data?.rows) ? data.rows : [],
+  };
+}
+
+
 

@@ -1386,3 +1386,177 @@ export async function checkApplicantUniquenessV2(
   return freeResult;
 }
 
+export interface V2ExpiryWatchRow {
+  applicant: string;
+  full_name?: string | null;
+  passport_number?: string | null;
+  expiry_date: string;
+  days_left: number;
+  urgency: "expired" | "soon" | string;
+  short_for_flight?: boolean | number | null;
+  flight_date?: string | null;
+  placement?: string | null;
+}
+
+export interface V2ExpiryWatchResponse {
+  kind: "passport" | "medical" | string;
+  filter: "all" | "expired" | "soon" | string;
+  today?: string;
+  summary: {
+    passport: { expired: number; soon: number; window_days: number };
+    medical: { expired: number; soon: number; window_days: number };
+  };
+  start: number;
+  length: number;
+  rows: V2ExpiryWatchRow[];
+}
+
+/**
+ * Fetches server-computed Expiry card counts and rows (`kind: "passport" | "medical"`).
+ * Endpoint: POST /api/method/agency_tracking.api.applicant.read?op=list_expiry_watch
+ */
+export async function listExpiryWatchV2(params: {
+  kind?: "passport" | "medical";
+  filter?: "all" | "expired" | "soon";
+  search?: string;
+  start?: number;
+  length?: number;
+} = {}): Promise<V2ExpiryWatchResponse> {
+  const safeLength = Math.min(500, Math.max(1, Number(params.length ?? 100)));
+  const res = await requestV2<{ message?: Partial<V2ExpiryWatchResponse> } & Partial<V2ExpiryWatchResponse>>(
+    "/api/method/agency_tracking.api.applicant.read?op=list_expiry_watch",
+    {
+      method: "POST",
+      legacy: true,
+      body: {
+        kind: params.kind || "passport",
+        filter: params.filter || "all",
+        search: (params.search || "").trim(),
+        start: Math.max(0, Number(params.start ?? 0)),
+        length: safeLength,
+      },
+    }
+  );
+  const data = (res?.message && typeof res.message === "object" ? res.message : res) as Partial<V2ExpiryWatchResponse>;
+  return {
+    kind: String(data?.kind || params.kind || "passport"),
+    filter: String(data?.filter || params.filter || "all"),
+    today: data?.today,
+    summary: {
+      passport: {
+        expired: Number(data?.summary?.passport?.expired ?? 0),
+        soon: Number(data?.summary?.passport?.soon ?? 0),
+        window_days: Number(data?.summary?.passport?.window_days ?? 180),
+      },
+      medical: {
+        expired: Number(data?.summary?.medical?.expired ?? 0),
+        soon: Number(data?.summary?.medical?.soon ?? 0),
+        window_days: Number(data?.summary?.medical?.window_days ?? 14),
+      },
+    },
+    start: Number(data?.start ?? 0),
+    length: Number(data?.length ?? safeLength),
+    rows: Array.isArray(data?.rows) ? data.rows : [],
+  };
+}
+
+export interface V2MusanedCardRecentRow {
+  placement: string;
+  placement_status?: string | null;
+  musaned_imported_on?: string | null;
+  musaned_contract_number?: string | null;
+  contractor?: string | null;
+  contractor_name?: string | null;
+  agency_name?: string | null;
+  employer_name?: string | null;
+  sponsor_name?: string | null;
+  employee_name?: string | null;
+  applicant?: string | null;
+  full_name?: string | null;
+  passport_number?: string | null;
+  entry_track?: string | null;
+  kind?: "new" | "updated" | string | null;
+}
+
+export interface V2MusanedCardProblemRow {
+  applicant: string;
+  full_name?: string | null;
+  passport_number?: string | null;
+  cv_generated_on?: string | null;
+  days_since_cv?: number | null;
+  placement?: string | null;
+  placement_status?: string | null;
+}
+
+export interface V2MusanedLastImportMeta {
+  last_imported_on?: string | null;
+  report_time?: string | null;
+  date_source?: string | null;
+  file_name?: string | null;
+  imported_on?: string | null;
+}
+
+export interface V2MusanedCardSummary {
+  recent: number;
+  new: number;
+  updated: number;
+  recent_since?: string | null;
+  problem: number;
+  problem_after_days: number;
+  last_import?: V2MusanedLastImportMeta | null;
+}
+
+export interface V2MusanedCardResponse {
+  view: "recent" | "problem" | string;
+  summary: V2MusanedCardSummary;
+  start: number;
+  length: number;
+  rows: Array<V2MusanedCardRecentRow | V2MusanedCardProblemRow>;
+}
+
+/**
+ * Fetches server-computed Musaned card counts and rows (`view: "recent" | "problem"`).
+ * Endpoint: POST /api/method/agency_tracking.api.applicant.read?op=list_musaned_card
+ */
+export async function listMusanedCardV2(params: {
+  view?: "recent" | "problem";
+  search?: string;
+  start?: number;
+  length?: number;
+} = {}): Promise<V2MusanedCardResponse> {
+  const safeLength = Math.min(500, Math.max(1, Number(params.length ?? 100)));
+  const view = params.view || "recent";
+  const res = await requestV2<
+    { message?: Partial<V2MusanedCardResponse> } & Partial<V2MusanedCardResponse>
+  >("/api/method/agency_tracking.api.applicant.read?op=list_musaned_card", {
+    method: "POST",
+    legacy: true,
+    body: {
+      view,
+      search: (params.search || "").trim(),
+      start: Math.max(0, Number(params.start ?? 0)),
+      length: safeLength,
+    },
+  });
+  const data = (
+    res?.message && typeof res.message === "object" ? res.message : res
+  ) as Partial<V2MusanedCardResponse>;
+  const rawSummary = (data?.summary || {}) as Partial<V2MusanedCardSummary>;
+  return {
+    view: String(data?.view || view),
+    summary: {
+      recent: Number(rawSummary.recent ?? 0),
+      new: Number(rawSummary.new ?? 0),
+      updated: Number(rawSummary.updated ?? 0),
+      recent_since: rawSummary.recent_since ?? null,
+      problem: Number(rawSummary.problem ?? 0),
+      problem_after_days: Number(rawSummary.problem_after_days ?? 30),
+      last_import: rawSummary.last_import ?? null,
+    },
+    start: Number(data?.start ?? params.start ?? 0),
+    length: Number(data?.length ?? safeLength),
+    rows: Array.isArray(data?.rows) ? data.rows : [],
+  };
+}
+
+

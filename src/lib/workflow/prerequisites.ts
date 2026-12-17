@@ -1,5 +1,5 @@
 import { AuthUser } from "@/lib/api/auth";
-import { can, extractRoleName, hasRole, isMonitorOnlyAdmin } from "@/lib/auth/permissions";
+import { can, extractRoleName, hasRole, isAdminUser } from "@/lib/auth/permissions";
 import {
   formatLocalIsoDate,
   getCalendarDaysRemaining,
@@ -152,8 +152,8 @@ export function canUserOperateClearanceStep(
     return { allowed: false, reason: "Authentication required to perform this action." };
   }
   const compatUser = toAuthUserCompat(user);
-  if (isMonitorOnlyAdmin(compatUser)) {
-    return { allowed: false, reason: "Admin/Owner view is read-only for operational workflow tasks." };
+  if (isAdminUser(compatUser)) {
+    return { allowed: true };
   }
   if (compatUser.roles?.some((r) => extractRoleName(r) === "manager") && !isRoleExplicitlyReadOnly(user, "Manager")) {
     return { allowed: true };
@@ -312,9 +312,9 @@ export function checkStandardSelectionGate(params: {
     const compatUser = authUser ? toAuthUserCompat(authUser) : null;
     const allowedRole =
       Boolean(compatUser) &&
-      !isMonitorOnlyAdmin(compatUser) &&
       (hasRole(compatUser, "Manager") ||
-        hasRole(compatUser, "Registrar"));
+        hasRole(compatUser, "Registrar") ||
+        isAdminUser(compatUser));
     if (!allowedRole) {
       return { allowed: false, reason: "You do not have permission to select this candidate." };
     }
@@ -373,12 +373,12 @@ export function checkMuayenaPlacementGate(params: {
     const compatUser = authUser ? toAuthUserCompat(authUser) : null;
     const canCreateMuayena =
       Boolean(authUser) &&
-      !isMonitorOnlyAdmin(compatUser) &&
-      (hasWriteRoleExact(authUser!, "Manager") ||
+      (isAdminUser(compatUser) ||
+        hasWriteRoleExact(authUser!, "Manager") ||
         hasWriteRoleExact(authUser!, "Registrar") ||
         hasWriteRoleExact(authUser!, "Contract Parser"));
     if (!canCreateMuayena) {
-      return { allowed: false, reason: "Requires Registrar, Contract Parser, or Manager permission." };
+      return { allowed: false, reason: "Requires Registrar, Contract Parser, Manager, or Admin permission." };
     }
   }
 
@@ -644,11 +644,11 @@ export function checkClearanceOperationGate(params: ClearanceOperationCheckParam
   if (authUser !== undefined) {
     if (action === "reopen") {
       if (!authUser) {
-        return { allowed: false, reason: "Only Manager can reopen a completed clearance step." };
+        return { allowed: false, reason: "Only Manager or Admin can reopen a completed clearance step." };
       }
       const compatUser = toAuthUserCompat(authUser);
-      if (isMonitorOnlyAdmin(compatUser) || !hasWriteRoleExact(authUser, "Manager")) {
-        return { allowed: false, reason: "Only Manager can reopen a completed clearance step." };
+      if (!isAdminUser(compatUser) && !hasWriteRoleExact(authUser, "Manager")) {
+        return { allowed: false, reason: "Only Manager or Admin can reopen a completed clearance step." };
       }
     }
     const perm = canUserOperateClearanceStep(authUser, canonical, destinationCountry);
@@ -795,8 +795,8 @@ export function checkClearanceOperationGate(params: ClearanceOperationCheckParam
       if (effWakala !== "paid") {
         const isMgmt =
           Boolean(authUser) &&
-          !isMonitorOnlyAdmin(toAuthUserCompat(authUser!)) &&
-          Boolean(authUser!.roles?.some((r) => extractRoleName(r) === "manager") && !isRoleExplicitlyReadOnly(authUser!, "Manager"));
+          (isAdminUser(toAuthUserCompat(authUser!)) ||
+            (authUser!.roles?.some((r) => extractRoleName(r) === "manager") && !isRoleExplicitlyReadOnly(authUser!, "Manager")));
         const hasValidOverride = isMgmt && Boolean(overrideReason?.trim());
         if (!hasValidOverride) {
           return {
@@ -874,7 +874,7 @@ export function checkRescheduleGate(params: {
   if (authUser !== undefined) {
     const compatUser = authUser ? toAuthUserCompat(authUser) : null;
     if (!compatUser || (!can(compatUser, "manageTicketing") && !can(compatUser, "createTicket"))) {
-      return { allowed: false, reason: "Only Ticketer or Manager can reschedule flights (Admin accounts are monitor-only)." };
+      return { allowed: false, reason: "Only Ticketer, Manager, or Admin can reschedule flights." };
     }
   }
 
@@ -1006,8 +1006,7 @@ export function checkCancelCaseGate(params: {
     const compatUser = authUser ? toAuthUserCompat(authUser) : null;
     const canCancel = Boolean(
       compatUser &&
-        !isMonitorOnlyAdmin(compatUser) &&
-        (can(compatUser, "registerApplicant") || can(compatUser, "manageClearances"))
+        (can(compatUser, "registerApplicant") || can(compatUser, "manageClearances") || isAdminUser(compatUser))
     );
     if (!canCancel) {
       return { allowed: false, reason: "You do not have permission to cancel this case." };

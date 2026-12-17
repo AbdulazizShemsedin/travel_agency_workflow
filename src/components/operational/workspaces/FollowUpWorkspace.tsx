@@ -849,23 +849,21 @@ export function FollowUpWorkspace({
       )
   );
 
-  const isManagerRole = Boolean(
-    !isStrictAdmin &&
-      (authUserV2?.roles || []).some((r: any) =>
-        ["manager", "agency admin"].includes(String(r).trim().toLowerCase())
-      )
-  );
+  const isAdmin =
+    isStrictAdmin ||
+    (authUserV2?.roles || []).some((r: any) =>
+      ["manager", "agency admin"].includes(String(r).trim().toLowerCase())
+    );
 
   const isFollowUpOperator =
-    isManagerRole ||
+    isAdmin ||
     can("manageClearances") ||
-    (!isStrictAdmin &&
-      hasAnyV2Role(authUserV2, ["Manager", "Clearance Officer", "Placement Officer", "Agency Coordinator"]));
+    hasAnyV2Role(authUserV2, ["Manager", "Clearance Officer", "Placement Officer", "Agency Coordinator"]);
 
   const canEditLmis = isFollowUpOperator || can("editLms");
   const canEditTaeshir = isFollowUpOperator || can("editInjaz") || can("editTelesign");
   const canEditEmbassy = isFollowUpOperator || can("editEmbassy");
-  const canEditDeparture = can("manageTicketing") || can("createTicket") || can("createDeparture");
+  const canEditDeparture = isAdmin || can("manageTicketing");
 
   // --- STAGE COMPLETION & VALIDATION MODAL STATE (Cases A, B, C, D) ---
   interface StageModalState {

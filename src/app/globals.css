@@ -394,4 +394,64 @@ select option, select optgroup {
   background-color: #f1f5f9 !important;
 }
 
+/* ----------------------------------------------------------------
+   Coordinated Dashboard Motion System
+   ---------------------------------------------------------------- */
+@keyframes bell-attention {
+  0%, 58%, 100% {
+    transform: rotate(0deg) scale(1);
+  }
+  8% {
+    transform: rotate(15deg) scale(1.1);
+  }
+  16% {
+    transform: rotate(-13deg) scale(1.1);
+  }
+  24% {
+    transform: rotate(10deg) scale(1.07);
+  }
+  32% {
+    transform: rotate(-7deg) scale(1.04);
+  }
+  40% {
+    transform: rotate(3deg) scale(1.02);
+  }
+  48% {
+    transform: rotate(0deg) scale(1);
+  }
+}
+
+@keyframes bell-halo-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(225, 29, 72, 0);
+  }
+}
+
+.animate-bell-attention {
+  animation: bell-attention 2.2s ease-in-out infinite;
+  transform-origin: 50% 15%;
+  will-change: transform;
+}
+
+.animate-bell-halo {
+  animation: bell-halo-pulse 2.2s ease-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-bell-attention,
+  .animate-bell-halo {
+    animation: none !important;
+    transform: none !important;
+  }
+  .dashboard-motion-card,
+  .dashboard-motion-item,
+  .dashboard-lmis-layer {
+    transition-duration: 1ms !important;
+    transform: none !important;
+  }
+}
+
 

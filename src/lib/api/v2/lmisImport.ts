@@ -337,3 +337,92 @@ export async function listLmisChecksV2(params: {
     rows: Array.isArray(data?.rows) ? data.rows : [],
   };
 }
+
+// ==========================================
+// 4. Dashboard LMIS Card (clearance.read?op=list_lmis_card)
+// ==========================================
+
+export interface V2LmisCardRow {
+  clearance_step: string;
+  step_type: "LMIS Clearance" | "Kuwait LMIS" | string;
+  step_status: string;
+  date_started?: string | null;
+  lmis_issue_date?: string | null;
+  last_checked_on?: string | null;
+  lmis_checked_via?: "lmis_report" | "lmis_contracts" | string | null;
+  placement?: string | null;
+  placement_status?: string | null;
+  destination_country?: string | null;
+  musaned_imported_on?: string | null;
+  applicant?: string | null;
+  full_name?: string | null;
+  passport_number?: string | null;
+  labor_id?: string | null;
+  days_waiting?: number | null;
+}
+
+export interface V2LmisCardSummary {
+  issued: number;
+  issued_all: number;
+  pending: number;
+  unchecked: number;
+  checked: number;
+  issued_since?: string | null;
+}
+
+export interface V2LmisCardResponse {
+  view: "unchecked" | "pending" | "issued" | string;
+  issued_scope: "recent" | "all" | string;
+  summary: V2LmisCardSummary;
+  start: number;
+  length: number;
+  rows: V2LmisCardRow[];
+}
+
+/**
+ * Fetches server-computed Dashboard LMIS card counts and rows (`view: "unchecked" | "pending" | "issued"`).
+ * Endpoint: POST /api/method/agency_tracking.api.clearance.read?op=list_lmis_card
+ */
+export async function listLmisCardV2(params: {
+  view?: "unchecked" | "pending" | "issued";
+  issued_scope?: "recent" | "all";
+  search?: string;
+  start?: number;
+  length?: number;
+} = {}): Promise<V2LmisCardResponse> {
+  const safeLength = Math.min(500, Math.max(1, Number(params.length ?? 100)));
+  const view = params.view || "unchecked";
+  const issuedScope = params.issued_scope || "recent";
+  const res = await requestV2<
+    { message?: Partial<V2LmisCardResponse> } & Partial<V2LmisCardResponse>
+  >("/api/method/agency_tracking.api.clearance.read?op=list_lmis_card", {
+    method: "POST",
+    legacy: true,
+    body: {
+      view,
+      issued_scope: issuedScope,
+      search: (params.search || "").trim(),
+      start: Math.max(0, Number(params.start ?? 0)),
+      length: safeLength,
+    },
+  });
+  const data = (
+    res?.message && typeof res.message === "object" ? res.message : res
+  ) as Partial<V2LmisCardResponse>;
+  const rawSummary = (data?.summary || {}) as Partial<V2LmisCardSummary>;
+  return {
+    view: String(data?.view || view),
+    issued_scope: String(data?.issued_scope || issuedScope),
+    summary: {
+      issued: Number(rawSummary.issued ?? 0),
+      issued_all: Number(rawSummary.issued_all ?? rawSummary.issued ?? 0),
+      pending: Number(rawSummary.pending ?? 0),
+      unchecked: Number(rawSummary.unchecked ?? 0),
+      checked: Number(rawSummary.checked ?? 0),
+      issued_since: rawSummary.issued_since ?? null,
+    },
+    start: Number(data?.start ?? params.start ?? 0),
+    length: Number(data?.length ?? safeLength),
+    rows: Array.isArray(data?.rows) ? data.rows : [],
+  };
+}
