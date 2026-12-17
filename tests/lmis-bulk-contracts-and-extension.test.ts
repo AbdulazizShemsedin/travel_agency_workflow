@@ -2074,7 +2074,7 @@ describe("LMIS Status Presentation Separation & Follow-up Musaned Duration", () 
     );
   });
 
-  test("Streamlined extension popup removes preview/save/origin dropdown and keeps compact auto-fetch + copy + auth", () => {
+  test("Streamlined extension popup sends directly to backend without copy, keeps compact auto-fetch + auth + auto-refresh", () => {
     const popupHtml = fs.readFileSync(
       path.join(process.cwd(), "lmis-contracts-extension", "src", "popup", "popup.html"),
       "utf8"
@@ -2089,17 +2089,22 @@ describe("LMIS Status Presentation Separation & Follow-up Musaned Duration", () 
     );
 
     assert.equal(popupHtml.includes("btn-preview-toggle"), false);
-    assert.equal(popupHtml.includes("btn-save-import"), false);
+    assert.equal(popupHtml.includes("btn-copy-fallback"), false);
     assert.equal(popupHtml.includes("agency-origin-select"), false);
     assert.equal(popupHtml.includes("preview-section"), false);
     assert.equal(popupHtml.includes("backend-result-box"), false);
     assert.ok(popupHtml.includes("btn-signin-toggle"));
     assert.ok(popupHtml.includes("btn-logout"));
     assert.ok(popupHtml.includes("btn-retry"));
-    assert.ok(popupHtml.includes("btn-copy-fallback"));
+    assert.ok(popupHtml.includes("btn-save-import"));
     assert.ok(popupTs.includes("runPageDetection(false)"));
+    assert.ok(popupTs.includes("handleSaveToSystem"));
+    assert.ok(popupTs.includes("submitLmisContractsImport"));
+    assert.ok(popupTs.includes("submitLmisReportImport"));
+    assert.ok(popupTs.includes("notifyOpenAgencyTabsOfImport"));
     assert.ok(popupTs.includes("buildCurrentContractsPackage"));
     assert.ok(popupTs.includes("getActiveReportPayload"));
+    assert.equal(popupTs.includes("Ready to copy"), false);
     assert.ok(popupCss.includes("width: 336px"));
   });
 });

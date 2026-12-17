@@ -39,6 +39,8 @@ import {
 import {
   buildStructuredDetailReportPayload,
   buildUnifiedContractsPackage,
+  submitLmisContractsImport,
+  submitLmisReportImport,
   type UnifiedLmisPackage,
 } from "../lib/agencyClient";
 
@@ -64,7 +66,7 @@ const btnCopyDiagnostics = document.getElementById("btn-copy-diagnostics") as HT
 // Utility & Status DOM elements
 const btnRetry = document.getElementById("btn-retry") as HTMLButtonElement;
 const btnNextPage = document.getElementById("btn-next-page") as HTMLButtonElement;
-const btnCopyFallback = document.getElementById("btn-copy-fallback") as HTMLButtonElement;
+const btnSaveImport = document.getElementById("btn-save-import") as HTMLButtonElement;
 const statusCard = document.getElementById("status-card") as HTMLElement;
 const statusTitle = document.getElementById("status-title") as HTMLDivElement;
 const statusDetail = document.getElementById("status-detail") as HTMLDivElement;
@@ -113,6 +115,11 @@ let activeMode: "contracts_table" | "status_report" | "applicant_detail" | null 
 let blockedFrameUrl = "";
 let activeMappingMode: "auto" | "remembered" | "manual_confirmed" = "auto";
 let collectedRows: CollectedContractRow[] = [];
+
+// Cached in memory so repeated Save clicks reuse the exact same idempotent batch_id
+let pendingContractsPkg: UnifiedLmisPackage | null = null;
+let pendingReportText = "";
+let isSubmittingBackend = false;
 
 function showStatus(kind: "working" | "success" | "error" | "hidden", title = "", detail = "") {
   if (kind === "hidden") {
@@ -198,6 +205,11 @@ function renderAuthState(res: {
   updateActionButtonsState();
 }
 
+function resetPendingBackendBatch() {
+  pendingContractsPkg = null;
+  pendingReportText = "";
+}
+
 function getActiveReportPayload(): string {
   if (activeMode === "applicant_detail") {
     return buildStructuredDetailReportPayload({
@@ -220,23 +232,8 @@ function isCurrentExtractionReady(): { contracts: boolean; report: boolean; any:
 
 function updateActionButtonsState() {
   const ready = isCurrentExtractionReady();
-  btnCopyFallback.disabled = !ready.any;
-  btnRetry.disabled = false;
-}
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    document.body.appendChild(ta);
-    ta.select();
-    const copied = document.execCommand("copy");
-    document.body.removeChild(ta);
-    return copied;
-  }
+  btnSaveImport.disabled = isSubmittingBackend || !ready.any;
+  btnRetry.disabled = isSubmittingBackend;
 }
 
 function buildCurrentContractsPackage(): UnifiedLmisPackage | null {
@@ -254,6 +251,7 @@ function buildCurrentContractsPackage(): UnifiedLmisPackage | null {
 function renderAutoFetchedContractsStatus() {
   activeMode = "contracts_table";
   updateModeTabsUI();
+  resetPendingBackendBatch();
 
   let valid = 0;
   let incomplete = 0;
@@ -269,8 +267,8 @@ function renderAutoFetchedContractsStatus() {
       : `${count} contract records fetched`;
   const detail =
     incomplete > 0
-      ? `${valid} valid • ${incomplete} incomplete • Click Copy to use in the Agency Portal.`
-      : `Ready to copy • Click Copy and paste into Import Issued Records.`;
+      ? `${valid} valid • ${incomplete} incomplete • Click Save to send to Travel Agency System.`
+      : `Click Save to update applicant LMIS status in Travel Agency System.`;
 
   showStatus("success", title, detail);
   updateActionButtonsState();
@@ -280,6 +278,7 @@ function renderAutoFetchedDetailStatus(scan: ApplicantDetailScanResult) {
   activeMode = "applicant_detail";
   updateModeTabsUI();
   lastDetailScan = scan;
+  resetPendingBackendBatch();
   gridPickerSection.style.display = "none";
   columnMapperSection.style.display = "none";
   btnNextPage.style.display = "none";
@@ -290,7 +289,7 @@ function renderAutoFetchedDetailStatus(scan: ApplicantDetailScanResult) {
     who ? `${who}` : "",
     scan.applicant.laborId ? scan.applicant.laborId : "",
     `Status: ${statusLabel}`,
-    "Ready to copy.",
+    "Click Save to send to Travel Agency System.",
   ].filter(Boolean);
 
   showStatus("success", "Applicant detail fetched", parts.join(" • "));
@@ -301,6 +300,7 @@ function renderAutoFetchedReportStatus(reportScan: LmisReportScanResult) {
   activeMode = "status_report";
   updateModeTabsUI();
   lastReportScan = reportScan;
+  resetPendingBackendBatch();
   gridPickerSection.style.display = "none";
   columnMapperSection.style.display = "none";
   btnNextPage.style.display = "none";
@@ -311,7 +311,7 @@ function renderAutoFetchedReportStatus(reportScan: LmisReportScanResult) {
       ? "1 status report row fetched"
       : `${rowCount} status report rows fetched`
     : "Page status text fetched";
-  const detail = "Ready to copy • Click Copy to paste into Status Report Import.";
+  const detail = "Click Save to send to Travel Agency System.";
 
   showStatus("success", title, detail);
   updateActionButtonsState();
@@ -324,7 +324,7 @@ async function checkBrowserAgencySession(openLoginIfMissing = false) {
     message: "Checking existing Travel Agency System session…",
   });
 
-  const detected = await detectExistingSession(agencyOrigin);
+  const detected = await detectExistingSession();
   if (detected.session?.agencyOrigin) {
     agencyOrigin = detected.session.agencyOrigin;
   }
@@ -523,16 +523,19 @@ async function runPageDetection(appendMode = false) {
     blockedFrameUrl = "";
     domainUnapprovedBox.style.display = "none";
 
+    const hasContractsTable = candidates.length > 0;
+    const hasStatusReportTable = Boolean(reportScan?.hasReportTable);
+    const hasDetailPage = Boolean(detailScan?.isApplicantDetailPage);
     const strongContractsTable = candidates.find(
       (c) => c.hasContractsContext && c.confidence !== "low"
     );
-    const hasStatusReportTable = Boolean(reportScan?.hasReportTable);
 
-    modeSwitchBar.style.display =
-      (strongContractsTable || hasStatusReportTable || detailScan?.isApplicantDetailPage) &&
-      candidates.length > 0
-        ? "flex"
-        : "none";
+    const detectedModesCount =
+      Number(hasContractsTable) + Number(hasStatusReportTable) + Number(hasDetailPage);
+    modeSwitchBar.style.display = detectedModesCount > 1 ? "flex" : "none";
+    if (btnModeTable) btnModeTable.style.display = hasContractsTable ? "inline-flex" : "none";
+    if (btnModeReport) btnModeReport.style.display = hasStatusReportTable ? "inline-flex" : "none";
+    if (btnModeDetail) btnModeDetail.style.display = hasDetailPage ? "inline-flex" : "none";
 
     if (hasStatusReportTable && !strongContractsTable && reportScan) {
       if (!appendMode) collectedRows = [];
@@ -541,7 +544,7 @@ async function runPageDetection(appendMode = false) {
       return;
     }
 
-    if (candidates.length > 0 && (strongContractsTable || (!detailScan?.isApplicantDetailPage && !hasStatusReportTable))) {
+    if (candidates.length > 0 && (strongContractsTable || (!hasDetailPage && !hasStatusReportTable))) {
       lastScan = candidates;
       gridPickerSection.style.display = candidates.length > 1 ? "flex" : "none";
       gridCandidateSelect.innerHTML = "";
@@ -574,6 +577,7 @@ async function runPageDetection(appendMode = false) {
     columnMapperSection.style.display = "none";
     btnNextPage.style.display = "none";
     activeMode = null;
+    resetPendingBackendBatch();
     updateActionButtonsState();
 
     blockedFrameUrl = await findBlockedFrame();
@@ -594,6 +598,155 @@ async function runPageDetection(appendMode = false) {
   }
 }
 
+async function notifyOpenAgencyTabsOfImport(origin: string) {
+  try {
+    const tabs: any[] = await chromeExt?.tabs?.query?.({ url: [`${origin}/*`] });
+    if (!Array.isArray(tabs)) return;
+    for (const tab of tabs) {
+      if (!tab?.id) continue;
+      await chromeExt?.scripting?.executeScript?.({
+        target: { tabId: tab.id },
+        func: () => {
+          window.dispatchEvent(new CustomEvent("LMIS_IMPORT_COMPLETED"));
+        },
+      }).catch(() => {});
+    }
+  } catch {
+    // Non-blocking cache refresh hint for open web app tabs
+  }
+}
+
+async function handleSaveToSystem() {
+  if (!authSession) {
+    isAuthPanelOpen = true;
+    syncAuthPanelVisibility("sign_in_required");
+    loginEmailInput?.focus();
+    showStatus("error", "Sign in required", "Sign in with your agency account first, then click Save.");
+    return;
+  }
+  if (isSubmittingBackend) return;
+
+  isSubmittingBackend = true;
+  updateActionButtonsState();
+
+  try {
+    if (activeMode === "contracts_table") {
+      const pkg = pendingContractsPkg || buildCurrentContractsPackage();
+      if (!pkg) return;
+      pendingContractsPkg = pkg;
+
+      showStatus("working", "Sending contracts to Travel Agency System…");
+      const res = await submitLmisContractsImport({ session: authSession, pkg, dryRun: false });
+      if (!res.ok || !res.data) {
+        if (res.statusCode === 401) {
+          isAuthPanelOpen = true;
+          renderAuthState({ state: "sign_in_required", session: null, message: res.message });
+        }
+        showStatus("error", "Save failed", res.message);
+        return;
+      }
+
+      void notifyOpenAgencyTabsOfImport(authSession.agencyOrigin);
+
+      if (res.data.replayed) {
+        showStatus(
+          "success",
+          "Batch already saved",
+          res.data.message || "This batch was already imported. The agency database is up to date."
+        );
+        return;
+      }
+
+      const statusChangeCount = res.data.rows.filter(
+        (r) =>
+          r.issued_now === true ||
+          ((r.result === "changed" || r.result === "updated") &&
+            r.issued_now !== false &&
+            !(r.already_issued && !r.issued_now) &&
+            !(
+              r.labor_id_replaced &&
+              (!r.previous_status ||
+                String(r.previous_status).trim().toLowerCase() ===
+                  String(r.lmis_status || "Issued").trim().toLowerCase())
+            ))
+      ).length;
+      const replacedCount =
+        res.data.summary.labor_id_replaced ??
+        res.data.rows.filter((r) => r.labor_id_replaced).length;
+      const alreadyCount =
+        (res.data.summary.already_changed ?? 0) + (res.data.summary.already_issued ?? 0);
+      const notFoundCount = res.data.summary.not_found ?? 0;
+      const issueCount =
+        (res.data.summary.needs_attention ?? 0) +
+        (res.data.summary.needs_review ?? 0) +
+        (res.data.summary.labor_id_conflict ?? 0) +
+        (res.data.summary.failed ?? 0) +
+        (res.data.summary.invalid ?? 0);
+      const summaryParts = [
+        `${statusChangeCount} status change(s)`,
+        ...(replacedCount > 0 ? [`${replacedCount} Labor ID updated`] : []),
+        ...(alreadyCount > 0 ? [`${alreadyCount} already Issued`] : []),
+        ...(notFoundCount > 0 ? [`${notFoundCount} not found`] : []),
+        ...(issueCount > 0 ? [`${issueCount} need attention`] : []),
+      ];
+
+      showStatus(
+        "success",
+        issueCount > 0 && statusChangeCount === 0
+          ? "Saved with attention needed"
+          : "Saved to Travel Agency System",
+        res.data.message || summaryParts.join(" • ")
+      );
+      return;
+    }
+
+    const reportPayload = pendingReportText || getActiveReportPayload();
+    if (!reportPayload.trim()) return;
+    pendingReportText = reportPayload;
+
+    showStatus("working", "Sending status report to Travel Agency System…");
+    const res = await submitLmisReportImport({
+      session: authSession,
+      report: reportPayload,
+      dryRun: false,
+    });
+    if (!res.ok || !res.data) {
+      if (res.statusCode === 401) {
+        isAuthPanelOpen = true;
+        renderAuthState({ state: "sign_in_required", session: null, message: res.message });
+      }
+      showStatus("error", "Report save failed", res.message);
+      return;
+    }
+
+    void notifyOpenAgencyTabsOfImport(authSession.agencyOrigin);
+
+    const issued = res.data.summary.issued ?? 0;
+    const checked = res.data.summary.checked ?? 0;
+    const notFound = res.data.summary.not_found ?? 0;
+    const issuedInLmis = res.data.summary.issued_in_lmis ?? 0;
+    const needsAttention = res.data.summary.needs_attention ?? 0;
+    const parts = [
+      ...(issued > 0 ? [`${issued} issued`] : []),
+      `${checked} checked`,
+      ...(notFound > 0 ? [`${notFound} not found`] : []),
+      ...(issuedInLmis > 0 ? [`${issuedInLmis} issued without Labor ID`] : []),
+      ...(needsAttention > 0 ? [`${needsAttention} need attention`] : []),
+    ];
+
+    showStatus(
+      "success",
+      needsAttention > 0 && issued === 0 && checked === 0
+        ? "Saved with attention needed"
+        : "Saved to Travel Agency System",
+      parts.join(" • ")
+    );
+  } finally {
+    isSubmittingBackend = false;
+    updateActionButtonsState();
+  }
+}
+
 // Event Listeners
 btnSigninToggle?.addEventListener("click", () => {
   isAuthPanelOpen = !isAuthPanelOpen;
@@ -605,8 +758,12 @@ btnSigninToggle?.addEventListener("click", () => {
 
 btnCopyDiagnostics?.addEventListener("click", async () => {
   const payload = JSON.stringify(getAuthDiagnostics(), null, 2);
-  const copied = await copyText(payload);
-  btnCopyDiagnostics.textContent = copied ? "Copied" : "Copy failed";
+  try {
+    await navigator.clipboard.writeText(payload);
+    btnCopyDiagnostics.textContent = "Copied";
+  } catch {
+    btnCopyDiagnostics.textContent = "Copy failed";
+  }
   setTimeout(() => {
     btnCopyDiagnostics.textContent = "Copy details";
   }, 1500);
@@ -644,6 +801,7 @@ btnLogout?.addEventListener("click", async () => {
   btnLogout.disabled = true;
   const logoutRes = await signOutExtensionSession(authSession);
   btnLogout.disabled = false;
+  resetPendingBackendBatch();
   isAuthPanelOpen = false;
   renderAuthState({
     state: "sign_in_required",
@@ -713,7 +871,7 @@ btnNextPage?.addEventListener("click", async () => {
     await new Promise((r) => setTimeout(r, 750));
     await runPageDetection(true);
   } catch {
-    showStatus("error", "Could not load next page", "Already fetched rows remain ready to copy.");
+    showStatus("error", "Could not load next page", "Already fetched rows remain ready to save.");
   } finally {
     btnNextPage.disabled = false;
   }
@@ -759,34 +917,15 @@ btnConfirmMapping?.addEventListener("click", async () => {
   renderAutoFetchedContractsStatus();
 });
 
-btnCopyFallback?.addEventListener("click", async () => {
-  if (activeMode === "contracts_table") {
-    const pkg = buildCurrentContractsPackage();
-    if (!pkg) return;
-    const copied = await copyText(JSON.stringify(pkg, null, 2));
-    showStatus(
-      copied ? "success" : "error",
-      copied ? `${pkg.records.length} record(s) copied` : "Could not copy",
-      copied ? "Copied to clipboard. Paste into Import Issued Records." : "Clipboard access failed."
-    );
-    return;
-  }
-
-  const txt = getActiveReportPayload();
-  if (!txt) return;
-  const copied = await copyText(txt);
-  showStatus(
-    copied ? "success" : "error",
-    copied ? "Report data copied" : "Could not copy",
-    copied ? "Copied to clipboard. Paste into Status Report Import." : "Clipboard access failed."
-  );
+btnSaveImport?.addEventListener("click", () => {
+  void handleSaveToSystem();
 });
 
 document.addEventListener("DOMContentLoaded", async () => {
   agencyOrigin = await getConfiguredAgencyOrigin();
 
-  const [, portalScanDone] = await Promise.all([
-    detectExistingSession(agencyOrigin).then((detected) => {
+  await Promise.all([
+    detectExistingSession().then((detected) => {
       if (detected.session?.agencyOrigin) {
         agencyOrigin = detected.session.agencyOrigin;
       }
@@ -794,5 +933,4 @@ document.addEventListener("DOMContentLoaded", async () => {
     }),
     refreshPortalAccessState().then(() => runPageDetection(false)),
   ]);
-  void portalScanDone;
 });
