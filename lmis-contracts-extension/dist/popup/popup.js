@@ -592,7 +592,42 @@ function scanPageForApplicantDetail(rootDoc) {
   });
   const bodyEl = doc.body || doc.documentElement;
   if (!bodyEl) return emptyResult();
-  const fullPageText = cleanText(bodyEl.textContent);
+  const getSpacedText = (node) => {
+    if (!node) return "";
+    if (typeof node.innerText === "string" && node.innerText.trim().length > 0 && node.innerText !== node.textContent) {
+      return cleanText(node.innerText);
+    }
+    if (node.childNodes && typeof node.childNodes.length === "number") {
+      const parts = [];
+      for (const child of Array.from(node.childNodes)) {
+        if (typeof child === "string") {
+          const t = cleanText(child);
+          if (t) parts.push(t);
+        } else if (child && child.nodeType === 3) {
+          const t = cleanText(child.nodeValue ?? child.textContent);
+          if (t) parts.push(t);
+        } else if (child && typeof child === "object") {
+          const tag = String(child.tagName || "").toLowerCase();
+          if (tag === "script" || tag === "style") continue;
+          const t = getSpacedText(child);
+          if (t) parts.push(t);
+        }
+      }
+      if (parts.length > 0) return cleanText(parts.join(" "));
+    }
+    if (node.children && typeof node.children.length === "number") {
+      const chArr = Array.from(node.children);
+      if (chArr.length > 0) {
+        const parts = chArr.filter((c) => {
+          const t = String(c?.tagName || "").toLowerCase();
+          return t !== "script" && t !== "style";
+        }).map((c) => getSpacedText(c)).filter(Boolean);
+        if (parts.length > 0) return cleanText(parts.join(" "));
+      }
+    }
+    return cleanText(node.textContent);
+  };
+  const fullPageText = getSpacedText(bodyEl);
   const fullPageLower = fullPageText.toLowerCase();
   const TIMELINE_MARKERS = [
     "submitted on",
@@ -632,7 +667,7 @@ function scanPageForApplicantDetail(rootDoc) {
   for (const el of allNodes) {
     const tag = el.tagName.toLowerCase();
     if (tag === "script" || tag === "style" || tag === "html" || tag === "body") continue;
-    const text = cleanText(el.textContent);
+    const text = getSpacedText(el);
     if (!/\bissued\s+on\b/i.test(text)) continue;
     if (text.length > 180) continue;
     const wrapsSiblingMilestone = OTHER_MILESTONE_PATTERNS.some((re) => re.test(text));
@@ -676,7 +711,7 @@ function scanPageForApplicantDetail(rootDoc) {
       if (/birth|dob/.test(label)) continue;
       if (/created|updated|registered|submitted/.test(label)) {
         const dd = dt.nextElementSibling;
-        const val = dd && dd.tagName.toLowerCase() === "dd" ? cleanText(dd.textContent) : "";
+        const val = dd && dd.tagName.toLowerCase() === "dd" ? getSpacedText(dd) : "";
         const ym = val.match(/\b(20\d{2})\b/);
         if (ym) return ym[1];
       }
@@ -747,7 +782,7 @@ function scanPageForApplicantDetail(rootDoc) {
     return "";
   };
   const inspectIssuedNode = (node) => {
-    const stepText = cleanText(node.textContent);
+    const stepText = getSpacedText(node);
     const afterIssuedText = stepText.replace(/^.*?\bissued\s+on\b[:\s-]*/i, "").trim();
     const date = extractDateString(afterIssuedText) || extractDateString(stepText);
     const reasons = [];
@@ -927,7 +962,9 @@ function scanPageForApplicantDetail(rootDoc) {
     }
     return "";
   };
-  let fullName = pickLabeled(/^(?:full\s*name|applicant\s*name|worker\s*name|labor\s*name|name)$/i);
+  const nameTestIdEl = bodyEl.querySelector("[data-testid='applicant-name']");
+  const nameFromTestId = nameTestIdEl ? cleanText(nameTestIdEl.textContent) : "";
+  let fullName = nameFromTestId && !isSectionHeading(nameFromTestId) ? nameFromTestId : pickLabeled(/^(?:full\s*name|applicant\s*name|worker\s*name|labor\s*name)$/i);
   if (!fullName) {
     const headings = Array.from(bodyEl.querySelectorAll("h1, h2, [data-testid='applicant-name']"));
     for (const h of headings) {
@@ -938,12 +975,15 @@ function scanPageForApplicantDetail(rootDoc) {
       }
     }
   }
+  if (!fullName) {
+    fullName = pickLabeled(/^name$/i);
+  }
   let laborId = pickLabeled(/^(?:labou?r\s*id|labou?r\s*ref(?:erence)?|labou?r\s*no\.?)$/i);
   const passportNumber = pickLabeled(/^(?:passport(?:\s*(?:no\.?|number|id))?)$/i);
   const jobPosition = pickLabeled(/^(?:job\s*position|occupation|position|job\s*title)$/i);
   let unclassifiedReference = "";
   const explicitRef = pickLabeled(/^(?:reference|ref(?:\s*no\.?)?|applicant\s*(?:id|no\.?|code)|code|id)$/i);
-  const CANONICAL_LABOR_ID_PATTERN = /^(?:E[FM][A-Z0-9]{4,}|LBR-[A-Z0-9-]+)$/i;
+  const CANONICAL_LABOR_ID_PATTERN = /^(?:E[FM]-?[A-Z0-9]{4,}|LBR-[A-Z0-9-]+)$/i;
   if (explicitRef && explicitRef !== laborId && explicitRef !== passportNumber) {
     if (!laborId && CANONICAL_LABOR_ID_PATTERN.test(explicitRef)) {
       laborId = explicitRef;
@@ -1598,7 +1638,7 @@ function buildUnifiedContractsPackage(params) {
     }))
   };
 }
-async function postClearanceWrite(session, op, body, isCsrfRetry = false) {
+async function postAgencyRpc(session, methodPath, op, body, isCsrfRetry = false) {
   if (!isApprovedAgencyOrigin(session.agencyOrigin)) {
     return {
       ok: false,
@@ -1609,7 +1649,7 @@ async function postClearanceWrite(session, op, body, isCsrfRetry = false) {
   try {
     const hadCachedToken = Boolean(session.csrfToken);
     const csrfToken = await ensureSessionCsrfToken(session, isCsrfRetry);
-    const requestUrl = `${session.agencyOrigin}/api/method/agency_tracking.api.clearance.write?op=${encodeURIComponent(op)}`;
+    const requestUrl = `${session.agencyOrigin}/api/method/${methodPath}?op=${encodeURIComponent(op)}`;
     const res = await fetch(requestUrl, {
       method: "POST",
       credentials: "include",
@@ -1631,7 +1671,7 @@ async function postClearanceWrite(session, op, body, isCsrfRetry = false) {
     const rawMsg = extractBackendErrorMessage(parsed, "");
     const isCsrfError = res.status === 400 && (parsed?.exc_type === "CSRFTokenError" || rawMsg.toLowerCase().includes("invalid request"));
     recordAuthDiagnostic({
-      stage: "protected_write",
+      stage: methodPath.endsWith(".read") ? "session_check" : "protected_write",
       origin: session.agencyOrigin,
       rawUrl: requestUrl,
       method: "POST",
@@ -1650,7 +1690,7 @@ async function postClearanceWrite(session, op, body, isCsrfRetry = false) {
       session.csrfToken = void 0;
       const freshToken = await ensureSessionCsrfToken(session, true);
       if (freshToken && (!hadCachedToken || freshToken !== previousToken)) {
-        return postClearanceWrite(session, op, body, true);
+        return postAgencyRpc(session, methodPath, op, body, true);
       }
       return {
         ok: false,
@@ -1674,9 +1714,9 @@ async function postClearanceWrite(session, op, body, isCsrfRetry = false) {
     };
   } catch {
     recordAuthDiagnostic({
-      stage: "protected_write",
+      stage: methodPath.endsWith(".read") ? "session_check" : "protected_write",
       origin: session.agencyOrigin,
-      rawUrl: `${session.agencyOrigin}/api/method/agency_tracking.api.clearance.write?op=${encodeURIComponent(op)}`,
+      rawUrl: `${session.agencyOrigin}/api/method/${methodPath}?op=${encodeURIComponent(op)}`,
       method: "POST",
       status: 0,
       contentType: null,
@@ -1694,6 +1734,9 @@ async function postClearanceWrite(session, op, body, isCsrfRetry = false) {
       message: "Unable to connect to your agency account. Check your connection and try again."
     };
   }
+}
+async function postClearanceWrite(session, op, body) {
+  return postAgencyRpc(session, "agency_tracking.api.clearance.write", op, body);
 }
 async function submitLmisContractsImport(params) {
   if (params.pkg.source_mode !== "contracts_table" || !params.pkg.confirmed_contracts_table) {
@@ -1750,7 +1793,7 @@ function buildStructuredDetailReportPayload(params) {
   const laborId = String(detailScan.applicant?.laborId || "").trim();
   const laborName = String(detailScan.applicant?.fullName || "").trim();
   const issuedDate = String(detailScan.issuedDate || "").trim();
-  if (!passportNo && !laborId) {
+  if (!passportNo && !laborId && (detailScan.needsAdditionalVerification || !laborName)) {
     return fallback;
   }
   const row = {};
@@ -1765,11 +1808,209 @@ function buildStructuredDetailReportPayload(params) {
   }
   return JSON.stringify([row], null, 2);
 }
+function normalizeIdToken(value) {
+  return String(value ?? "").trim().replace(/[\s-]+/g, "").toUpperCase();
+}
+function normalizePersonName(value) {
+  return String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+function extractLookupRows(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (!payload || typeof payload !== "object") return [];
+  const obj = payload;
+  for (const key of ["rows", "applicants", "data", "items", "message"]) {
+    if (Array.isArray(obj[key])) return obj[key];
+  }
+  return [];
+}
+function getCandidateDisplayName(item) {
+  return String(item.full_name || "").trim() || [item.first_name, item.middle_name, item.last_name].map((part) => String(part || "").trim()).filter(Boolean).join(" ");
+}
+function pickUniquePassport(candidates, predicate) {
+  const distinct = /* @__PURE__ */ new Map();
+  for (const item of candidates) {
+    if (!item || typeof item !== "object" || !predicate(item)) continue;
+    const rawPassport = String(item.passport_number || "").trim();
+    const normPassport = normalizeIdToken(rawPassport);
+    if (!normPassport) continue;
+    if (!distinct.has(normPassport)) {
+      distinct.set(normPassport, rawPassport);
+    }
+  }
+  if (distinct.size === 1) {
+    return { status: "matched", passportNo: Array.from(distinct.values())[0] };
+  }
+  if (distinct.size > 1) {
+    return { status: "ambiguous" };
+  }
+  return { status: "none" };
+}
+async function resolveMissingPassportsInReportRows(session, rows) {
+  const needsResolution = rows.some(
+    (item) => Boolean(item) && typeof item === "object" && !Array.isArray(item) && !String(item.passport_no ?? item.passport_number ?? "").trim() && (Boolean(String(item.labor_id ?? "").trim()) || Boolean(String(item.labor_name ?? item.full_name ?? item.name ?? "").trim()))
+  );
+  if (!needsResolution) {
+    return { ok: true, rows };
+  }
+  const resolvedRows = [];
+  for (const item of rows) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      resolvedRows.push(item);
+      continue;
+    }
+    const row = item;
+    const existingPassport = String(row.passport_no ?? row.passport_number ?? "").trim();
+    if (existingPassport) {
+      resolvedRows.push(row);
+      continue;
+    }
+    const laborId = String(row.labor_id || "").trim();
+    const normLaborId = normalizeIdToken(laborId);
+    const laborName = String(row.labor_name || row.full_name || row.name || "").trim();
+    const normLaborName = normalizePersonName(laborName);
+    let matchedPassport = "";
+    if (normLaborId) {
+      const checksByIdRes = await postAgencyRpc(
+        session,
+        "agency_tracking.api.clearance.read",
+        "list_lmis_checks",
+        {
+          check_status: "all",
+          issued: "all",
+          search: laborId,
+          include_departed: 1,
+          start: 0,
+          length: 50
+        }
+      );
+      if (checksByIdRes.statusCode === 401) {
+        return { ok: false, statusCode: 401, message: checksByIdRes.message };
+      }
+      if (checksByIdRes.ok) {
+        const pick = pickUniquePassport(
+          extractLookupRows(checksByIdRes.data),
+          (c) => normalizeIdToken(c.labor_id) === normLaborId
+        );
+        if (pick.status === "ambiguous") {
+          return {
+            ok: false,
+            statusCode: 409,
+            message: `Multiple applicants matched Labor ID "${laborId}". Enable Show Passport No on the LMIS page to identify the right applicant.`
+          };
+        }
+        if (pick.status === "matched") {
+          matchedPassport = pick.passportNo;
+        }
+      }
+    }
+    if (!matchedPassport && normLaborName) {
+      const searchQueueByName = async (query) => {
+        const res = await postAgencyRpc(
+          session,
+          "agency_tracking.api.clearance.read",
+          "list_lmis_checks",
+          {
+            check_status: "all",
+            issued: "all",
+            search: query,
+            include_departed: 1,
+            start: 0,
+            length: 100
+          }
+        );
+        if (res.statusCode === 401) {
+          return { authError: res.message, rows: [], ok: false };
+        }
+        return { authError: "", rows: res.ok ? extractLookupRows(res.data) : [], ok: res.ok };
+      };
+      const firstSearch = await searchQueueByName(laborName);
+      if (firstSearch.authError) {
+        return { ok: false, statusCode: 401, message: firstSearch.authError };
+      }
+      let pick = pickUniquePassport(
+        firstSearch.rows,
+        (c) => normalizePersonName(getCandidateDisplayName(c)) === normLaborName
+      );
+      if (pick.status === "none" && firstSearch.ok && laborName.includes(" ")) {
+        const firstToken = laborName.split(/\s+/)[0];
+        if (firstToken && firstToken.length >= 2) {
+          const broader = await searchQueueByName(firstToken);
+          if (broader.authError) {
+            return { ok: false, statusCode: 401, message: broader.authError };
+          }
+          pick = pickUniquePassport(
+            broader.rows,
+            (c) => normalizePersonName(getCandidateDisplayName(c)) === normLaborName
+          );
+        }
+      }
+      if (pick.status === "ambiguous") {
+        return {
+          ok: false,
+          statusCode: 409,
+          message: `Multiple applicants share the name "${laborName}". Enable Show Passport No on the LMIS page to identify the right applicant.`
+        };
+      }
+      if (pick.status === "matched") {
+        matchedPassport = pick.passportNo;
+      }
+    }
+    if (!matchedPassport && (normLaborId || normLaborName)) {
+      const filters = normLaborId ? JSON.stringify([["labor_id", "=", laborId]]) : JSON.stringify([["full_name", "like", `%${laborName.split(/\s+/)[0]}%`]]);
+      const applicantsRes = await postAgencyRpc(
+        session,
+        "agency_tracking.api.applicant.read",
+        "list_applicants",
+        {
+          filters,
+          limit_page_length: 50
+        }
+      );
+      if (applicantsRes.ok) {
+        const appRows = extractLookupRows(applicantsRes.data);
+        if (normLaborId) {
+          const byId = pickUniquePassport(appRows, (c) => normalizeIdToken(c.labor_id) === normLaborId);
+          if (byId.status === "ambiguous") {
+            return {
+              ok: false,
+              statusCode: 409,
+              message: `Multiple applicants matched Labor ID "${laborId}". Enable Show Passport No on the LMIS page to identify the right applicant.`
+            };
+          }
+          if (byId.status === "matched") matchedPassport = byId.passportNo;
+        }
+        if (!matchedPassport && normLaborName) {
+          const byName = pickUniquePassport(
+            appRows,
+            (c) => normalizePersonName(getCandidateDisplayName(c)) === normLaborName
+          );
+          if (byName.status === "ambiguous") {
+            return {
+              ok: false,
+              statusCode: 409,
+              message: `Multiple applicants share the name "${laborName}". Enable Show Passport No on the LMIS page to identify the right applicant.`
+            };
+          }
+          if (byName.status === "matched") matchedPassport = byName.passportNo;
+        }
+      }
+    }
+    resolvedRows.push(matchedPassport ? { ...row, passport_no: matchedPassport } : row);
+  }
+  return { ok: true, rows: resolvedRows };
+}
 async function submitLmisReportImport(params) {
-  const normalizedReport = normalizeLmisReportPayload(params.report);
+  let normalizedReport = normalizeLmisReportPayload(params.report);
   const isEmpty = typeof normalizedReport === "string" ? normalizedReport.length === 0 : Array.isArray(normalizedReport) ? normalizedReport.length === 0 : Object.keys(normalizedReport || {}).length === 0;
   if (isEmpty) {
     return { ok: false, statusCode: 400, message: "No LMIS report content to submit." };
+  }
+  if (Array.isArray(normalizedReport)) {
+    const resolved = await resolveMissingPassportsInReportRows(params.session, normalizedReport);
+    if (!resolved.ok) {
+      return resolved;
+    }
+    normalizedReport = resolved.rows;
   }
   return postClearanceWrite(params.session, "import_lmis_report", {
     report: normalizedReport,
@@ -2368,16 +2609,20 @@ async function handleSaveToSystem() {
     const notFound = res.data.summary.not_found ?? 0;
     const issuedInLmis = res.data.summary.issued_in_lmis ?? 0;
     const needsAttention = res.data.summary.needs_attention ?? 0;
+    const firstReason = String(res.data.rows?.[0]?.reason || "").trim();
     const parts = [
       ...issued > 0 ? [`${issued} issued`] : [],
-      `${checked} checked`,
+      ...checked > 0 || issued === 0 && issuedInLmis === 0 && notFound === 0 && needsAttention === 0 ? [`${checked} checked`] : [],
       ...notFound > 0 ? [`${notFound} not found`] : [],
-      ...issuedInLmis > 0 ? [`${issuedInLmis} issued without Labor ID`] : [],
-      ...needsAttention > 0 ? [`${needsAttention} need attention`] : []
+      ...issuedInLmis > 0 ? [`${issuedInLmis} issued without Labor ID (marked Checked only)`] : [],
+      ...needsAttention > 0 ? [`${needsAttention} need attention`] : [],
+      ...issued === 0 && checked === 0 && firstReason ? [firstReason] : [],
+      ...issued === 0 && checked === 0 && notFound > 0 && !firstReason ? ["Verify applicant name or enable Show Passport No on LMIS"] : []
     ];
+    const noChangesApplied = issued === 0 && checked === 0;
     showStatus(
-      "success",
-      needsAttention > 0 && issued === 0 && checked === 0 ? "Saved with attention needed" : "Saved to Travel Agency System",
+      noChangesApplied && (notFound > 0 || needsAttention > 0) ? "error" : "success",
+      noChangesApplied && notFound > 0 ? "Applicant not found in system" : noChangesApplied && needsAttention > 0 ? "Needs attention" : issued === 0 && issuedInLmis > 0 ? "Marked Checked (Labor ID required for Issued)" : "Saved to Travel Agency System",
       parts.join(" \u2022 ")
     );
   } finally {

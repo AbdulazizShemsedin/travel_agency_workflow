@@ -2108,4 +2108,334 @@ describe("LMIS Status Presentation Separation & Follow-up Musaned Duration", () 
     assert.equal(popupTs.includes("Ready to copy"), false);
     assert.ok(popupCss.includes("width: 336px"));
   });
+
+  test("Mode B detail scanner detects Issued & Pending cleanly on browser-concatenated textContent without losing applicant name or date", () => {
+    const rawEl = (
+      tag: string,
+      attrs: Record<string, string> = {},
+      children: any[] = []
+    ): any => {
+      const node: any = {
+        tagName: tag.toUpperCase(),
+        attrs,
+        children: [],
+        childNodes: [],
+        parentElement: null,
+        getAttribute(k: string) {
+          return k in this.attrs ? this.attrs[k] : null;
+        },
+        get nextElementSibling() {
+          if (!this.parentElement) return null;
+          const idx = this.parentElement.children.indexOf(this);
+          return idx >= 0 && idx + 1 < this.parentElement.children.length
+            ? this.parentElement.children[idx + 1]
+            : null;
+        },
+        get textContent(): string {
+          // Real browser DOM joins adjacent elements with no extra space
+          return this.childNodes
+            .map((c: any) => (typeof c === "string" ? c : c.textContent))
+            .join("");
+        },
+        querySelectorAll(sel: string) {
+          const selectors = sel.split(",").map((s) => s.trim().toLowerCase());
+          const out: any[] = [];
+          const walk = (cur: any) => {
+            for (const ch of cur.children) {
+              const matched = selectors.some((s) => {
+                if (s === "*") return true;
+                if (s.startsWith("[")) {
+                  const m = s.match(/^\[([^=\]]+)(?:=['"]?([^'"\]]+)['"]?)?\]$/);
+                  if (!m) return false;
+                  const val = ch.getAttribute(m[1]);
+                  return m[2] !== undefined ? val === m[2] : val !== null;
+                }
+                return ch.tagName.toLowerCase() === s;
+              });
+              if (matched) out.push(ch);
+              walk(ch);
+            }
+          };
+          walk(this);
+          return out;
+        },
+        querySelector(sel: string) {
+          return this.querySelectorAll(sel)[0] || null;
+        },
+      };
+      for (const ch of children) {
+        if (typeof ch === "string") {
+          node.childNodes.push(ch);
+        } else if (ch) {
+          ch.parentElement = node;
+          node.children.push(ch);
+          node.childNodes.push(ch);
+        }
+      }
+      return node;
+    };
+
+    const doc = {
+      location: { href: "https://demo-lmis.local/?view=detail" },
+      title: "Ethiopian LMIS",
+      body: rawEl("body", {}, [
+        rawEl("aside", {}, [
+          rawEl("h1", { "data-testid": "applicant-name" }, ["haregewoyin kefelegh asfawu"]),
+          rawEl("p", {}, ["EF10573645"]),
+          rawEl("dl", {}, [
+            rawEl("div", {}, [rawEl("dt", {}, ["Passport No"]), rawEl("dd", {}, ["EQ7788990"])]),
+            rawEl("div", {}, [rawEl("dt", {}, ["Created Date"]), rawEl("dd", {}, ["Mon Jun 29 2026"])]),
+          ]),
+        ]),
+        rawEl("section", {}, [
+          rawEl("h2", {}, ["Process Timeline"]),
+          rawEl("nav", {}, ["Contract Information", "Emergency Contact", "Documents", "Payment"]),
+          rawEl("p", {}, ["Name: Kefelegh Asfawu"]),
+        ]),
+        rawEl("aside", { "aria-label": "Process Timeline" }, [
+          rawEl("ol", { "data-testid": "process-timeline" }, [
+            rawEl("li", {}, [rawEl("p", {}, ["Submitted on"]), rawEl("p", {}, ["Pending"])]),
+            rawEl("li", {}, [rawEl("p", {}, ["Payment Verified on"]), rawEl("p", {}, ["09 Jul, 15:29"])]),
+            rawEl("li", {}, [rawEl("p", {}, ["Checked on"]), rawEl("p", {}, ["11 Jul, 20:36"])]),
+            rawEl("li", {}, [rawEl("p", {}, ["Verified on"]), rawEl("p", {}, ["11 Jul, 21:07"])]),
+            rawEl("li", { "data-milestone": "issued-on", "data-status": "completed", "aria-checked": "true" }, [
+              rawEl("p", {}, ["Issued on"]),
+              rawEl("p", {}, ["11 Jul, 21:16"]),
+            ]),
+            rawEl("li", {}, [rawEl("p", {}, ["Departed on"]), rawEl("p", {}, ["Pending"])]),
+          ]),
+        ]),
+      ]),
+    } as unknown as Document;
+
+    const scan = scanPageForApplicantDetail(doc);
+    assert.equal(scan.isApplicantDetailPage, true);
+    assert.equal(scan.issuedMilestoneState, "completed");
+    assert.equal(scan.issuedDate, "2026-07-11");
+    assert.equal(scan.applicant.fullName, "haregewoyin kefelegh asfawu");
+    assert.equal(scan.applicant.laborId, "EF10573645");
+    assert.equal(scan.applicant.passportNumber, "EQ7788990");
+    assert.deepEqual(
+      JSON.parse(buildStructuredDetailReportPayload({ detailScan: scan, fallbackText: "raw" })),
+      [
+        {
+          passport_no: "EQ7788990",
+          labor_name: "haregewoyin kefelegh asfawu",
+          labor_id: "EF10573645",
+          status: "Issued",
+          date: "2026-07-11",
+        },
+      ]
+    );
+  });
+
+  test("Mode B never treats EF header ID as passport_no and resolves passport_no safely by labor_id or unique full_name so Issued transitions apply", async () => {
+    const scanNoPassport = scanPageForApplicantDetail(
+      buildApplicantDetailMockDoc({
+        issuedMode: "completed",
+        includeExplicitLaborId: false,
+        includePassport: false,
+      })
+    );
+    // In buildApplicantDetailMockDoc without explicit labor id or passport, simulate EF10573645 directly under <h1>
+    const efHeaderDoc = {
+      location: { href: "https://demo-lmis.local/?view=detail" },
+      title: "Ethiopian LMIS",
+      body: el("body", {}, [
+        el("aside", {}, [
+          el("h1", { "data-testid": "applicant-name" }, ["haregewoyin kefelegh asfawu"]),
+          el("p", {}, ["EF10573645"]),
+          el("dl", {}, [
+            el("div", {}, [el("dt", {}, ["Created Date"]), el("dd", {}, ["Mon Jun 29 2026"])]),
+          ]),
+        ]),
+        el("section", {}, [
+          el("h2", {}, ["Process Timeline"]),
+          el("div", {}, ["Employment Contract", "Completed"]),
+          el("div", {}, ["Contract", "Completed"]),
+          el("nav", {}, ["Contract Information", "Emergency Contact", "Documents", "Payment"]),
+        ]),
+        el("aside", { "aria-label": "Process Timeline" }, [
+          el("ol", { "data-testid": "process-timeline" }, [
+            el("li", {}, [el("p", {}, ["Submitted on"]), el("p", {}, ["Pending"])]),
+            el("li", {}, [el("p", {}, ["Payment Verified on"]), el("p", {}, ["09 Jul, 15:29"])]),
+            el("li", {}, [el("p", {}, ["Checked on"]), el("p", {}, ["11 Jul, 20:36"])]),
+            el("li", {}, [el("p", {}, ["Verified on"]), el("p", {}, ["11 Jul, 21:07"])]),
+            el("li", { "data-milestone": "issued-on", "data-status": "completed", "aria-checked": "true" }, [
+              el("p", {}, ["Issued on"]),
+              el("p", {}, ["11 Jul, 21:16"]),
+            ]),
+            el("li", {}, [el("p", {}, ["Departed on"]), el("p", {}, ["Pending"])]),
+          ]),
+        ]),
+      ]),
+    } as unknown as Document;
+
+    const detailScan = scanPageForApplicantDetail(efHeaderDoc);
+    assert.equal(detailScan.isApplicantDetailPage, true);
+    assert.equal(detailScan.applicant.laborId, "EF10573645");
+    assert.equal(detailScan.applicant.passportNumber, "");
+    assert.equal(scanNoPassport.applicant.passportNumber, "");
+
+    const payload = buildStructuredDetailReportPayload({
+      detailScan,
+      fallbackText: "Developer Simulation Controls\nharegewoyin kefelegh asfawu\nEF10573645\nIssued on",
+    });
+    const parsedPayload = JSON.parse(payload);
+    assert.deepEqual(parsedPayload, [
+      {
+        labor_name: "haregewoyin kefelegh asfawu",
+        labor_id: "EF10573645",
+        status: "Issued",
+        date: "2026-07-11",
+      },
+    ]);
+
+    // Also verify high/medium confidence detail page without EF/passport avoids raw-text fallback
+    const noEfPayload = buildStructuredDetailReportPayload({
+      detailScan: {
+        ...detailScan,
+        confidence: "high",
+        needsAdditionalVerification: false,
+        applicant: {
+          ...detailScan.applicant,
+          laborId: "",
+          passportNumber: "",
+          unclassifiedReference: "EP7184837",
+        },
+      },
+      fallbackText: "raw text should not be sent",
+    });
+    assert.deepEqual(JSON.parse(noEfPayload), [
+      {
+        labor_name: "haregewoyin kefelegh asfawu",
+        status: "Issued",
+        date: "2026-07-11",
+      },
+    ]);
+
+    const calls: Array<{ url: string; body: any }> = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: any, init?: any) => {
+      const reqUrl = String(url);
+      const reqBody = init?.body ? JSON.parse(init.body) : undefined;
+      calls.push({ url: reqUrl, body: reqBody });
+
+      if (reqUrl.includes("op=list_lmis_checks")) {
+        if (reqBody.search === "EF10573645") {
+          // Suppose another unrelated applicant happened to have passport_number = "EF10573645":
+          // MUST NEVER match EF against passport_number! Only match against r.labor_id.
+          return new Response(
+            JSON.stringify({
+              message: {
+                rows: [
+                  {
+                    full_name: "WRONG PERSON",
+                    passport_number: "EF10573645",
+                    labor_id: "EM9999999",
+                  },
+                ],
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            message: {
+              rows: [
+                {
+                  full_name: "HAREGEWOYIN KEFELEGH ASFAWU",
+                  passport_number: "EP7184837",
+                  labor_id: "",
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+
+      assert.match(reqUrl, /op=import_lmis_report/);
+      return new Response(
+        JSON.stringify({
+          message: {
+            dry_run: false,
+            format: "json",
+            unmapped_columns: [],
+            summary: { rows: 1, checked: 0, issued: 1, issued_in_lmis: 0, not_found: 0, needs_attention: 0 },
+            rows: [
+              {
+                line: 1,
+                passport_number: reqBody.report[0].passport_no,
+                name: reqBody.report[0].labor_name,
+                labor_id: reqBody.report[0].labor_id,
+                result: "issued",
+                lmis_check_status: "checked",
+                was_checked: false,
+                issued_now: true,
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }) as typeof fetch;
+
+    try {
+      const session = {
+        agencyOrigin: "https://travel-agency-workflow-c9cp.vercel.app",
+        user: { email: "lmis@agency.com", fullName: "LMIS Officer", roles: ["LMIS Officer"] },
+        csrfToken: "csrf-modeb",
+      };
+      const result = await submitLmisReportImport({ session, report: payload, dryRun: false });
+      assert.equal(result.ok, true);
+      assert.equal(result.data?.summary.issued, 1);
+
+      const importCall = calls.find((c) => c.url.includes("op=import_lmis_report"));
+      assert.ok(importCall);
+      assert.deepEqual(importCall.body.report, [
+        {
+          passport_no: "EP7184837",
+          labor_name: "haregewoyin kefelegh asfawu",
+          labor_id: "EF10573645",
+          status: "Issued",
+          date: "2026-07-11",
+        },
+      ]);
+
+      // Ambiguous exact-name case when Show Passport No is hidden MUST refuse rather than guess
+      calls.length = 0;
+      globalThis.fetch = (async (url: any, init?: any) => {
+        const reqUrl = String(url);
+        const reqBody = init?.body ? JSON.parse(init.body) : undefined;
+        calls.push({ url: reqUrl, body: reqBody });
+        if (reqUrl.includes("op=list_lmis_checks")) {
+          if (reqBody.search === "EF10573645") {
+            return new Response(JSON.stringify({ message: { rows: [] } }), { status: 200 });
+          }
+          return new Response(
+            JSON.stringify({
+              message: {
+                rows: [
+                  { full_name: "HAREGEWOYIN KEFELEGH ASFAWU", passport_number: "EP7184837", labor_id: "" },
+                  { full_name: "HAREGEWOYIN KEFELEGH ASFAWU", passport_number: "EQ9999999", labor_id: "" },
+                ],
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        throw new Error("Should not call import_lmis_report when multiple applicants share exact name");
+      }) as typeof fetch;
+
+      const ambiguousRes = await submitLmisReportImport({ session, report: payload, dryRun: false });
+      assert.equal(ambiguousRes.ok, false);
+      assert.equal(ambiguousRes.statusCode, 409);
+      assert.match(ambiguousRes.message, /Show Passport No/i);
+      assert.equal(calls.some((c) => c.url.includes("op=import_lmis_report")), false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

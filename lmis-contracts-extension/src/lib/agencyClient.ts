@@ -250,8 +250,12 @@ export function buildUnifiedDetailPackage(params: {
   };
 }
 
-async function postClearanceWrite<T>(
+async function postAgencyRpc<T>(
   session: ExtensionAuthSession,
+  methodPath:
+    | "agency_tracking.api.clearance.write"
+    | "agency_tracking.api.clearance.read"
+    | "agency_tracking.api.applicant.read",
   op: string,
   body: Record<string, unknown>,
   isCsrfRetry = false
@@ -268,7 +272,7 @@ async function postClearanceWrite<T>(
     const hadCachedToken = Boolean(session.csrfToken);
     const csrfToken = await ensureSessionCsrfToken(session, isCsrfRetry);
     // Keep op exclusively in query string (?op=<op>) so it is never duplicated in JSON body.
-    const requestUrl = `${session.agencyOrigin}/api/method/agency_tracking.api.clearance.write?op=${encodeURIComponent(op)}`;
+    const requestUrl = `${session.agencyOrigin}/api/method/${methodPath}?op=${encodeURIComponent(op)}`;
     const res = await fetch(requestUrl, {
       method: "POST",
       credentials: "include",
@@ -295,7 +299,7 @@ async function postClearanceWrite<T>(
       (parsed?.exc_type === "CSRFTokenError" || rawMsg.toLowerCase().includes("invalid request"));
 
     recordAuthDiagnostic({
-      stage: "protected_write",
+      stage: methodPath.endsWith(".read") ? "session_check" : "protected_write",
       origin: session.agencyOrigin,
       rawUrl: requestUrl,
       method: "POST",
@@ -320,7 +324,7 @@ async function postClearanceWrite<T>(
       session.csrfToken = undefined;
       const freshToken = await ensureSessionCsrfToken(session, true);
       if (freshToken && (!hadCachedToken || freshToken !== previousToken)) {
-        return postClearanceWrite<T>(session, op, body, true);
+        return postAgencyRpc<T>(session, methodPath, op, body, true);
       }
       return {
         ok: false,
@@ -360,9 +364,9 @@ async function postClearanceWrite<T>(
     };
   } catch {
     recordAuthDiagnostic({
-      stage: "protected_write",
+      stage: methodPath.endsWith(".read") ? "session_check" : "protected_write",
       origin: session.agencyOrigin,
-      rawUrl: `${session.agencyOrigin}/api/method/agency_tracking.api.clearance.write?op=${encodeURIComponent(op)}`,
+      rawUrl: `${session.agencyOrigin}/api/method/${methodPath}?op=${encodeURIComponent(op)}`,
       method: "POST",
       status: 0,
       contentType: null,
@@ -380,6 +384,14 @@ async function postClearanceWrite<T>(
       message: "Unable to connect to your agency account. Check your connection and try again.",
     };
   }
+}
+
+async function postClearanceWrite<T>(
+  session: ExtensionAuthSession,
+  op: string,
+  body: Record<string, unknown>
+): Promise<ApiCallResult<T>> {
+  return postAgencyRpc<T>(session, "agency_tracking.api.clearance.write", op, body);
 }
 
 /**
@@ -452,7 +464,8 @@ export function normalizeLmisReportPayload(report: LmisReportPayload): LmisRepor
 /**
  * Formats an Applicant Detail page scan into a clean structured 1-row JSON array
  * matching `import_lmis_report`'s documented row keys, falling back to raw page
- * text only when neither `passport_no` nor verified `labor_id` could be extracted.
+ * text only when verification failed or no usable applicant name/identifier exists.
+ * Never places `labor_id` or `unclassifiedReference` into `passport_no`.
  */
 export function buildStructuredDetailReportPayload(params: {
   detailScan?: ApplicantDetailScanResult | null;
@@ -469,7 +482,7 @@ export function buildStructuredDetailReportPayload(params: {
   const laborName = String(detailScan.applicant?.fullName || "").trim();
   const issuedDate = String(detailScan.issuedDate || "").trim();
 
-  if (!passportNo && !laborId) {
+  if (!passportNo && !laborId && (detailScan.needsAdditionalVerification || !laborName)) {
     return fallback;
   }
 
@@ -488,16 +501,261 @@ export function buildStructuredDetailReportPayload(params: {
   return JSON.stringify([row], null, 2);
 }
 
+function normalizeIdToken(value: unknown): string {
+  return String(value ?? "")
+    .trim()
+    .replace(/[\s-]+/g, "")
+    .toUpperCase();
+}
+
+function normalizePersonName(value: unknown): string {
+  return String(value ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}
+
+function extractLookupRows(payload: unknown): Record<string, any>[] {
+  if (Array.isArray(payload)) return payload;
+  if (!payload || typeof payload !== "object") return [];
+  const obj = payload as Record<string, any>;
+  for (const key of ["rows", "applicants", "data", "items", "message"]) {
+    if (Array.isArray(obj[key])) return obj[key];
+  }
+  return [];
+}
+
+function getCandidateDisplayName(item: Record<string, any>): string {
+  return (
+    String(item.full_name || "").trim() ||
+    [item.first_name, item.middle_name, item.last_name]
+      .map((part) => String(part || "").trim())
+      .filter(Boolean)
+      .join(" ")
+  );
+}
+
+function pickUniquePassport(
+  candidates: Record<string, any>[],
+  predicate: (item: Record<string, any>) => boolean
+): { status: "matched"; passportNo: string } | { status: "ambiguous" } | { status: "none" } {
+  const distinct = new Map<string, string>();
+  for (const item of candidates) {
+    if (!item || typeof item !== "object" || !predicate(item)) continue;
+    const rawPassport = String(item.passport_number || "").trim();
+    const normPassport = normalizeIdToken(rawPassport);
+    if (!normPassport) continue;
+    if (!distinct.has(normPassport)) {
+      distinct.set(normPassport, rawPassport);
+    }
+  }
+  if (distinct.size === 1) {
+    return { status: "matched", passportNo: Array.from(distinct.values())[0] };
+  }
+  if (distinct.size > 1) {
+    return { status: "ambiguous" };
+  }
+  return { status: "none" };
+}
+
+/**
+ * When a structured `import_lmis_report` row (e.g. Mode B Applicant Detail with
+ * "Show Passport No" hidden) omits `passport_no`, safely resolves the real
+ * `passport_number` via backend read endpoints using:
+ * 1) Exact `labor_id` match (`item.labor_id === row.labor_id`, NEVER against `passport_number`)
+ * 2) Unique exact normalized `full_name` match (`item.full_name === row.labor_name`)
+ * Rejects ambiguous multi-applicant name matches rather than guessing.
+ */
+async function resolveMissingPassportsInReportRows(
+  session: ExtensionAuthSession,
+  rows: unknown[]
+): Promise<{ ok: true; rows: unknown[] } | { ok: false; statusCode: number; message: string }> {
+  const needsResolution = rows.some(
+    (item) =>
+      Boolean(item) &&
+      typeof item === "object" &&
+      !Array.isArray(item) &&
+      !String((item as Record<string, unknown>).passport_no ?? (item as Record<string, unknown>).passport_number ?? "").trim() &&
+      (Boolean(String((item as Record<string, unknown>).labor_id ?? "").trim()) ||
+        Boolean(String((item as Record<string, unknown>).labor_name ?? (item as Record<string, unknown>).full_name ?? (item as Record<string, unknown>).name ?? "").trim()))
+  );
+  if (!needsResolution) {
+    return { ok: true, rows };
+  }
+
+  const resolvedRows: unknown[] = [];
+  for (const item of rows) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      resolvedRows.push(item);
+      continue;
+    }
+
+    const row = item as Record<string, unknown>;
+    const existingPassport = String(row.passport_no ?? row.passport_number ?? "").trim();
+    if (existingPassport) {
+      resolvedRows.push(row);
+      continue;
+    }
+
+    const laborId = String(row.labor_id || "").trim();
+    const normLaborId = normalizeIdToken(laborId);
+    const laborName = String(row.labor_name || row.full_name || row.name || "").trim();
+    const normLaborName = normalizePersonName(laborName);
+
+    let matchedPassport = "";
+
+    // 1. Strict Labor ID match against `labor_id` only (NEVER against passport_number)
+    if (normLaborId) {
+      const checksByIdRes = await postAgencyRpc<any>(
+        session,
+        "agency_tracking.api.clearance.read",
+        "list_lmis_checks",
+        {
+          check_status: "all",
+          issued: "all",
+          search: laborId,
+          include_departed: 1,
+          start: 0,
+          length: 50,
+        }
+      );
+      if (checksByIdRes.statusCode === 401) {
+        return { ok: false, statusCode: 401, message: checksByIdRes.message };
+      }
+      if (checksByIdRes.ok) {
+        const pick = pickUniquePassport(
+          extractLookupRows(checksByIdRes.data),
+          (c) => normalizeIdToken(c.labor_id) === normLaborId
+        );
+        if (pick.status === "ambiguous") {
+          return {
+            ok: false,
+            statusCode: 409,
+            message: `Multiple applicants matched Labor ID "${laborId}". Enable Show Passport No on the LMIS page to identify the right applicant.`,
+          };
+        }
+        if (pick.status === "matched") {
+          matchedPassport = pick.passportNo;
+        }
+      }
+    }
+
+    // 2. Exact normalized full-name match across LMIS queue (handles newly issued EF IDs not yet in DB)
+    if (!matchedPassport && normLaborName) {
+      const searchQueueByName = async (query: string) => {
+        const res = await postAgencyRpc<any>(
+          session,
+          "agency_tracking.api.clearance.read",
+          "list_lmis_checks",
+          {
+            check_status: "all",
+            issued: "all",
+            search: query,
+            include_departed: 1,
+            start: 0,
+            length: 100,
+          }
+        );
+        if (res.statusCode === 401) {
+          return { authError: res.message, rows: [] as Record<string, any>[], ok: false };
+        }
+        return { authError: "", rows: res.ok ? extractLookupRows(res.data) : [], ok: res.ok };
+      };
+
+      const firstSearch = await searchQueueByName(laborName);
+      if (firstSearch.authError) {
+        return { ok: false, statusCode: 401, message: firstSearch.authError };
+      }
+      let pick = pickUniquePassport(
+        firstSearch.rows,
+        (c) => normalizePersonName(getCandidateDisplayName(c)) === normLaborName
+      );
+      if (pick.status === "none" && firstSearch.ok && laborName.includes(" ")) {
+        const firstToken = laborName.split(/\s+/)[0];
+        if (firstToken && firstToken.length >= 2) {
+          const broader = await searchQueueByName(firstToken);
+          if (broader.authError) {
+            return { ok: false, statusCode: 401, message: broader.authError };
+          }
+          pick = pickUniquePassport(
+            broader.rows,
+            (c) => normalizePersonName(getCandidateDisplayName(c)) === normLaborName
+          );
+        }
+      }
+      if (pick.status === "ambiguous") {
+        return {
+          ok: false,
+          statusCode: 409,
+          message: `Multiple applicants share the name "${laborName}". Enable Show Passport No on the LMIS page to identify the right applicant.`,
+        };
+      }
+      if (pick.status === "matched") {
+        matchedPassport = pick.passportNo;
+      }
+    }
+
+    // 3. Secondary applicant-registry read fallback so non-queue applicants still surface honest backend reasons
+    if (!matchedPassport && (normLaborId || normLaborName)) {
+      const filters = normLaborId
+        ? JSON.stringify([["labor_id", "=", laborId]])
+        : JSON.stringify([["full_name", "like", `%${laborName.split(/\s+/)[0]}%`]]);
+      const applicantsRes = await postAgencyRpc<any>(
+        session,
+        "agency_tracking.api.applicant.read",
+        "list_applicants",
+        {
+          filters,
+          limit_page_length: 50,
+        }
+      );
+      if (applicantsRes.ok) {
+        const appRows = extractLookupRows(applicantsRes.data);
+        if (normLaborId) {
+          const byId = pickUniquePassport(appRows, (c) => normalizeIdToken(c.labor_id) === normLaborId);
+          if (byId.status === "ambiguous") {
+            return {
+              ok: false,
+              statusCode: 409,
+              message: `Multiple applicants matched Labor ID "${laborId}". Enable Show Passport No on the LMIS page to identify the right applicant.`,
+            };
+          }
+          if (byId.status === "matched") matchedPassport = byId.passportNo;
+        }
+        if (!matchedPassport && normLaborName) {
+          const byName = pickUniquePassport(
+            appRows,
+            (c) => normalizePersonName(getCandidateDisplayName(c)) === normLaborName
+          );
+          if (byName.status === "ambiguous") {
+            return {
+              ok: false,
+              statusCode: 409,
+              message: `Multiple applicants share the name "${laborName}". Enable Show Passport No on the LMIS page to identify the right applicant.`,
+            };
+          }
+          if (byName.status === "matched") matchedPassport = byName.passportNo;
+        }
+      }
+    }
+
+    resolvedRows.push(matchedPassport ? { ...row, passport_no: matchedPassport } : row);
+  }
+
+  return { ok: true, rows: resolvedRows };
+}
+
 /**
  * Directly invokes `import_lmis_report` for ordinary LMIS status tables or
- * Applicant Detail pages. Never marks clearance steps Issued.
+ * Applicant Detail pages. Rows with `status: "Issued"` and `labor_id` mark
+ * the applicant's LMIS clearance step Issued (others only mark checked).
  */
 export async function submitLmisReportImport(params: {
   session: ExtensionAuthSession;
   report: LmisReportPayload;
   dryRun: boolean;
 }): Promise<ApiCallResult<ReportImportResponse>> {
-  const normalizedReport = normalizeLmisReportPayload(params.report);
+  let normalizedReport = normalizeLmisReportPayload(params.report);
   const isEmpty =
     typeof normalizedReport === "string"
       ? normalizedReport.length === 0
@@ -506,6 +764,14 @@ export async function submitLmisReportImport(params: {
       : Object.keys(normalizedReport || {}).length === 0;
   if (isEmpty) {
     return { ok: false, statusCode: 400, message: "No LMIS report content to submit." };
+  }
+
+  if (Array.isArray(normalizedReport)) {
+    const resolved = await resolveMissingPassportsInReportRows(params.session, normalizedReport);
+    if (!resolved.ok) {
+      return resolved;
+    }
+    normalizedReport = resolved.rows as LmisReportPayload;
   }
 
   return postClearanceWrite<ReportImportResponse>(params.session, "import_lmis_report", {

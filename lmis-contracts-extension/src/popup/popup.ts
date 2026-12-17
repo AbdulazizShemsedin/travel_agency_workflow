@@ -783,18 +783,30 @@ async function handleSaveToSystem() {
     const notFound = res.data.summary.not_found ?? 0;
     const issuedInLmis = res.data.summary.issued_in_lmis ?? 0;
     const needsAttention = res.data.summary.needs_attention ?? 0;
+    const firstReason = String(res.data.rows?.[0]?.reason || "").trim();
     const parts = [
       ...(issued > 0 ? [`${issued} issued`] : []),
-      `${checked} checked`,
+      ...(checked > 0 || (issued === 0 && issuedInLmis === 0 && notFound === 0 && needsAttention === 0)
+        ? [`${checked} checked`]
+        : []),
       ...(notFound > 0 ? [`${notFound} not found`] : []),
-      ...(issuedInLmis > 0 ? [`${issuedInLmis} issued without Labor ID`] : []),
+      ...(issuedInLmis > 0 ? [`${issuedInLmis} issued without Labor ID (marked Checked only)`] : []),
       ...(needsAttention > 0 ? [`${needsAttention} need attention`] : []),
+      ...(issued === 0 && checked === 0 && firstReason ? [firstReason] : []),
+      ...(issued === 0 && checked === 0 && notFound > 0 && !firstReason
+        ? ["Verify applicant name or enable Show Passport No on LMIS"]
+        : []),
     ];
 
+    const noChangesApplied = issued === 0 && checked === 0;
     showStatus(
-      "success",
-      needsAttention > 0 && issued === 0 && checked === 0
-        ? "Saved with attention needed"
+      noChangesApplied && (notFound > 0 || needsAttention > 0) ? "error" : "success",
+      noChangesApplied && notFound > 0
+        ? "Applicant not found in system"
+        : noChangesApplied && needsAttention > 0
+        ? "Needs attention"
+        : issued === 0 && issuedInLmis > 0
+        ? "Marked Checked (Labor ID required for Issued)"
         : "Saved to Travel Agency System",
       parts.join(" • ")
     );

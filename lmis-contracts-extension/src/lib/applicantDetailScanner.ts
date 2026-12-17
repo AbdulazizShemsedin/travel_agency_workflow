@@ -67,7 +67,50 @@ export function scanPageForApplicantDetail(rootDoc?: Document): ApplicantDetailS
   const bodyEl = doc.body || doc.documentElement;
   if (!bodyEl) return emptyResult();
 
-  const fullPageText = cleanText(bodyEl.textContent);
+  const getSpacedText = (node: any): string => {
+    if (!node) return "";
+    if (
+      typeof node.innerText === "string" &&
+      node.innerText.trim().length > 0 &&
+      node.innerText !== node.textContent
+    ) {
+      return cleanText(node.innerText);
+    }
+    if (node.childNodes && typeof node.childNodes.length === "number") {
+      const parts: string[] = [];
+      for (const child of Array.from(node.childNodes as ArrayLike<any>)) {
+        if (typeof child === "string") {
+          const t = cleanText(child);
+          if (t) parts.push(t);
+        } else if (child && child.nodeType === 3) {
+          const t = cleanText(child.nodeValue ?? child.textContent);
+          if (t) parts.push(t);
+        } else if (child && typeof child === "object") {
+          const tag = String(child.tagName || "").toLowerCase();
+          if (tag === "script" || tag === "style") continue;
+          const t = getSpacedText(child);
+          if (t) parts.push(t);
+        }
+      }
+      if (parts.length > 0) return cleanText(parts.join(" "));
+    }
+    if (node.children && typeof node.children.length === "number") {
+      const chArr = Array.from(node.children as ArrayLike<any>);
+      if (chArr.length > 0) {
+        const parts = chArr
+          .filter((c) => {
+            const t = String(c?.tagName || "").toLowerCase();
+            return t !== "script" && t !== "style";
+          })
+          .map((c) => getSpacedText(c))
+          .filter(Boolean);
+        if (parts.length > 0) return cleanText(parts.join(" "));
+      }
+    }
+    return cleanText(node.textContent);
+  };
+
+  const fullPageText = getSpacedText(bodyEl);
   const fullPageLower = fullPageText.toLowerCase();
 
   // 1. Verify structural applicant-detail signals before touching fields or milestones
@@ -115,7 +158,7 @@ export function scanPageForApplicantDetail(rootDoc?: Document): ApplicantDetailS
   for (const el of allNodes) {
     const tag = el.tagName.toLowerCase();
     if (tag === "script" || tag === "style" || tag === "html" || tag === "body") continue;
-    const text = cleanText(el.textContent);
+    const text = getSpacedText(el);
     if (!/\bissued\s+on\b/i.test(text)) continue;
     if (text.length > 180) continue;
 
@@ -168,7 +211,7 @@ export function scanPageForApplicantDetail(rootDoc?: Document): ApplicantDetailS
       if (/birth|dob/.test(label)) continue;
       if (/created|updated|registered|submitted/.test(label)) {
         const dd = dt.nextElementSibling;
-        const val = dd && dd.tagName.toLowerCase() === "dd" ? cleanText(dd.textContent) : "";
+        const val = dd && dd.tagName.toLowerCase() === "dd" ? getSpacedText(dd) : "";
         const ym = val.match(/\b(20\d{2})\b/);
         if (ym) return ym[1];
       }
@@ -253,7 +296,7 @@ export function scanPageForApplicantDetail(rootDoc?: Document): ApplicantDetailS
   const inspectIssuedNode = (
     node: Element
   ): { state: IssuedMilestoneState; date: string; reasons: string[] } => {
-    const stepText = cleanText(node.textContent);
+    const stepText = getSpacedText(node);
     const afterIssuedText = stepText.replace(/^.*?\bissued\s+on\b[:\s-]*/i, "").trim();
     const date = extractDateString(afterIssuedText) || extractDateString(stepText);
     const reasons: string[] = [];
@@ -496,7 +539,12 @@ export function scanPageForApplicantDetail(rootDoc?: Document): ApplicantDetailS
     return "";
   };
 
-  let fullName = pickLabeled(/^(?:full\s*name|applicant\s*name|worker\s*name|labor\s*name|name)$/i);
+  const nameTestIdEl = bodyEl.querySelector("[data-testid='applicant-name']");
+  const nameFromTestId = nameTestIdEl ? cleanText(nameTestIdEl.textContent) : "";
+  let fullName =
+    nameFromTestId && !isSectionHeading(nameFromTestId)
+      ? nameFromTestId
+      : pickLabeled(/^(?:full\s*name|applicant\s*name|worker\s*name|labor\s*name)$/i);
   if (!fullName) {
     const headings = Array.from(bodyEl.querySelectorAll("h1, h2, [data-testid='applicant-name']"));
     for (const h of headings) {
@@ -506,6 +554,9 @@ export function scanPageForApplicantDetail(rootDoc?: Document): ApplicantDetailS
         break;
       }
     }
+  }
+  if (!fullName) {
+    fullName = pickLabeled(/^name$/i);
   }
 
   // Verified Labor ID when explicitly labeled OR when canonical Ethiopian LMIS Labor ID (EF/EM + digits, or LBR-...) sits beneath applicant name
@@ -521,7 +572,7 @@ export function scanPageForApplicantDetail(rootDoc?: Document): ApplicantDetailS
   // - Keep numeric-only or unknown identifiers (e.g. "1654982") as `unclassifiedReference`
   let unclassifiedReference = "";
   const explicitRef = pickLabeled(/^(?:reference|ref(?:\s*no\.?)?|applicant\s*(?:id|no\.?|code)|code|id)$/i);
-  const CANONICAL_LABOR_ID_PATTERN = /^(?:E[FM][A-Z0-9]{4,}|LBR-[A-Z0-9-]+)$/i;
+  const CANONICAL_LABOR_ID_PATTERN = /^(?:E[FM]-?[A-Z0-9]{4,}|LBR-[A-Z0-9-]+)$/i;
 
   if (explicitRef && explicitRef !== laborId && explicitRef !== passportNumber) {
     if (!laborId && CANONICAL_LABOR_ID_PATTERN.test(explicitRef)) {
