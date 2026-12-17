@@ -359,6 +359,9 @@ export interface V2LmisCardRow {
   passport_number?: string | null;
   labor_id?: string | null;
   days_waiting?: number | null;
+  unchecked_duration?: string | null;
+  unchecked_minutes?: number | null;
+  unchecked_since?: string | null;
 }
 
 export interface V2LmisCardSummary {

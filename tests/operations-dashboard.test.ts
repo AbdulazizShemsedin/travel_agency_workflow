@@ -18,6 +18,7 @@ import {
   formatTimestampInAddisAbaba,
 } from "../src/lib/dashboard/operationsDashboard";
 import { checkRescheduleGate } from "../src/lib/workflow/prerequisites";
+import { isEmbassyStageReachedForWakalaReminder } from "../src/lib/api/v2/notifications";
 import { can } from "../src/lib/auth/permissions";
 import { validateReminderDays } from "../src/lib/api/v2/settings";
 import type { AuthUser } from "../src/lib/api/auth";
@@ -695,14 +696,18 @@ describe("Operations Dashboard Overhaul — Core Logic & RBAC", () => {
       assert.equal(result.medical[0].placementName, "PLM-M1");
     });
 
-    test("formatLastCheckedTimestamp strips seconds/microseconds and renders 12-hour AM/PM", () => {
+    test("formatLastCheckedTimestamp renders date-only without time or timezone hour shift", () => {
       assert.equal(
-        formatLastCheckedTimestamp("2026-12-17 10:50:08.790592", "Africa/Addis_Ababa"),
-        "17/12/2026, 1:50 pm".replace("pm", "PM")
+        formatLastCheckedTimestamp("2026-12-18 02:45:08.790592", "Africa/Addis_Ababa"),
+        "18/12/2026"
       );
       assert.equal(
-        formatLastCheckedTimestamp("2026-12-17 05:05:44.123456", "Africa/Addis_Ababa"),
-        "17/12/2026, 8:05 AM"
+        formatLastCheckedTimestamp("2026-12-17 22:50:00.123456", "Africa/Addis_Ababa"),
+        "17/12/2026"
+      );
+      assert.equal(
+        formatLastCheckedTimestamp("2026-12-17T21:30:00Z", "Africa/Addis_Ababa"),
+        "18/12/2026"
       );
       assert.equal(formatLastCheckedTimestamp("2026-12-17", "Africa/Addis_Ababa"), "17/12/2026");
       assert.equal(formatLastCheckedTimestamp(null), "Not recorded");
@@ -766,7 +771,22 @@ describe("Operations Dashboard Overhaul — Core Logic & RBAC", () => {
             applicant: "APP-U1",
             full_name: "Amina Kedir",
             passport_number: "EP770033",
-            days_waiting: 5,
+            unchecked_duration: "5 h 12 min",
+            unchecked_minutes: 312,
+            unchecked_since: "2026-12-17 05:30:00",
+          },
+          {
+            clearance_step: "STEP-U2",
+            step_type: "Kuwait LMIS",
+            step_status: "Pending",
+            musaned_imported_on: "2026-12-08 08:30:00",
+            date_started: "2026-12-08",
+            applicant: "APP-U2",
+            full_name: "Tsion Getachew",
+            passport_number: "EPDEMO10",
+            unchecked_duration: "9 days",
+            unchecked_minutes: 12960,
+            unchecked_since: "2026-12-08 08:30:00",
           },
         ],
       };
@@ -789,8 +809,42 @@ describe("Operations Dashboard Overhaul — Core Logic & RBAC", () => {
       assert.equal(result.pending[0].stepType, "Kuwait LMIS");
 
       assert.equal(result.unchecked[0].musanedImportedOn, "2026-12-12 08:30:00");
-      assert.equal(result.unchecked[0].daysUnchecked, 5);
+      assert.equal(result.unchecked[0].uncheckedDuration, "5 h 12 min");
+      assert.equal(result.unchecked[0].uncheckedMinutes, 312);
       assert.equal(result.unchecked[0].stepType, "LMIS Clearance");
+      assert.equal(result.unchecked[1].uncheckedDuration, "9 days");
+      assert.equal(result.unchecked[1].daysUnchecked, 9);
+    });
+
+    test("isEmbassyStageReachedForWakalaReminder blocks Wakala reminders until LMIS & Taeshir finish", () => {
+      const embassyPending = { step_type: "Embassy", status: "Pending" };
+
+      assert.equal(
+        isEmbassyStageReachedForWakalaReminder(embassyPending, [
+          { step_type: "LMIS Clearance", status: "Pending" },
+          { step_type: "Taeshir", status: "Pending" },
+          embassyPending,
+        ]),
+        false
+      );
+
+      assert.equal(
+        isEmbassyStageReachedForWakalaReminder(embassyPending, [
+          { step_type: "LMIS Clearance", status: "Issued" },
+          { step_type: "Taeshir", status: "Pending" },
+          embassyPending,
+        ]),
+        false
+      );
+
+      assert.equal(
+        isEmbassyStageReachedForWakalaReminder(embassyPending, [
+          { step_type: "LMIS Clearance", status: "Issued" },
+          { step_type: "Taeshir", status: "Completed" },
+          embassyPending,
+        ]),
+        true
+      );
     });
 
     test("buildMusanedFromCardV2 maps list_musaned_card recent, problem (Not imported), and last_import metadata", () => {

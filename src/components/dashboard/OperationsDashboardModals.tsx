@@ -1110,7 +1110,9 @@ export function OperationsDashboardModals(props: {
                             <ApplicantProfileLink id={row.applicantId} name={row.applicantName} />
                           </td>
                           <td className="py-3.5 px-4 font-semibold text-amber-700 dark:text-amber-400 whitespace-nowrap">
-                            {row.daysUnchecked === null
+                            {row.uncheckedDuration
+                              ? row.uncheckedDuration
+                              : row.daysUnchecked === null
                               ? "Unknown"
                               : `${row.daysUnchecked} ${row.daysUnchecked === 1 ? "day" : "days"}`}
                           </td>

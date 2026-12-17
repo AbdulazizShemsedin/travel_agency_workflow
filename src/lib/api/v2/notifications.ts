@@ -257,6 +257,38 @@ export async function setAlertStateV2(
   return res?.message || res;
 }
 
+export function isEmbassyStageReachedForWakalaReminder(
+  targetStep: { step_type?: string | null; step_name?: string | null; status?: string | null },
+  siblingSteps: Array<{ step_type?: string | null; step_name?: string | null; status?: string | null }>
+): boolean {
+  const stepType = String(targetStep.step_type || targetStep.step_name || "").toLowerCase();
+  if (!stepType.includes("wakala") && !stepType.includes("embassy")) return false;
+  if (stepType.includes("kuwait")) return false;
+
+  const targetStatus = String(targetStep.status || "").trim().toLowerCase();
+  if (["completed", "complete", "issued", "stamped", "paid", "cancelled"].includes(targetStatus)) {
+    return false;
+  }
+
+  const isDone = (s?: string | null) =>
+    ["completed", "complete", "issued", "stamped", "skipped"].includes(
+      String(s || "").trim().toLowerCase()
+    );
+
+  // Preceding mandatory Saudi corridor steps (LMIS Clearance and Taeshir) must finish before Embassy/Wakala stage
+  const lmisStep = siblingSteps.find((s) =>
+    String(s.step_type || s.step_name || "").toLowerCase().includes("lmis")
+  );
+  const taeshirStep = siblingSteps.find((s) => {
+    const t = String(s.step_type || s.step_name || "").toLowerCase();
+    return t.includes("taeshir") || t.includes("te'shir") || t.includes("teshir");
+  });
+
+  if (lmisStep && !isDone(lmisStep.status)) return false;
+  if (taeshirStep && !isDone(taeshirStep.status)) return false;
+  return true;
+}
+
 /**
  * Dynamically computes real-time operational compliance notifications from live V2 backend data,
  * implementing all 4 backend-specified watchdogs:
@@ -406,13 +438,22 @@ export async function getComplianceNotificationsV2(authUser?: AuthUser | null): 
       }
     }
 
-    // 3. WATCHDOG 3: wakala_reminder_watchdog (Fri/Sat/Sun reminders before Monday Embassy submission)
+    // 3. WATCHDOG 3: wakala_reminder_watchdog (Only after LMIS & Taeshir finish and Embassy stage is reached)
+    const stepsByPlacement = new Map<string, typeof clearanceSteps>();
+    for (const s of clearanceSteps) {
+      const pKey = String(s.placement || "").trim();
+      if (!pKey) continue;
+      const list = stepsByPlacement.get(pKey) || [];
+      list.push(s);
+      stepsByPlacement.set(pKey, list);
+    }
+
     for (const step of clearanceSteps) {
       const stepType = (step.step_type || step.step_name || "").toLowerCase();
-      const isWakalaStep = stepType.includes("wakala") || stepType.includes("embassy");
       const isUnpaid = step.status !== "Complete" && step.status !== "Issued" && step.status !== "Stamped" && step.status !== "Paid";
+      const siblings = step.placement ? stepsByPlacement.get(String(step.placement).trim()) || [] : [];
 
-      if (isWakalaStep && isUnpaid) {
+      if (isEmbassyStageReachedForWakalaReminder(step, siblings)) {
         notifications.push({
           id: `wakala-watchdog-${step.name}`,
           title: `Wakala Reminder Watchdog: ${step.name}`,

@@ -192,6 +192,9 @@ export interface LmisUncheckedRow {
   applicantName: string;
   passportNumber?: string;
   daysUnchecked: number | null;
+  uncheckedDuration?: string | null;
+  uncheckedMinutes?: number | null;
+  uncheckedSince?: string | null;
   dateStarted: string | null;
   musanedImportedOn?: string | null;
   stepType?: string | null;
@@ -342,10 +345,10 @@ export function formatTimestampInAddisAbaba(
     year: "numeric",
     ...(includeTime
       ? {
-          hour: "2-digit",
-          minute: "2-digit",
-          hour12: false,
-        }
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }
       : {}),
   }).formatToParts(rawOrDate);
 
@@ -356,36 +359,34 @@ export function formatTimestampInAddisAbaba(
 }
 
 /**
- * Formats a timestamp string (including naive Frappe datetimes with seconds/microseconds)
- * into plain-language 12-hour AM/PM without seconds or fractional microseconds,
- * using the user's browser timezone by default (or an explicit timezone if supplied).
+ * Formats a `last_checked_on` value as date-only (`DD/MM/YYYY`) without time.
+ * Naive Frappe datetimes (`YYYY-MM-DD HH:MM:SS.ffffff`) keep their calendar date directly;
+ * explicit timezone/UTC datetimes convert to the user's timezone (or supplied `timeZone`).
  */
 export function formatLastCheckedTimestamp(
   raw?: string | null,
   timeZone?: string
 ): string {
   if (!raw || typeof raw !== "string" || !raw.trim()) return "Not recorded";
-  const parsed = parseMusanedImportTimestamp(raw);
-  if (!parsed) return raw.trim();
-  if (!parsed.hasTime && parsed.rawDateOnly) {
-    return formatDdMmYyyy(parsed.rawDateOnly);
+  const trimmed = raw.trim();
+
+  const hasExplicitOffset = /(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(trimmed);
+  if (hasExplicitOffset) {
+    const parsed = parseMusanedImportTimestamp(trimmed);
+    if (!parsed) return trimmed;
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      ...(timeZone ? { timeZone } : {}),
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+    }).formatToParts(parsed.instant);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value || "";
+    return `${get("day")}/${get("month")}/${get("year")}`;
   }
 
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    ...(timeZone ? { timeZone } : {}),
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  }).formatToParts(parsed.instant);
-
-  const get = (type: string) => parts.find((p) => p.type === type)?.value || "";
-  const datePart = `${get("day")}/${get("month")}/${get("year")}`;
-  const period = get("dayPeriod").toUpperCase();
-  const timePart = period ? `${get("hour")}:${get("minute")} ${period}` : `${get("hour")}:${get("minute")}`;
-  return `${datePart}, ${timePart}`;
+  const parsed = parseMusanedImportTimestamp(trimmed);
+  if (!parsed) return trimmed;
+  return formatDdMmYyyy(trimmed.split(/[T ]/)[0]);
 }
 
 export function formatMusanedLastImported(
@@ -533,7 +534,7 @@ function findApplicantInMap(
     applicantsById.get(lowercaseKey) ||
     (rawId
       ? applicantsById.get(rawId) ||
-        applicantsById.get(String(rawId).trim().toLowerCase())
+      applicantsById.get(String(rawId).trim().toLowerCase())
       : undefined)
   );
 }
@@ -684,8 +685,8 @@ function classifySingleExpiry(
       daysRemaining === 0
         ? "Expires today"
         : daysRemaining === 1
-        ? "Expires tomorrow"
-        : `Expires in ${daysRemaining} days`;
+          ? "Expires tomorrow"
+          : `Expires in ${daysRemaining} days`;
     return {
       include: true,
       urgency: "expiring_soon",
@@ -796,10 +797,10 @@ export function buildExpiryDashboardData(params: {
         medStatus === "pending"
           ? "Pending medical result"
           : medStatus === "unfit"
-          ? "Medical UNFIT — no expiry date"
-          : medStatus === "fit"
-          ? "Missing medical expiry date"
-          : "Medical status & expiry unknown";
+            ? "Medical UNFIT — no expiry date"
+            : medStatus === "fit"
+              ? "Missing medical expiry date"
+              : "Medical status & expiry unknown";
       const mEval = classifySingleExpiry(medExpiry, missingMedicalLabel, referenceDate);
       if (mEval.include) {
         seenMedical.add(appKey);
@@ -893,9 +894,9 @@ export function buildMusanedDashboardData(params: {
     const isWithin30Days = parsed.hasTime
       ? diffMs >= -300_000 && diffMs <= 30 * 86_400_000
       : (() => {
-          const calElapsed = calculateElapsedCalendarDays(importedOnRaw, referenceDate);
-          return calElapsed !== null && calElapsed >= 0 && calElapsed <= 30;
-        })();
+        const calElapsed = calculateElapsedCalendarDays(importedOnRaw, referenceDate);
+        return calElapsed !== null && calElapsed >= 0 && calElapsed <= 30;
+      })();
 
     if (isWithin30Days) {
       const appKey = String(plc.applicant || plc.name || "").trim().toLowerCase();
@@ -998,18 +999,18 @@ export function buildMusanedDashboardData(params: {
     notImported:
       applicantsAvailability !== "ready"
         ? {
-            availability: applicantsAvailability,
-            rows: [],
-            unavailableReason: errorMessage,
-          }
+          availability: applicantsAvailability,
+          rows: [],
+          unavailableReason: errorMessage,
+        }
         : !hasAuthoritativeCvTimestamp
-        ? {
+          ? {
             availability: "unavailable",
             rows: [],
             unavailableReason:
               "CV creation dates are not available in the applicant list yet, so overdue cases cannot be listed here.",
           }
-        : {
+          : {
             availability: "ready",
             rows: notImportedRows,
           },
@@ -1097,8 +1098,8 @@ export function buildLmisDashboardData(params: {
       const computedElapsed = startDate
         ? calculateElapsedCalendarDays(startDate, referenceDate)
         : typeof row.days_open === "number" && Number.isFinite(row.days_open)
-        ? Math.max(0, Math.trunc(row.days_open))
-        : null;
+          ? Math.max(0, Math.trunc(row.days_open))
+          : null;
 
       unchecked.push({
         applicantId,
@@ -1393,17 +1394,17 @@ export function buildExpiryFromWatchV2(params: {
     truncatedNote,
     passportSummary: passportSummaryRaw
       ? {
-          expired: passportSummaryRaw.expired,
-          soon: passportSummaryRaw.soon,
-          windowDays: passportSummaryRaw.window_days,
-        }
+        expired: passportSummaryRaw.expired,
+        soon: passportSummaryRaw.soon,
+        windowDays: passportSummaryRaw.window_days,
+      }
       : undefined,
     medicalSummary: medicalSummaryRaw
       ? {
-          expired: medicalSummaryRaw.expired,
-          soon: medicalSummaryRaw.soon,
-          windowDays: medicalSummaryRaw.window_days,
-        }
+        expired: medicalSummaryRaw.expired,
+        soon: medicalSummaryRaw.soon,
+        windowDays: medicalSummaryRaw.window_days,
+      }
       : undefined,
     passport,
     medical,
@@ -1461,19 +1462,35 @@ export function buildLmisFromCardV2(params: {
     stepType: row.step_type || null,
     clearanceStep: row.clearance_step,
   }));
-  const uncheckedRows: LmisUncheckedRow[] = (uncheckedRes?.rows || []).map((row) => ({
-    applicantId: String(row.applicant || ""),
-    applicantName: String(row.full_name || row.applicant || "Unnamed Applicant").trim(),
-    passportNumber: row.passport_number || undefined,
-    daysUnchecked:
+  const uncheckedRows: LmisUncheckedRow[] = (uncheckedRes?.rows || []).map((row) => {
+    const uncheckedMinutes =
+      typeof row.unchecked_minutes === "number" && Number.isFinite(row.unchecked_minutes)
+        ? Math.max(0, Math.trunc(row.unchecked_minutes))
+        : null;
+    const derivedDays =
       typeof row.days_waiting === "number" && Number.isFinite(row.days_waiting)
         ? Math.max(0, Math.trunc(row.days_waiting))
-        : null,
-    dateStarted: row.date_started ? String(row.date_started).split(" ")[0] : null,
-    musanedImportedOn: row.musaned_imported_on || null,
-    stepType: row.step_type || null,
-    clearanceStep: row.clearance_step,
-  }));
+        : uncheckedMinutes !== null
+          ? Math.floor(uncheckedMinutes / 1440)
+          : null;
+    const uncheckedDuration =
+      typeof row.unchecked_duration === "string" && row.unchecked_duration.trim()
+        ? row.unchecked_duration.trim()
+        : null;
+    return {
+      applicantId: String(row.applicant || ""),
+      applicantName: String(row.full_name || row.applicant || "Unnamed Applicant").trim(),
+      passportNumber: row.passport_number || undefined,
+      daysUnchecked: derivedDays,
+      uncheckedDuration,
+      uncheckedMinutes,
+      uncheckedSince: row.unchecked_since || null,
+      dateStarted: row.date_started ? String(row.date_started).split(" ")[0] : null,
+      musanedImportedOn: row.musaned_imported_on || null,
+      stepType: row.step_type || null,
+      clearanceStep: row.clearance_step,
+    };
+  });
 
   const issuedCount = summary?.issued ?? issuedRows.length;
   const issuedAllCount = summary?.issued_all ?? issuedCount;
@@ -1483,8 +1500,8 @@ export function buildLmisFromCardV2(params: {
 
   const truncatedNote =
     issuedCount > issuedRows.length ||
-    pendingCount > pendingRows.length ||
-    uncheckedTotal > uncheckedRows.length
+      pendingCount > pendingRows.length ||
+      uncheckedTotal > uncheckedRows.length
       ? `Showing up to ${issuedRows.length} issued, ${pendingRows.length} pending, and ${uncheckedRows.length} unchecked records.`
       : undefined;
 
@@ -1632,19 +1649,19 @@ export function buildMusanedFromCardV2(params: {
     const agencyName =
       String(
         row.contractor_name ||
-          row.agency_name ||
-          plc?.contractor_name ||
-          plc?.contractor ||
-          row.contractor ||
-          ""
+        row.agency_name ||
+        plc?.contractor_name ||
+        plc?.contractor ||
+        row.contractor ||
+        ""
       ).trim() || "—";
     const employerSponsor =
       String(
         row.employer_name ||
-          row.sponsor_name ||
-          row.employee_name ||
-          plc?.employer_name ||
-          ""
+        row.sponsor_name ||
+        row.employee_name ||
+        plc?.employer_name ||
+        ""
       ).trim() || null;
 
     return {
@@ -1753,24 +1770,24 @@ export async function fetchOperationsDashboardSnapshotV2(): Promise<OperationsDa
   const musanedErr =
     !musanedRecentOk && !musanedProblemOk
       ? classifyApiError(
-          musanedRecentRes.status === "rejected"
-            ? musanedRecentRes.reason
-            : musanedProblemRes.status === "rejected"
+        musanedRecentRes.status === "rejected"
+          ? musanedRecentRes.reason
+          : musanedProblemRes.status === "rejected"
             ? musanedProblemRes.reason
             : undefined
-        )
+      )
       : null;
   const lmisErr =
     !lmisIssuedOk && !lmisPendingOk && !lmisUncheckedOk
       ? classifyApiError(
-          lmisUncheckedRes.status === "rejected"
-            ? lmisUncheckedRes.reason
-            : lmisPendingRes.status === "rejected"
+        lmisUncheckedRes.status === "rejected"
+          ? lmisUncheckedRes.reason
+          : lmisPendingRes.status === "rejected"
             ? lmisPendingRes.reason
             : lmisIssuedRes.status === "rejected"
-            ? lmisIssuedRes.reason
-            : undefined
-        )
+              ? lmisIssuedRes.reason
+              : undefined
+      )
       : null;
   const depErr =
     !depSoonOk && !depMissedOk
