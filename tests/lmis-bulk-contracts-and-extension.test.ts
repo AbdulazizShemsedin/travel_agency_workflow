@@ -2074,7 +2074,7 @@ describe("LMIS Status Presentation Separation & Follow-up Musaned Duration", () 
     );
   });
 
-  test("Streamlined extension popup sends directly to backend without copy, keeps compact auto-fetch + auth + auto-refresh", () => {
+  test("Streamlined extension popup automatically fetches and saves directly to backend on open without Save/Copy clicks", () => {
     const popupHtml = fs.readFileSync(
       path.join(process.cwd(), "lmis-contracts-extension", "src", "popup", "popup.html"),
       "utf8"
@@ -2090,14 +2090,15 @@ describe("LMIS Status Presentation Separation & Follow-up Musaned Duration", () 
 
     assert.equal(popupHtml.includes("btn-preview-toggle"), false);
     assert.equal(popupHtml.includes("btn-copy-fallback"), false);
+    assert.equal(popupHtml.includes("btn-save-import"), false);
     assert.equal(popupHtml.includes("agency-origin-select"), false);
     assert.equal(popupHtml.includes("preview-section"), false);
     assert.equal(popupHtml.includes("backend-result-box"), false);
     assert.ok(popupHtml.includes("btn-signin-toggle"));
     assert.ok(popupHtml.includes("btn-logout"));
     assert.ok(popupHtml.includes("btn-retry"));
-    assert.ok(popupHtml.includes("btn-save-import"));
     assert.ok(popupTs.includes("runPageDetection(false)"));
+    assert.ok(popupTs.includes("maybeAutoSaveToSystem"));
     assert.ok(popupTs.includes("handleSaveToSystem"));
     assert.ok(popupTs.includes("submitLmisContractsImport"));
     assert.ok(popupTs.includes("submitLmisReportImport"));

@@ -100,10 +100,10 @@
         </details>
       </section>
 
-      <!-- Action Bar (Larger Rescan & Save buttons) -->
+      <!-- Action Bar (Full-width Rescan button; auto-syncs on open & rescan) -->
       <div id="utility-bar" class="utility-bar">
         <div class="utility-left">
-          <button type="button" id="btn-retry" class="btn-utility" title="Rescan current LMIS tab">
+          <button type="button" id="btn-retry" class="btn-utility btn-utility-save" title="Rescan current LMIS tab and send updates to Travel Agency System">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
               <path d="M21 3v5h-5" />
@@ -116,14 +116,6 @@
             <span>+ Next page</span>
           </button>
         </div>
-
-        <button type="button" id="btn-save-import" class="btn-utility btn-utility-save" disabled title="Send fetched LMIS records to Travel Agency System">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M22 2 11 13" />
-            <path d="m22 2-7 20-4-9-9-4Z" />
-          </svg>
-          <span>Save</span>
-        </button>
       </div>
 
       <!-- Auto-Fetch Status Banner -->

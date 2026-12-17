@@ -1796,7 +1796,6 @@ var authDiagnosticsPre = document.getElementById("auth-diagnostics-pre");
 var btnCopyDiagnostics = document.getElementById("btn-copy-diagnostics");
 var btnRetry = document.getElementById("btn-retry");
 var btnNextPage = document.getElementById("btn-next-page");
-var btnSaveImport = document.getElementById("btn-save-import");
 var statusCard = document.getElementById("status-card");
 var statusTitle = document.getElementById("status-title");
 var statusDetail = document.getElementById("status-detail");
@@ -1826,6 +1825,7 @@ var activeDomain = "";
 var domainAuthorized = false;
 var agencyOrigin = DEFAULT_AGENCY_ORIGIN;
 var authSession = null;
+var isAuthChecking = true;
 var isAuthPanelOpen = false;
 var lastScan = [];
 var currentCandidate = null;
@@ -1837,6 +1837,7 @@ var activeMappingMode = "auto";
 var collectedRows = [];
 var pendingContractsPkg = null;
 var pendingReportText = "";
+var hasSavedCurrentExtraction = false;
 var isSubmittingBackend = false;
 function showStatus(kind, title = "", detail = "") {
   if (kind === "hidden") {
@@ -1867,6 +1868,7 @@ function syncAuthPanelVisibility(resState) {
   }
 }
 function renderAuthState(res) {
+  isAuthChecking = res.state === "connecting";
   authSession = res.session;
   const badgeLabels = {
     connecting: "Checking agency session\u2026",
@@ -1906,10 +1908,14 @@ function renderAuthState(res) {
     }
   }
   updateActionButtonsState();
+  if (!isAuthChecking) {
+    void maybeAutoSaveToSystem();
+  }
 }
 function resetPendingBackendBatch() {
   pendingContractsPkg = null;
   pendingReportText = "";
+  hasSavedCurrentExtraction = false;
 }
 function getActiveReportPayload() {
   if (activeMode === "applicant_detail") {
@@ -1925,10 +1931,21 @@ function isCurrentExtractionReady() {
   const report = (activeMode === "status_report" || activeMode === "applicant_detail") && Boolean(getActiveReportPayload().trim());
   return { contracts, report, any: contracts || report };
 }
+function getFetchedCountDescription() {
+  if (activeMode === "contracts_table") {
+    const count = collectedRows.length;
+    return count === 1 ? "1 contract record fetched" : `${count} contract records fetched`;
+  }
+  if (activeMode === "applicant_detail") {
+    const who = lastDetailScan?.applicant.fullName || lastDetailScan?.applicant.laborId || lastDetailScan?.applicant.passportNumber;
+    return who ? `Applicant detail fetched (${who})` : "Applicant detail fetched";
+  }
+  const rowCount = lastReportScan?.hasReportTable ? lastReportScan.structuredRows.length : 1;
+  return lastReportScan?.hasReportTable ? rowCount === 1 ? "1 status report row fetched" : `${rowCount} status report rows fetched` : "Page status text fetched";
+}
 function updateActionButtonsState() {
-  const ready = isCurrentExtractionReady();
-  btnSaveImport.disabled = isSubmittingBackend || !ready.any;
   btnRetry.disabled = isSubmittingBackend;
+  btnNextPage.disabled = isSubmittingBackend;
 }
 function buildCurrentContractsPackage() {
   if (activeMode === "contracts_table" && collectedRows.length > 0) {
@@ -1941,7 +1958,7 @@ function buildCurrentContractsPackage() {
   }
   return null;
 }
-function renderAutoFetchedContractsStatus() {
+function handleAutoFetchedContractsReady() {
   activeMode = "contracts_table";
   updateModeTabsUI();
   resetPendingBackendBatch();
@@ -1953,11 +1970,12 @@ function renderAutoFetchedContractsStatus() {
   });
   const count = collectedRows.length;
   const title = count === 1 ? "1 contract record fetched" : `${count} contract records fetched`;
-  const detail = incomplete > 0 ? `${valid} valid \u2022 ${incomplete} incomplete \u2022 Click Save to send to Travel Agency System.` : `Click Save to update applicant LMIS status in Travel Agency System.`;
-  showStatus("success", title, detail);
+  const detail = incomplete > 0 ? `${valid} valid \u2022 ${incomplete} incomplete \u2022 Sending to Travel Agency System\u2026` : `Sending to Travel Agency System\u2026`;
+  showStatus("working", title, detail);
   updateActionButtonsState();
+  void maybeAutoSaveToSystem();
 }
-function renderAutoFetchedDetailStatus(scan) {
+function handleAutoFetchedDetailReady(scan) {
   activeMode = "applicant_detail";
   updateModeTabsUI();
   lastDetailScan = scan;
@@ -1971,12 +1989,13 @@ function renderAutoFetchedDetailStatus(scan) {
     who ? `${who}` : "",
     scan.applicant.laborId ? scan.applicant.laborId : "",
     `Status: ${statusLabel}`,
-    "Click Save to send to Travel Agency System."
+    "Sending to Travel Agency System\u2026"
   ].filter(Boolean);
-  showStatus("success", "Applicant detail fetched", parts.join(" \u2022 "));
+  showStatus("working", "Applicant detail fetched", parts.join(" \u2022 "));
   updateActionButtonsState();
+  void maybeAutoSaveToSystem();
 }
-function renderAutoFetchedReportStatus(reportScan) {
+function handleAutoFetchedReportReady(reportScan) {
   activeMode = "status_report";
   updateModeTabsUI();
   lastReportScan = reportScan;
@@ -1986,9 +2005,26 @@ function renderAutoFetchedReportStatus(reportScan) {
   btnNextPage.style.display = "none";
   const rowCount = reportScan.hasReportTable ? reportScan.structuredRows.length : 1;
   const title = reportScan.hasReportTable ? rowCount === 1 ? "1 status report row fetched" : `${rowCount} status report rows fetched` : "Page status text fetched";
-  const detail = "Click Save to send to Travel Agency System.";
-  showStatus("success", title, detail);
+  showStatus("working", title, "Sending to Travel Agency System\u2026");
   updateActionButtonsState();
+  void maybeAutoSaveToSystem();
+}
+async function maybeAutoSaveToSystem() {
+  if (isSubmittingBackend || isAuthChecking || hasSavedCurrentExtraction) return;
+  const ready = isCurrentExtractionReady();
+  if (!ready.any) return;
+  if (!authSession) {
+    isAuthPanelOpen = true;
+    syncAuthPanelVisibility("sign_in_required");
+    showStatus(
+      "error",
+      "Sign in required to save",
+      `${getFetchedCountDescription()} \u2014 Sign in with your agency account above to update the system automatically.`
+    );
+    return;
+  }
+  hasSavedCurrentExtraction = true;
+  await handleSaveToSystem();
 }
 async function checkBrowserAgencySession(openLoginIfMissing = false) {
   renderAuthState({
@@ -2022,7 +2058,7 @@ async function refreshPortalAccessState() {
     domainUnapprovedBox.style.display = "none";
     domainAuthorized = false;
     updateActionButtonsState();
-    showStatus("error", "Open an LMIS website tab first", "Then click this extension to fetch contracts or status pages.");
+    showStatus("error", "Open an LMIS website tab first", "Then click this extension to fetch and save updates.");
     return;
   }
   portalDomainLabel.textContent = activeDomain;
@@ -2041,7 +2077,7 @@ async function refreshPortalAccessState() {
   domainUnapprovedBox.style.display = domainAuthorized ? "none" : "flex";
   if (!domainAuthorized) {
     updateActionButtonsState();
-    showStatus("error", "Website permission needed", "Allow this website below to fetch LMIS records.");
+    showStatus("error", "Website permission needed", "Allow this website below to scan and sync LMIS records.");
   }
 }
 function populateMapperSelects(candidate) {
@@ -2079,10 +2115,11 @@ async function applySelectedCandidate(candidate, appendMode = false) {
     const { records } = extractContractRows(candidate, candidate.autoMapping);
     collectedRows = appendMode ? mergeContractRowBatches(collectedRows, records).merged : records;
     btnNextPage.style.display = candidate.paginationDetected || candidate.virtualScrollDetected ? "inline-flex" : "none";
-    renderAutoFetchedContractsStatus();
+    handleAutoFetchedContractsReady();
     return;
   }
   if (!appendMode) collectedRows = [];
+  resetPendingBackendBatch();
   columnMapperSection.style.display = "flex";
   chkVerifyContracts.checked = candidate.hasContractsContext && candidate.unresolvedRequiredFields.length === 0;
   showStatus(
@@ -2152,6 +2189,7 @@ async function scanReportAllFrames() {
 }
 async function runPageDetection(appendMode = false) {
   if (!activeTabId || !domainAuthorized) return;
+  resetPendingBackendBatch();
   showStatus("working", "Fetching LMIS records\u2026");
   try {
     const [candidates, detailScan, reportScan] = await Promise.all([
@@ -2177,7 +2215,7 @@ async function runPageDetection(appendMode = false) {
     if (hasStatusReportTable && !strongContractsTable && reportScan) {
       if (!appendMode) collectedRows = [];
       lastScan = candidates;
-      renderAutoFetchedReportStatus(reportScan);
+      handleAutoFetchedReportReady(reportScan);
       return;
     }
     if (candidates.length > 0 && (strongContractsTable || !hasDetailPage && !hasStatusReportTable)) {
@@ -2198,11 +2236,11 @@ async function runPageDetection(appendMode = false) {
     }
     if (!appendMode) collectedRows = [];
     if (detailScan?.isApplicantDetailPage) {
-      renderAutoFetchedDetailStatus(detailScan);
+      handleAutoFetchedDetailReady(detailScan);
       return;
     }
     if (reportScan && reportScan.pageText.length > 0) {
-      renderAutoFetchedReportStatus(reportScan);
+      handleAutoFetchedReportReady(reportScan);
       return;
     }
     gridPickerSection.style.display = "none";
@@ -2246,10 +2284,11 @@ async function notifyOpenAgencyTabsOfImport(origin) {
 }
 async function handleSaveToSystem() {
   if (!authSession) {
+    hasSavedCurrentExtraction = false;
     isAuthPanelOpen = true;
     syncAuthPanelVisibility("sign_in_required");
     loginEmailInput?.focus();
-    showStatus("error", "Sign in required", "Sign in with your agency account first, then click Save.");
+    showStatus("error", "Sign in required", "Sign in with your agency account above to update the system automatically.");
     return;
   }
   if (isSubmittingBackend) return;
@@ -2260,22 +2299,25 @@ async function handleSaveToSystem() {
       const pkg = pendingContractsPkg || buildCurrentContractsPackage();
       if (!pkg) return;
       pendingContractsPkg = pkg;
-      showStatus("working", "Sending contracts to Travel Agency System\u2026");
+      showStatus("working", `Sending ${pkg.records.length} contract record(s)\u2026`, "Updating Travel Agency System database\u2026");
       const res2 = await submitLmisContractsImport({ session: authSession, pkg, dryRun: false });
       if (!res2.ok || !res2.data) {
         if (res2.statusCode === 401) {
+          hasSavedCurrentExtraction = false;
           isAuthPanelOpen = true;
           renderAuthState({ state: "sign_in_required", session: null, message: res2.message });
+        } else {
+          hasSavedCurrentExtraction = false;
         }
-        showStatus("error", "Save failed", res2.message);
+        showStatus("error", "Save failed", `${res2.message} Click Rescan to try again.`);
         return;
       }
       void notifyOpenAgencyTabsOfImport(authSession.agencyOrigin);
       if (res2.data.replayed) {
         showStatus(
           "success",
-          "Batch already saved",
-          res2.data.message || "This batch was already imported. The agency database is up to date."
+          "Already synced to Travel Agency System",
+          res2.data.message || "This batch was already processed. The agency database is up to date."
         );
         return;
       }
@@ -2303,7 +2345,7 @@ async function handleSaveToSystem() {
     const reportPayload = pendingReportText || getActiveReportPayload();
     if (!reportPayload.trim()) return;
     pendingReportText = reportPayload;
-    showStatus("working", "Sending status report to Travel Agency System\u2026");
+    showStatus("working", "Sending status update\u2026", "Updating Travel Agency System database\u2026");
     const res = await submitLmisReportImport({
       session: authSession,
       report: reportPayload,
@@ -2311,10 +2353,13 @@ async function handleSaveToSystem() {
     });
     if (!res.ok || !res.data) {
       if (res.statusCode === 401) {
+        hasSavedCurrentExtraction = false;
         isAuthPanelOpen = true;
         renderAuthState({ state: "sign_in_required", session: null, message: res.message });
+      } else {
+        hasSavedCurrentExtraction = false;
       }
-      showStatus("error", "Report save failed", res.message);
+      showStatus("error", "Report save failed", `${res.message} Click Rescan to try again.`);
       return;
     }
     void notifyOpenAgencyTabsOfImport(authSession.agencyOrigin);
@@ -2405,12 +2450,12 @@ btnModeTable?.addEventListener("click", () => {
 });
 btnModeReport?.addEventListener("click", () => {
   if (lastReportScan) {
-    renderAutoFetchedReportStatus(lastReportScan);
+    handleAutoFetchedReportReady(lastReportScan);
   }
 });
 btnModeDetail?.addEventListener("click", () => {
   if (lastDetailScan?.isApplicantDetailPage) {
-    renderAutoFetchedDetailStatus(lastDetailScan);
+    handleAutoFetchedDetailReady(lastDetailScan);
   }
 });
 btnAuthorizeDomain?.addEventListener("click", async () => {
@@ -2452,7 +2497,7 @@ btnNextPage?.addEventListener("click", async () => {
     await new Promise((r) => setTimeout(r, 750));
     await runPageDetection(true);
   } catch {
-    showStatus("error", "Could not load next page", "Already fetched rows remain ready to save.");
+    showStatus("error", "Could not load next page", "Click Rescan to try again.");
   } finally {
     btnNextPage.disabled = false;
   }
@@ -2488,10 +2533,7 @@ btnConfirmMapping?.addEventListener("click", async () => {
     });
   }
   columnMapperSection.style.display = "none";
-  renderAutoFetchedContractsStatus();
-});
-btnSaveImport?.addEventListener("click", () => {
-  void handleSaveToSystem();
+  handleAutoFetchedContractsReady();
 });
 document.addEventListener("DOMContentLoaded", async () => {
   agencyOrigin = await getConfiguredAgencyOrigin();
