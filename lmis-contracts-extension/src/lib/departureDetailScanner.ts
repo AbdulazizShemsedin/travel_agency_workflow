@@ -1204,38 +1204,83 @@ export function scanPageForApplicantDeparture(rootDoc?: Document): DepartureDeta
     cleanText(raw).replace(/\s+/g, "").toUpperCase();
 
   if (pdfViewerModal) {
+    const isToolbarContainer = (node: Element, text: string): boolean => {
+      const lower = text.toLowerCase();
+      if (
+        lower.includes("download") ||
+        lower.includes("print") ||
+        lower.includes("zoom out") ||
+        lower.includes("zoom in") ||
+        /\b\d+\s*\/\s*\d+\b/.test(text) && text.length < 25 && /\b\d{2,3}%/.test(lower)
+      ) {
+        return true;
+      }
+      const btns = Array.from(node.querySelectorAll("button"));
+      return btns.some((b) =>
+        /^(download|print|close|−|\+)$/i.test(cleanText(b.textContent))
+      );
+    };
+
     const modalNodes = Array.from(pdfViewerModal.querySelectorAll("div"));
-    for (const grid of modalNodes) {
-      if (grid.children.length === 3) {
-        const originColText = getSpacedText(grid.children[0]);
-        // Only treat as itinerary leg grid if origin block is followed by duration/destination block
-        const midText = getSpacedText(grid.children[1]);
-        const destText = getSpacedText(grid.children[2]);
-        if (originColText && (midText || destText)) {
-          const originParagraphs = Array.from(grid.children[0].querySelectorAll("p"))
-            .map((p) => cleanText(p.textContent))
-            .filter(Boolean);
+    // Prefer explicit `.grid-cols-3` itinerary rows first, then any valid 3-column flight-leg row
+    const threeColNodes = modalNodes.filter(
+      (n) =>
+        n.children.length === 3 &&
+        (n.classList.contains("grid-cols-3") ||
+          !isToolbarContainer(n, getSpacedText(n)))
+    );
+    threeColNodes.sort(
+      (a, b) =>
+        Number(b.classList.contains("grid-cols-3")) -
+        Number(a.classList.contains("grid-cols-3"))
+    );
 
-          for (const pText of originParagraphs) {
-            if (!flightNumber && /^[A-Z]{2}\s*\d{1,4}[A-Z]?$/i.test(pText)) {
-              flightNumber = normalizeFlightCode(pText);
-            } else if (!flightDepartureRaw) {
-              const probe = parseStrictDateAndTime(pText);
-              if (probe.departureDate || probe.departureTime) {
-                flightDepartureRaw = pText;
-              }
-            }
-          }
+    for (const grid of threeColNodes) {
+      const originEl = grid.children[0];
+      const midEl = grid.children[1];
+      const destEl = grid.children[2];
+      const originColText = getSpacedText(originEl);
+      const midText = getSpacedText(midEl);
+      const destText = getSpacedText(destEl);
+      if (!originColText || (!midText && !destText)) continue;
 
-          if (!flightNumber) {
-            const fnMatch = originColText.match(/\b([A-Z]{2}\s?\d{1,4}[A-Z]?)\b/);
-            if (fnMatch) flightNumber = normalizeFlightCode(fnMatch[1]);
+      const originParagraphs = Array.from(originEl.querySelectorAll("p"))
+        .map((p) => cleanText(p.textContent))
+        .filter(Boolean);
+
+      let matchedFlight = "";
+      let matchedDepRaw = "";
+
+      for (const pText of originParagraphs) {
+        if (!matchedFlight && /^[A-Z]{2}\s*\d{1,4}[A-Z]?$/i.test(pText)) {
+          matchedFlight = normalizeFlightCode(pText);
+        } else if (!matchedDepRaw) {
+          const probe = parseStrictDateAndTime(pText);
+          if (probe.departureDate && probe.departureTime) {
+            matchedDepRaw = pText;
+          } else if (probe.departureDate || probe.departureTime) {
+            matchedDepRaw = pText;
           }
-          if (!flightDepartureRaw && originColText) {
-            flightDepartureRaw = originColText;
-          }
-          if (flightNumber || flightDepartureRaw) break;
         }
+      }
+
+      if (!matchedFlight) {
+        const fnMatch = originColText.match(/\b([A-Z]{2}\s?\d{1,4}[A-Z]?)\b/);
+        if (fnMatch) matchedFlight = normalizeFlightCode(fnMatch[1]);
+      }
+
+      if (!matchedDepRaw) {
+        const wholeProbe = parseStrictDateAndTime(originColText);
+        if (wholeProbe.departureDate || wholeProbe.departureTime) {
+          matchedDepRaw = originColText;
+        }
+      }
+
+      // Only accept this 3-col block if it genuinely extracted a flight number or departure date/time
+      if (matchedFlight || matchedDepRaw) {
+        if (!flightNumber && matchedFlight) flightNumber = matchedFlight;
+        if (!flightDepartureRaw && matchedDepRaw) flightDepartureRaw = matchedDepRaw;
+        if (flightNumber && flightDepartureRaw) break;
       }
     }
   }
@@ -1332,12 +1377,12 @@ export function scanPageForApplicantDeparture(rootDoc?: Document): DepartureDeta
   }
   if (ticketStatus === "Ticketed" && missingItineraryFields.length > 0) {
     warnings.push(
-      `Missing itinerary fields: ${missingItineraryFields.join(", ")}. Click 'Get Ticket' on LMIS, then click Rescan to include them.`
+      "Open 'Get Ticket' on LMIS, then click Rescan to include the flight number and flight date."
     );
   }
   if (!flightTicketPanelVisible && departure.normalized_departure_status !== "departed" && !ticketNumber) {
     warnings.push(
-      "Flight Ticket details are not open in the current tab; click the 'Flight Ticket' step (and 'Get Ticket') on LMIS if ticketed."
+      "Flight Ticket section is not open in this tab; click 'Flight Ticket' on LMIS if booked."
     );
   }
 

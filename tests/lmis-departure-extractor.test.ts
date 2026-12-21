@@ -10,6 +10,7 @@ import {
   waitForApplicantDepartureDetail,
   type SeparatedDepartureTicketBundle,
 } from "../lmis-contracts-extension/src/lib/departureDetailScanner";
+import { scanPageForContractsTables } from "../lmis-contracts-extension/src/lib/contractsDomScanner";
 import { submitLmisDepartureImport } from "../lmis-contracts-extension/src/lib/agencyClient";
 import type { ExtensionAuthSession } from "../lmis-contracts-extension/src/lib/extensionAuth";
 import { fetchOperationalWorkspaceDataV2 } from "../src/lib/api/v2/operational";
@@ -70,6 +71,21 @@ class MockElement {
 
   getAttribute(name: string): string | null {
     return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+  }
+
+  closest(selector: string): MockElement | null {
+    const selectors = selector
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    let cur: MockElement | null = this;
+    while (cur) {
+      if (selectors.some((sel) => cur!.matchesSimpleSelector(sel))) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
   }
 
   appendChild(child: MockElement): MockElement {
@@ -205,6 +221,20 @@ function buildFlightTicketsPanel(opts: {
     } else {
       panelChildren.push(
         el("div", { role: "dialog", "aria-label": "Flight Ticket PDF Viewer" }, [
+          // Mirror real FlightTicketsPanel PDF Viewer Toolbar (3 children) BEFORE the itinerary leg grid
+          el("div", { class: "flex items-center justify-between" }, [
+            el("div", { class: "flex items-center gap-3" }, [el("span", {}, ["📄"]), el("span", {}, ["1 / 1"])]),
+            el("div", { class: "flex items-center gap-2" }, [
+              el("button", { "aria-label": "Zoom out" }, ["−"]),
+              el("span", {}, ["90%"]),
+              el("button", { "aria-label": "Zoom in" }, ["+"]),
+            ]),
+            el("div", { class: "flex items-center gap-1.5" }, [
+              el("button", {}, ["Download"]),
+              el("button", {}, ["Print"]),
+              el("button", {}, ["Close"]),
+            ]),
+          ]),
           el("p", {}, [`RESERVATION CODE: ${opts.pnr ?? "JPBMK9"}`]),
           el("p", {}, ["DEPARTURE"]),
           el("div", { class: "grid grid-cols-3" }, [
@@ -440,17 +470,21 @@ function buildLmisDetailFixture(opts: {
         el("nav", {}, ["Contract Information", "Emergency Contact", "Documents", "Payment"]),
       ]);
 
+  const body = el("body", {}, [
+    el("aside", {}, [...asideHeader, el("dl", {}, sidebarItems)]),
+    el("section", {}, [el("h2", {}, ["Process Timeline"]), ...stepperChildren]),
+    centerSection,
+    el("aside", { "aria-label": "Process Timeline" }, [
+      el("ol", { "data-testid": "process-timeline" }, timelineItems),
+    ]),
+  ]);
+
   return {
     location: { href: "https://demo-lmis.local/?view=detail" },
     title: "Ethiopian LMIS — Applicant Detail",
-    body: el("body", {}, [
-      el("aside", {}, [...asideHeader, el("dl", {}, sidebarItems)]),
-      el("section", {}, [el("h2", {}, ["Process Timeline"]), ...stepperChildren]),
-      centerSection,
-      el("aside", { "aria-label": "Process Timeline" }, [
-        el("ol", { "data-testid": "process-timeline" }, timelineItems),
-      ]),
-    ]),
+    body,
+    querySelector: (selector: string) => body.querySelector(selector),
+    querySelectorAll: (selector: string) => body.querySelectorAll(selector),
   } as unknown as Document;
 }
 
@@ -837,10 +871,14 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Separation and Sync", 
 
     assert.ok(popupHtml.includes("ticket-status-pill"));
     assert.ok(popupHtml.includes("DEPARTURE &amp; TICKET"));
-    assert.ok(popupTs.includes("Departure (Departed on milestone)"));
-    assert.ok(popupTs.includes("Ticket (Flight Tickets / Get Ticket)"));
+    // Streamlined automatic mode: no manual Extract Departure button, Copy JSON, or Inspect JSON clutter
+    assert.equal(popupHtml.includes("btn-extract-departure"), false);
+    assert.equal(popupHtml.includes("btn-copy-departure-json"), false);
+    assert.equal(popupHtml.includes("departure-json-details"), false);
+    assert.ok(popupTs.includes('appendDetailGroupTitle(departureDetailsGrid, "Departure")'));
+    assert.ok(popupTs.includes('appendDetailGroupTitle(departureDetailsGrid, "Ticket")'));
     assert.ok(popupTs.includes("LMIS check saved — Departure/Ticket sync failed"));
-    assert.ok(popupTs.includes("LMIS check saved — Ticket needs Get Ticket"));
+    assert.ok(popupTs.includes("LMIS check saved — Open Get Ticket for flight details"));
     assert.ok(popupTs.includes("lastSubmittedDepartureKey = dedupKey"));
     assert.ok(
       popupTs.indexOf("if (!depRes.ok || !depRes.data)") <
@@ -849,6 +887,24 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Separation and Sync", 
     const depFn = clientTs.slice(clientTs.indexOf("export async function submitLmisDepartureImport"));
     assert.equal(depFn.includes("import_lmis_report"), false);
     assert.equal(depFn.includes("import_lmis_contracts"), false);
+
+    // Get Ticket modal (with toolbar + Passenger Name/eTicket table) must NEVER trigger Contracts Table / Match table columns
+    const getTicketDetailDoc = buildLmisDetailFixture({
+      name: "HAREGEWOYIN KEFELEGH ASFAWU",
+      headerRef: "EF10573645",
+      passportNo: null,
+      flightPanel: {
+        bookingReference: "0715282907000",
+        pnr: "JPBMK9",
+        passportNo: "EQ7788990",
+        openPdfModal: true,
+        flightNumber: "ET402",
+        departureDateTime: "Mon, Jul 20, 2026 21:55",
+      },
+      departedStep: { mode: "pending", valueText: "Pending" },
+    });
+    const contractsScan = scanPageForContractsTables({}, getTicketDetailDoc);
+    assert.equal(contractsScan.candidates.length, 0);
   });
 
   test("18. Frontend operational.ts preserves scheduled flight vs LMIS departure distinction and invalidation wiring", async () => {

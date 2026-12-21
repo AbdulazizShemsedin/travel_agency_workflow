@@ -118,22 +118,13 @@
         </div>
       </div>
 
-      <!-- Standalone Departure Extraction Trigger (Local Preview & Copy JSON Only; No Backend Submission) -->
-      <div id="departure-action-bar" class="departure-action-bar">
-        <button
-          type="button"
-          id="btn-extract-departure"
-          class="btn-departure-extract"
-          title="Extract applicant & departure details from the active LMIS Applicant Detail page for local preview and JSON copy"
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z" />
-          </svg>
-          <span>Extract departure information</span>
-        </button>
-      </div>
+      <!-- Auto-Fetch Status Banner -->
+      <section id="status-card" class="status-card status-working" role="status" aria-live="polite">
+        <div id="status-title" class="status-title">Fetching LMIS records…</div>
+        <div id="status-detail" class="status-detail"></div>
+      </section>
 
-      <!-- Departure & Ticket Extraction Preview & Copy Card -->
+      <!-- Departure & Ticket Summary Card (auto-populated on Applicant Detail pages) -->
       <section id="departure-preview-card" class="panel-card preview-card" aria-live="polite" style="display: none;">
         <div class="preview-header-row">
           <div class="preview-title-group">
@@ -141,33 +132,11 @@
             <span id="departure-status-pill" class="dep-status-pill dep-missing">Pending</span>
             <span id="ticket-status-pill" class="dep-status-pill dep-pending" style="display: none;">Pending</span>
           </div>
-          <button type="button" id="btn-close-departure" class="btn-back-pill">Close</button>
         </div>
 
-        <div id="departure-notice" class="departure-notice">
-          Ready to sync to Travel Agency System.
-        </div>
-
+        <div id="departure-notice" class="departure-notice" style="display: none;"></div>
         <div id="departure-details-grid" class="detail-grid" style="display: none;"></div>
         <div id="departure-warnings" class="warning-list" style="display: none;"></div>
-
-        <div id="departure-copy-row" class="departure-copy-row" style="display: none;">
-          <button type="button" id="btn-copy-departure-json" class="btn btn-primary btn-sm">
-            Copy JSON
-          </button>
-          <span id="departure-copy-feedback" class="departure-copy-feedback"></span>
-        </div>
-
-        <details id="departure-json-details" class="auth-diagnostics-box" style="display: none;">
-          <summary>Inspect JSON payload</summary>
-          <pre id="departure-json-pre" class="diagnostics-pre"></pre>
-        </details>
-      </section>
-
-      <!-- Auto-Fetch Status Banner -->
-      <section id="status-card" class="status-card status-working" role="status" aria-live="polite">
-        <div id="status-title" class="status-title">Fetching LMIS records…</div>
-        <div id="status-detail" class="status-detail"></div>
       </section>
 
       <!-- Site Approval Prompt -->

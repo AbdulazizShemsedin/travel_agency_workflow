@@ -265,7 +265,10 @@ function scanPageForContractsTables(savedMappingsBySig = {}, rootDoc) {
     const uniqueSnippets = Array.from(new Set(snippets.filter(Boolean)));
     const label = uniqueSnippets[0] || "Detected Table";
     const combined = `${uniqueSnippets.join(" ")} ${doc.location?.pathname || ""}`.toLowerCase();
-    const hasContractsContext = /\bcontracts?\b|\bemployment\s+requests?\b/.test(combined);
+    const isTicketOrDetailContext = /\bfor this contract\b|\bflight tickets?\b|\bcontract information\b|\bemployment contract\b/.test(
+      combined
+    );
+    const hasContractsContext = !isTicketOrDetailContext && /\bcontracts?\b|\bemployment\s+requests?\b/.test(combined);
     return { label, hasContractsContext };
   };
   const detectPaginationAndScroll = (tableEl) => {
@@ -302,6 +305,20 @@ function scanPageForContractsTables(savedMappingsBySig = {}, rootDoc) {
   };
   const rawGrids = [];
   const seenElements = /* @__PURE__ */ new Set();
+  const isTicketOrDialogTable = (tbl, headers) => {
+    if (typeof tbl.closest === "function" && tbl.closest(
+      "[role='dialog'], [aria-modal='true'], [aria-label='Flight Ticket PDF Viewer'], [aria-label='Flight Ticket QR Code']"
+    )) {
+      return true;
+    }
+    const lowerHeaders = headers.map((h) => normalizeHeader(h));
+    if (lowerHeaders.some(
+      (h) => h.includes("eticket") || h.includes("e ticket") || h.includes("frequent flyer") || h === "seats"
+    )) {
+      return true;
+    }
+    return false;
+  };
   for (const table of Array.from(doc.querySelectorAll("table"))) {
     if (seenElements.has(table)) continue;
     seenElements.add(table);
@@ -331,7 +348,7 @@ function scanPageForContractsTables(savedMappingsBySig = {}, rootDoc) {
         rawRows.push(rowVals);
       }
     }
-    if (headers.length >= 3 && rawRows.length > 0) {
+    if (headers.length >= 3 && rawRows.length > 0 && !isTicketOrDialogTable(table, headers)) {
       rawGrids.push({ el: table, structureType: "html_table", headers, rawRows });
     }
   }
@@ -1846,33 +1863,60 @@ function scanPageForApplicantDeparture(rootDoc) {
   );
   const normalizeFlightCode = (raw) => cleanText(raw).replace(/\s+/g, "").toUpperCase();
   if (pdfViewerModal) {
+    const isToolbarContainer = (node, text) => {
+      const lower = text.toLowerCase();
+      if (lower.includes("download") || lower.includes("print") || lower.includes("zoom out") || lower.includes("zoom in") || /\b\d+\s*\/\s*\d+\b/.test(text) && text.length < 25 && /\b\d{2,3}%/.test(lower)) {
+        return true;
+      }
+      const btns = Array.from(node.querySelectorAll("button"));
+      return btns.some(
+        (b) => /^(download|print|close|−|\+)$/i.test(cleanText(b.textContent))
+      );
+    };
     const modalNodes = Array.from(pdfViewerModal.querySelectorAll("div"));
-    for (const grid of modalNodes) {
-      if (grid.children.length === 3) {
-        const originColText = getSpacedText(grid.children[0]);
-        const midText = getSpacedText(grid.children[1]);
-        const destText = getSpacedText(grid.children[2]);
-        if (originColText && (midText || destText)) {
-          const originParagraphs = Array.from(grid.children[0].querySelectorAll("p")).map((p) => cleanText(p.textContent)).filter(Boolean);
-          for (const pText of originParagraphs) {
-            if (!flightNumber && /^[A-Z]{2}\s*\d{1,4}[A-Z]?$/i.test(pText)) {
-              flightNumber = normalizeFlightCode(pText);
-            } else if (!flightDepartureRaw) {
-              const probe = parseStrictDateAndTime(pText);
-              if (probe.departureDate || probe.departureTime) {
-                flightDepartureRaw = pText;
-              }
-            }
+    const threeColNodes = modalNodes.filter(
+      (n) => n.children.length === 3 && (n.classList.contains("grid-cols-3") || !isToolbarContainer(n, getSpacedText(n)))
+    );
+    threeColNodes.sort(
+      (a, b) => Number(b.classList.contains("grid-cols-3")) - Number(a.classList.contains("grid-cols-3"))
+    );
+    for (const grid of threeColNodes) {
+      const originEl = grid.children[0];
+      const midEl = grid.children[1];
+      const destEl = grid.children[2];
+      const originColText = getSpacedText(originEl);
+      const midText = getSpacedText(midEl);
+      const destText = getSpacedText(destEl);
+      if (!originColText || !midText && !destText) continue;
+      const originParagraphs = Array.from(originEl.querySelectorAll("p")).map((p) => cleanText(p.textContent)).filter(Boolean);
+      let matchedFlight = "";
+      let matchedDepRaw = "";
+      for (const pText of originParagraphs) {
+        if (!matchedFlight && /^[A-Z]{2}\s*\d{1,4}[A-Z]?$/i.test(pText)) {
+          matchedFlight = normalizeFlightCode(pText);
+        } else if (!matchedDepRaw) {
+          const probe = parseStrictDateAndTime(pText);
+          if (probe.departureDate && probe.departureTime) {
+            matchedDepRaw = pText;
+          } else if (probe.departureDate || probe.departureTime) {
+            matchedDepRaw = pText;
           }
-          if (!flightNumber) {
-            const fnMatch = originColText.match(/\b([A-Z]{2}\s?\d{1,4}[A-Z]?)\b/);
-            if (fnMatch) flightNumber = normalizeFlightCode(fnMatch[1]);
-          }
-          if (!flightDepartureRaw && originColText) {
-            flightDepartureRaw = originColText;
-          }
-          if (flightNumber || flightDepartureRaw) break;
         }
+      }
+      if (!matchedFlight) {
+        const fnMatch = originColText.match(/\b([A-Z]{2}\s?\d{1,4}[A-Z]?)\b/);
+        if (fnMatch) matchedFlight = normalizeFlightCode(fnMatch[1]);
+      }
+      if (!matchedDepRaw) {
+        const wholeProbe = parseStrictDateAndTime(originColText);
+        if (wholeProbe.departureDate || wholeProbe.departureTime) {
+          matchedDepRaw = originColText;
+        }
+      }
+      if (matchedFlight || matchedDepRaw) {
+        if (!flightNumber && matchedFlight) flightNumber = matchedFlight;
+        if (!flightDepartureRaw && matchedDepRaw) flightDepartureRaw = matchedDepRaw;
+        if (flightNumber && flightDepartureRaw) break;
       }
     }
   }
@@ -1953,12 +1997,12 @@ function scanPageForApplicantDeparture(rootDoc) {
   }
   if (ticketStatus === "Ticketed" && missingItineraryFields.length > 0) {
     warnings.push(
-      `Missing itinerary fields: ${missingItineraryFields.join(", ")}. Click 'Get Ticket' on LMIS, then click Rescan to include them.`
+      "Open 'Get Ticket' on LMIS, then click Rescan to include the flight number and flight date."
     );
   }
   if (!flightTicketPanelVisible && departure.normalized_departure_status !== "departed" && !ticketNumber) {
     warnings.push(
-      "Flight Ticket details are not open in the current tab; click the 'Flight Ticket' step (and 'Get Ticket') on LMIS if ticketed."
+      "Flight Ticket section is not open in this tab; click 'Flight Ticket' on LMIS if booked."
     );
   }
   return {
@@ -3108,19 +3152,12 @@ var authDiagnosticsPre = document.getElementById("auth-diagnostics-pre");
 var btnCopyDiagnostics = document.getElementById("btn-copy-diagnostics");
 var btnRetry = document.getElementById("btn-retry");
 var btnNextPage = document.getElementById("btn-next-page");
-var btnExtractDeparture = document.getElementById("btn-extract-departure");
 var departurePreviewCard = document.getElementById("departure-preview-card");
 var departureStatusPill = document.getElementById("departure-status-pill");
 var ticketStatusPill = document.getElementById("ticket-status-pill");
-var btnCloseDeparture = document.getElementById("btn-close-departure");
 var departureNotice = document.getElementById("departure-notice");
 var departureDetailsGrid = document.getElementById("departure-details-grid");
 var departureWarnings = document.getElementById("departure-warnings");
-var departureCopyRow = document.getElementById("departure-copy-row");
-var btnCopyDepartureJson = document.getElementById("btn-copy-departure-json");
-var departureCopyFeedback = document.getElementById("departure-copy-feedback");
-var departureJsonDetails = document.getElementById("departure-json-details");
-var departureJsonPre = document.getElementById("departure-json-pre");
 var statusCard = document.getElementById("status-card");
 var statusTitle = document.getElementById("status-title");
 var statusDetail = document.getElementById("status-detail");
@@ -3166,9 +3203,6 @@ var pendingReportText = "";
 var hasSavedCurrentExtraction = false;
 var lastSubmittedDepartureKey = "";
 var isSubmittingBackend = false;
-var isExtractingDeparture = false;
-var lastDepartureBundle = null;
-var lastDepartureJsonText = "";
 function showStatus(kind, title = "", detail = "") {
   if (kind === "hidden") {
     statusCard.style.display = "none";
@@ -3277,9 +3311,6 @@ function getFetchedCountDescription() {
 function updateActionButtonsState() {
   btnRetry.disabled = isSubmittingBackend;
   btnNextPage.disabled = isSubmittingBackend;
-  if (btnExtractDeparture) {
-    btnExtractDeparture.disabled = isExtractingDeparture;
-  }
 }
 function appendDetailGridRow(container, label, value) {
   const lbl = document.createElement("span");
@@ -3304,108 +3335,75 @@ function getDepartureCssSuffix(status) {
   if (status === "Ambiguous") return "ambiguous";
   return "pending";
 }
+function hideDepartureSummary() {
+  if (!departurePreviewCard) return;
+  departurePreviewCard.style.display = "none";
+  departureDetailsGrid.innerHTML = "";
+  departureWarnings.innerHTML = "";
+  departureNotice.textContent = "";
+  departureNotice.style.display = "none";
+}
 function renderDeparturePreview(scan, bundle, message) {
   if (!departurePreviewCard) return;
   if (!scan || !scan.isApplicantDetailPage || !bundle) {
-    lastDepartureBundle = null;
-    lastDepartureJsonText = "";
-    departurePreviewCard.style.display = "flex";
-    departureStatusPill.textContent = "Not detected";
-    departureStatusPill.className = "dep-status-pill dep-missing";
-    if (ticketStatusPill) {
-      ticketStatusPill.style.display = "none";
-    }
-    departureNotice.textContent = message || "Open an LMIS Applicant Detail page first, then click Extract departure information.";
-    departureDetailsGrid.innerHTML = "";
-    departureDetailsGrid.style.display = "none";
-    departureWarnings.innerHTML = "";
-    departureWarnings.style.display = "none";
-    departureCopyRow.style.display = "none";
-    departureJsonDetails.style.display = "none";
-    departureJsonPre.textContent = "";
+    hideDepartureSummary();
     return;
   }
-  lastDepartureBundle = bundle;
-  const { applicant, departure, ticket, warnings } = scan;
+  const { departure, ticket } = scan;
   departurePreviewCard.style.display = "flex";
   departureStatusPill.textContent = `Departure: ${scan.departure_status}`;
   departureStatusPill.className = `dep-status-pill dep-${getDepartureCssSuffix(scan.departure_status)}`;
   if (ticketStatusPill) {
-    ticketStatusPill.style.display = "inline-flex";
     if (bundle.ticket) {
+      ticketStatusPill.style.display = "inline-flex";
       ticketStatusPill.textContent = `Ticket: ${ticket.ticket_status}`;
       ticketStatusPill.className = ticket.ticket_status === "Ticketed" ? "dep-status-pill dep-ticketed" : "dep-status-pill dep-pending";
     } else {
-      ticketStatusPill.textContent = "Ticket: Not open";
-      ticketStatusPill.className = "dep-status-pill dep-pending";
+      ticketStatusPill.style.display = "none";
     }
   }
-  departureNotice.textContent = message || "Preview only \u2014 extracted locally and not sent to Travel Agency System.";
+  if (message) {
+    departureNotice.textContent = message;
+    departureNotice.style.display = "block";
+  } else {
+    departureNotice.textContent = "";
+    departureNotice.style.display = "none";
+  }
   departureDetailsGrid.innerHTML = "";
-  appendDetailGridRow(departureDetailsGrid, "Applicant", applicant.applicant_name || "Unavailable");
-  appendDetailGridRow(departureDetailsGrid, "Passport No", applicant.passport_number || "Not shown");
-  appendDetailGridRow(departureDetailsGrid, "Labor ID", applicant.labor_id || "Not shown");
-  if (applicant.unclassified_reference) {
-    appendDetailGridRow(departureDetailsGrid, "Profile Ref", applicant.unclassified_reference);
+  appendDetailGroupTitle(departureDetailsGrid, "Departure");
+  appendDetailGridRow(departureDetailsGrid, "Status", scan.departure_status);
+  if (departure.normalized_departure_status === "departed") {
+    if (departure.departure_date) {
+      appendDetailGridRow(departureDetailsGrid, "Date", departure.departure_date);
+    }
+    if (departure.departure_time) {
+      appendDetailGridRow(departureDetailsGrid, "Time", departure.departure_time);
+    }
   }
-  appendDetailGroupTitle(departureDetailsGrid, "Departure (Departed on milestone)");
-  appendDetailGridRow(departureDetailsGrid, "Departure Status", scan.departure_status);
-  appendDetailGridRow(
-    departureDetailsGrid,
-    "Departure Date",
-    departure.normalized_departure_status === "departed" && departure.departure_date ? departure.departure_date : "Unavailable"
-  );
-  appendDetailGridRow(
-    departureDetailsGrid,
-    "Departure Time",
-    departure.normalized_departure_status === "departed" && departure.departure_time ? departure.departure_time : "Unavailable"
-  );
-  appendDetailGroupTitle(departureDetailsGrid, "Ticket (Flight Tickets / Get Ticket)");
-  appendDetailGridRow(
-    departureDetailsGrid,
-    "Ticket Status",
-    bundle.ticket ? ticket.ticket_status : "Not visible on current tab"
-  );
-  appendDetailGridRow(departureDetailsGrid, "Ticket No", ticket.ticket_number || "Unavailable");
-  if (ticket.booking_reference && ticket.booking_reference !== ticket.ticket_number) {
-    appendDetailGridRow(departureDetailsGrid, "Booking Ref", ticket.booking_reference);
+  if (bundle.ticket) {
+    appendDetailGroupTitle(departureDetailsGrid, "Ticket");
+    appendDetailGridRow(departureDetailsGrid, "Ticket Status", ticket.ticket_status);
+    if (ticket.ticket_number) {
+      appendDetailGridRow(departureDetailsGrid, "Ticket No", ticket.ticket_number);
+    }
+    if (ticket.flight_number) {
+      appendDetailGridRow(departureDetailsGrid, "Flight No", ticket.flight_number);
+    }
+    const scheduledFlightDT = [ticket.flight_departure_date, ticket.flight_departure_time].filter(Boolean).join(" ");
+    if (scheduledFlightDT) {
+      appendDetailGridRow(departureDetailsGrid, "Flight Date", scheduledFlightDT);
+    }
   }
-  appendDetailGridRow(departureDetailsGrid, "PNR", ticket.pnr || "Unavailable");
-  appendDetailGridRow(
-    departureDetailsGrid,
-    "Flight No",
-    ticket.flight_number || (!bundle.ticketComplete ? "Missing (click Get Ticket)" : "Unavailable")
-  );
-  const scheduledFlightDT = [ticket.flight_departure_date, ticket.flight_departure_time].filter(Boolean).join(" ");
-  appendDetailGridRow(
-    departureDetailsGrid,
-    "Scheduled Flight",
-    scheduledFlightDT || (!bundle.ticketComplete ? "Missing (click Get Ticket)" : "Unavailable")
-  );
   departureDetailsGrid.style.display = "grid";
   departureWarnings.innerHTML = "";
-  if (warnings.length > 0) {
-    warnings.forEach((w) => {
-      const div = document.createElement("div");
-      div.textContent = w;
-      departureWarnings.appendChild(div);
-    });
+  if (bundle.ticket && !bundle.ticketComplete) {
+    const div = document.createElement("div");
+    div.textContent = "Open 'Get Ticket' on LMIS, then click Rescan to include the flight number and flight date.";
+    departureWarnings.appendChild(div);
     departureWarnings.style.display = "flex";
   } else {
     departureWarnings.style.display = "none";
   }
-  const previewJsonObject = !bundle.ticketComplete ? {
-    report: bundle.submittableRecords,
-    incomplete_ticket_held: bundle.ticket,
-    missing_ticket_fields: bundle.missingTicketFields
-  } : {
-    report: bundle.allRecords
-  };
-  lastDepartureJsonText = JSON.stringify(previewJsonObject, null, 2);
-  departureCopyFeedback.textContent = "";
-  departureCopyRow.style.display = "flex";
-  departureJsonDetails.style.display = "block";
-  departureJsonPre.textContent = lastDepartureJsonText;
 }
 async function scanDepartureAllFrames() {
   if (!activeTabId) return null;
@@ -3457,14 +3455,14 @@ async function syncDeparturePayloadToBackend(scan, bundle) {
         attempted: false,
         ok: false,
         incompleteTicketOnly: true,
-        summaryText: `Incomplete Ticketed record (missing ${bundle.missingTicketFields.join(", ")}). Click Get Ticket on LMIS, then click Rescan.`
+        summaryText: "Open 'Get Ticket' on LMIS, then click Rescan to include the flight number and flight date."
       };
     }
     return {
       attempted: false,
       ok: false,
       incompleteTicketOnly: false,
-      summaryText: `Departure status is ${scan.departure_status} \u2014 review locally before syncing.`
+      summaryText: `Departure status is ${scan.departure_status} \u2014 unable to sync automatically.`
     };
   }
   const dedupKey = JSON.stringify({
@@ -3476,7 +3474,7 @@ async function syncDeparturePayloadToBackend(scan, bundle) {
       attempted: false,
       ok: true,
       incompleteTicketOnly: !bundle.ticketComplete,
-      summaryText: !bundle.ticketComplete ? `Departure already synced (${scan.departure_status}); click Get Ticket on LMIS and Rescan to sync missing ${bundle.missingTicketFields.join(", ")}.` : "Already synced for current Departure & Ticket details."
+      summaryText: !bundle.ticketComplete ? `Departure already synced (${scan.departure_status}). Open 'Get Ticket' on LMIS, then click Rescan for flight details.` : "Already synced for current Departure & Ticket details."
     };
   }
   const depRes = await submitLmisDepartureImport({
@@ -3499,7 +3497,7 @@ async function syncDeparturePayloadToBackend(scan, bundle) {
   lastSubmittedDepartureKey = dedupKey;
   void notifyOpenAgencyTabsOfImport(authSession.agencyOrigin);
   const serverMsg = String(depRes.data.message || depRes.data.reason || "").trim();
-  const heldTicketNote = !bundle.ticketComplete ? `Ticket held (missing ${bundle.missingTicketFields.join(", ")}; click Get Ticket on LMIS then Rescan)` : "";
+  const heldTicketNote = !bundle.ticketComplete ? "Open 'Get Ticket' on LMIS and Rescan to sync flight number and flight date" : "";
   if (serverMsg) {
     return {
       attempted: true,
@@ -3515,91 +3513,8 @@ async function syncDeparturePayloadToBackend(scan, bundle) {
     attempted: true,
     ok: true,
     incompleteTicketOnly: !bundle.ticketComplete,
-    summaryText: parts.length > 0 ? `Synced (${parts.join(" \u2022 ")})` : "Saved to Travel Agency System."
+    summaryText: parts.length > 0 ? parts.join(" \u2022 ") : "Saved to Travel Agency System."
   };
-}
-async function handleExtractDepartureClick() {
-  if (isExtractingDeparture) return;
-  if (!activeTabId || !activeDomain) {
-    renderDeparturePreview(null, null, "Open an LMIS Applicant Detail tab first.");
-    return;
-  }
-  if (!domainAuthorized) {
-    renderDeparturePreview(
-      null,
-      null,
-      "Allow website access above first, then click Extract departure information."
-    );
-    return;
-  }
-  isExtractingDeparture = true;
-  updateActionButtonsState();
-  if (departurePreviewCard && departureNotice) {
-    departurePreviewCard.style.display = "flex";
-    departureStatusPill.textContent = "Scanning\u2026";
-    departureStatusPill.className = "dep-status-pill dep-pending";
-    if (ticketStatusPill) {
-      ticketStatusPill.style.display = "none";
-    }
-    departureNotice.textContent = "Inspecting LMIS Applicant Detail page\u2026";
-    departureDetailsGrid.style.display = "none";
-    departureWarnings.style.display = "none";
-    departureCopyRow.style.display = "none";
-    departureJsonDetails.style.display = "none";
-  }
-  try {
-    const scan = await scanDepartureAllFrames();
-    lastDepartureScan = scan;
-    if (!scan || !scan.isApplicantDetailPage) {
-      renderDeparturePreview(
-        null,
-        null,
-        "Current tab is not recognized as an LMIS Applicant Detail page."
-      );
-      return;
-    }
-    const bundle = buildSeparatedDepartureTicketRecords({ scan });
-    if (!bundle || bundle.allRecords.length === 0) {
-      renderDeparturePreview(
-        scan,
-        bundle,
-        "Could not prepare complete Departure or Ticket records from this page."
-      );
-      return;
-    }
-    renderDeparturePreview(
-      scan,
-      bundle,
-      authSession ? bundle.submittableRecords.length > 0 ? "Sending extracted Departure & Ticket details to Travel Agency System\u2026" : "Click Get Ticket on LMIS and Rescan before syncing Ticketed details." : "Sign in above to save automatically \u2014 Copy JSON is ready below."
-    );
-    if (!authSession) {
-      isAuthPanelOpen = true;
-      syncAuthPanelVisibility("sign_in_required");
-      return;
-    }
-    const syncOutcome = await syncDeparturePayloadToBackend(scan, bundle);
-    renderDeparturePreview(scan, bundle, syncOutcome.summaryText);
-    if (syncOutcome.ok && !syncOutcome.incompleteTicketOnly) {
-      showStatus("success", "Departure & Ticket synced", syncOutcome.summaryText);
-    } else if (syncOutcome.incompleteTicketOnly) {
-      showStatus(
-        "warning",
-        syncOutcome.ok ? "Departure synced \u2014 Ticket needs Get Ticket" : "Ticket needs Get Ticket",
-        syncOutcome.summaryText
-      );
-    } else if (syncOutcome.attempted) {
-      showStatus("error", "Departure & Ticket sync failed", syncOutcome.summaryText);
-    }
-  } catch {
-    renderDeparturePreview(
-      null,
-      null,
-      "Could not inspect this page for departure information. Reload the tab and try again."
-    );
-  } finally {
-    isExtractingDeparture = false;
-    updateActionButtonsState();
-  }
 }
 function buildCurrentContractsPackage() {
   if (activeMode === "contracts_table" && collectedRows.length > 0) {
@@ -3616,6 +3531,7 @@ function handleAutoFetchedContractsReady() {
   activeMode = "contracts_table";
   updateModeTabsUI();
   resetPendingBackendBatch();
+  hideDepartureSummary();
   let valid = 0;
   let incomplete = 0;
   collectedRows.forEach((r) => {
@@ -3637,6 +3553,12 @@ function handleAutoFetchedDetailReady(scan) {
   gridPickerSection.style.display = "none";
   columnMapperSection.style.display = "none";
   btnNextPage.style.display = "none";
+  if (lastDepartureScan?.isApplicantDetailPage) {
+    const bundle = buildSeparatedDepartureTicketRecords({ scan: lastDepartureScan });
+    renderDeparturePreview(lastDepartureScan, bundle);
+  } else {
+    hideDepartureSummary();
+  }
   const who = scan.applicant.fullName || scan.applicant.laborId || scan.applicant.passportNumber;
   const statusLabel = scan.issuedMilestoneState === "completed" ? "Issued" : "Pending";
   const parts = [
@@ -3657,6 +3579,7 @@ function handleAutoFetchedReportReady(reportScan) {
   gridPickerSection.style.display = "none";
   columnMapperSection.style.display = "none";
   btnNextPage.style.display = "none";
+  hideDepartureSummary();
   const rowCount = reportScan.hasReportTable ? reportScan.structuredRows.length : 1;
   const title = reportScan.hasReportTable ? rowCount === 1 ? "1 status report row fetched" : `${rowCount} status report rows fetched` : "Page status text fetched";
   showStatus("working", title, "Sending to Travel Agency System\u2026");
@@ -3762,6 +3685,7 @@ function populateMapperSelects(candidate) {
 async function applySelectedCandidate(candidate, appendMode = false) {
   currentCandidate = candidate;
   btnNextPage.style.display = "none";
+  hideDepartureSummary();
   populateMapperSelects(candidate);
   if (candidate.confidence === "high" && candidate.unresolvedRequiredFields.length === 0) {
     columnMapperSection.style.display = "none";
@@ -3772,6 +3696,8 @@ async function applySelectedCandidate(candidate, appendMode = false) {
     handleAutoFetchedContractsReady();
     return;
   }
+  activeMode = "contracts_table";
+  updateModeTabsUI();
   if (!appendMode) collectedRows = [];
   resetPendingBackendBatch();
   columnMapperSection.style.display = "flex";
@@ -3857,10 +3783,13 @@ async function runPageDetection(appendMode = false) {
     lastDepartureScan = departureScan;
     blockedFrameUrl = "";
     domainUnapprovedBox.style.display = "none";
-    const hasContractsTable = candidates.length > 0;
-    const hasStatusReportTable = Boolean(reportScan?.hasReportTable);
     const hasDetailPage = Boolean(detailScan?.isApplicantDetailPage);
-    const strongContractsTable = candidates.find(
+    const effectiveCandidates = hasDetailPage ? candidates.filter(
+      (c) => c.hasContractsContext && c.confidence === "high" && c.rowCount >= 2 && c.unresolvedRequiredFields.length === 0
+    ) : candidates;
+    const hasContractsTable = effectiveCandidates.length > 0;
+    const hasStatusReportTable = !hasDetailPage && Boolean(reportScan?.hasReportTable);
+    const strongContractsTable = effectiveCandidates.find(
       (c) => c.hasContractsContext && c.confidence !== "low"
     );
     const detectedModesCount = Number(hasContractsTable) + Number(hasStatusReportTable) + Number(hasDetailPage);
@@ -3868,24 +3797,30 @@ async function runPageDetection(appendMode = false) {
     if (btnModeTable) btnModeTable.style.display = hasContractsTable ? "inline-flex" : "none";
     if (btnModeReport) btnModeReport.style.display = hasStatusReportTable ? "inline-flex" : "none";
     if (btnModeDetail) btnModeDetail.style.display = hasDetailPage ? "inline-flex" : "none";
+    if (hasDetailPage && detailScan && !strongContractsTable) {
+      if (!appendMode) collectedRows = [];
+      lastScan = effectiveCandidates;
+      handleAutoFetchedDetailReady(detailScan);
+      return;
+    }
     if (hasStatusReportTable && !strongContractsTable && reportScan) {
       if (!appendMode) collectedRows = [];
-      lastScan = candidates;
+      lastScan = effectiveCandidates;
       handleAutoFetchedReportReady(reportScan);
       return;
     }
-    if (candidates.length > 0 && (strongContractsTable || !hasDetailPage && !hasStatusReportTable)) {
-      lastScan = candidates;
-      gridPickerSection.style.display = candidates.length > 1 ? "flex" : "none";
+    if (effectiveCandidates.length > 0 && (strongContractsTable || !hasDetailPage && !hasStatusReportTable)) {
+      lastScan = effectiveCandidates;
+      gridPickerSection.style.display = effectiveCandidates.length > 1 ? "flex" : "none";
       gridCandidateSelect.innerHTML = "";
-      candidates.forEach((cand) => {
+      effectiveCandidates.forEach((cand) => {
         const opt = document.createElement("option");
         opt.value = cand.candidateId;
         opt.textContent = `${cand.contextLabel} (${cand.rowCount} rows)`;
         gridCandidateSelect.appendChild(opt);
       });
       const previousId = appendMode ? currentCandidate?.candidateId : void 0;
-      const chosen = candidates.find((c) => c.candidateId === previousId) || candidates[0];
+      const chosen = effectiveCandidates.find((c) => c.candidateId === previousId) || effectiveCandidates[0];
       gridCandidateSelect.value = chosen.candidateId;
       await applySelectedCandidate(chosen, appendMode);
       return;
@@ -4044,15 +3979,13 @@ async function handleSaveToSystem() {
         const depSync = await syncDeparturePayloadToBackend(lastDepartureScan, bundle);
         if (depSync.ok && !depSync.incompleteTicketOnly) {
           departureNote = depSync.summaryText;
-          if (departurePreviewCard && departurePreviewCard.style.display !== "none") {
-            renderDeparturePreview(lastDepartureScan, bundle, depSync.summaryText);
-          }
+          renderDeparturePreview(lastDepartureScan, bundle);
         } else if (depSync.incompleteTicketOnly) {
           if (depSync.ok) {
             departureNote = depSync.summaryText;
           }
-          incompleteTicketMsg = !depSync.ok ? depSync.summaryText : `Missing ${bundle.missingTicketFields.join(", ")} \u2014 click Get Ticket on LMIS and Rescan.`;
-          renderDeparturePreview(lastDepartureScan, bundle, depSync.summaryText);
+          incompleteTicketMsg = !depSync.ok ? depSync.summaryText : "Open 'Get Ticket' on LMIS, then click Rescan to include the flight number and flight date.";
+          renderDeparturePreview(lastDepartureScan, bundle);
         } else if (depSync.attempted) {
           departureFailedMsg = depSync.summaryText;
           renderDeparturePreview(lastDepartureScan, bundle, depSync.summaryText);
@@ -4079,7 +4012,7 @@ async function handleSaveToSystem() {
       hasSavedCurrentExtraction = false;
       showStatus(
         "warning",
-        lmisCheckSaved ? "LMIS check saved \u2014 Ticket needs Get Ticket" : "Action needed for Ticket",
+        lmisCheckSaved ? "LMIS check saved \u2014 Open Get Ticket for flight details" : "Open Get Ticket for flight details",
         combinedDetails.join(" \u2022 ")
       );
       return;
@@ -4188,38 +4121,6 @@ btnAuthorizeDomain?.addEventListener("click", async () => {
 });
 btnRetry?.addEventListener("click", () => {
   void runPageDetection(false);
-});
-btnExtractDeparture?.addEventListener("click", () => {
-  void handleExtractDepartureClick();
-});
-btnCloseDeparture?.addEventListener("click", () => {
-  if (departurePreviewCard) departurePreviewCard.style.display = "none";
-});
-btnCopyDepartureJson?.addEventListener("click", async () => {
-  if (!lastDepartureJsonText && !lastDepartureBundle) return;
-  const serialized = lastDepartureJsonText || JSON.stringify({ report: lastDepartureBundle?.allRecords || [] }, null, 2);
-  try {
-    await navigator.clipboard.writeText(serialized);
-    departureCopyFeedback.textContent = "Copied JSON";
-  } catch {
-    const ta = document.createElement("textarea");
-    ta.value = serialized;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    try {
-      document.execCommand("copy");
-      departureCopyFeedback.textContent = "Copied JSON";
-    } catch {
-      departureCopyFeedback.textContent = "Copy failed";
-    } finally {
-      document.body.removeChild(ta);
-    }
-  }
-  setTimeout(() => {
-    if (departureCopyFeedback) departureCopyFeedback.textContent = "";
-  }, 1800);
 });
 btnNextPage?.addEventListener("click", async () => {
   if (!activeTabId || !domainAuthorized) return;

@@ -214,7 +214,13 @@ export function scanPageForContractsTables(
     const uniqueSnippets = Array.from(new Set(snippets.filter(Boolean)));
     const label = uniqueSnippets[0] || "Detected Table";
     const combined = `${uniqueSnippets.join(" ")} ${doc.location?.pathname || ""}`.toLowerCase();
-    const hasContractsContext = /\bcontracts?\b|\bemployment\s+requests?\b/.test(combined);
+    const isTicketOrDetailContext =
+      /\bfor this contract\b|\bflight tickets?\b|\bcontract information\b|\bemployment contract\b/.test(
+        combined
+      );
+    const hasContractsContext =
+      !isTicketOrDetailContext &&
+      /\bcontracts?\b|\bemployment\s+requests?\b/.test(combined);
 
     return { label, hasContractsContext };
   };
@@ -282,6 +288,30 @@ export function scanPageForContractsTables(
   const rawGrids: RawGrid[] = [];
   const seenElements = new Set<Element>();
 
+  const isTicketOrDialogTable = (tbl: Element, headers: string[]): boolean => {
+    if (
+      typeof tbl.closest === "function" &&
+      tbl.closest(
+        "[role='dialog'], [aria-modal='true'], [aria-label='Flight Ticket PDF Viewer'], [aria-label='Flight Ticket QR Code']"
+      )
+    ) {
+      return true;
+    }
+    const lowerHeaders = headers.map((h) => normalizeHeader(h));
+    if (
+      lowerHeaders.some(
+        (h) =>
+          h.includes("eticket") ||
+          h.includes("e ticket") ||
+          h.includes("frequent flyer") ||
+          h === "seats"
+      )
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   for (const table of Array.from(doc.querySelectorAll("table"))) {
     if (seenElements.has(table)) continue;
     seenElements.add(table);
@@ -320,7 +350,7 @@ export function scanPageForContractsTables(
       }
     }
 
-    if (headers.length >= 3 && rawRows.length > 0) {
+    if (headers.length >= 3 && rawRows.length > 0 && !isTicketOrDialogTable(table, headers)) {
       rawGrids.push({ el: table, structureType: "html_table", headers, rawRows });
     }
   }
