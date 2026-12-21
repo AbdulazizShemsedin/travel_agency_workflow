@@ -11,6 +11,7 @@
 
 import type { CollectedContractRow } from "./contractsDomScanner";
 import type { ApplicantDetailScanResult } from "./applicantDetailScanner";
+import type { DepartureExtractionPayload } from "./departureDetailScanner";
 import {
   ensureSessionCsrfToken,
   extractBackendErrorMessage,
@@ -167,6 +168,31 @@ export interface ReportImportResponse {
   rows: ReportImportRowResult[];
 }
 
+export interface DepartureImportResponse {
+  ok?: boolean;
+  result?: string;
+  message?: string | null;
+  reason?: string | null;
+  applicant?: string | null;
+  full_name?: string | null;
+  placement?: string | null;
+  placement_status?: string | null;
+  status?: string | null;
+  departure_status?: string | null;
+  ticket_status?: string | null;
+  ticket_number?: string | null;
+  flight_number?: string | null;
+  airline?: string | null;
+  flight_date?: string | null;
+  flight_time?: string | null;
+  departure_date?: string | null;
+  departure_time?: string | null;
+  departed_on?: string | null;
+  updated_fields?: string[];
+  warnings?: string[];
+  [key: string]: unknown;
+}
+
 export interface ApiCallResult<T> {
   ok: boolean;
   statusCode: number;
@@ -255,6 +281,7 @@ async function postAgencyRpc<T>(
   methodPath:
     | "agency_tracking.api.clearance.write"
     | "agency_tracking.api.clearance.read"
+    | "agency_tracking.api.placement.write"
     | "agency_tracking.api.applicant.read",
   op: string,
   body: Record<string, unknown>,
@@ -778,4 +805,48 @@ export async function submitLmisReportImport(params: {
     report: normalizedReport,
     ...(params.dryRun ? { dry_run: 1 } : {}),
   });
+}
+
+/**
+ * Directly invokes `placement.write?op=import_departure_report` with the exact
+ * single-applicant Departure / Flight Ticket payload expected by the backend.
+ * Resolves missing `passport_no` strictly via `labor_id` / unique normalized `full_name`
+ * when Passport No is hidden on the LMIS detail sidebar.
+ */
+export async function submitLmisDepartureImport(params: {
+  session: ExtensionAuthSession;
+  payload: DepartureExtractionPayload;
+}): Promise<ApiCallResult<DepartureImportResponse>> {
+  const { payload } = params;
+  const hasAnyId = Boolean(
+    String(payload.passport_no || "").trim() ||
+      String(payload.labor_id || "").trim() ||
+      String(payload.labor_name || "").trim()
+  );
+  if (!hasAnyId) {
+    return {
+      ok: false,
+      statusCode: 400,
+      message: "Applicant identifier (Passport No or Labor ID) is required.",
+    };
+  }
+
+  let bodyToSend: Record<string, unknown> = { ...payload };
+  if (!String(payload.passport_no || "").trim()) {
+    const resolved = await resolveMissingPassportsInReportRows(params.session, [bodyToSend]);
+    if (!resolved.ok) {
+      return resolved;
+    }
+    const firstResolved = resolved.rows[0];
+    if (firstResolved && typeof firstResolved === "object" && !Array.isArray(firstResolved)) {
+      bodyToSend = firstResolved as Record<string, unknown>;
+    }
+  }
+
+  return postAgencyRpc<DepartureImportResponse>(
+    params.session,
+    "agency_tracking.api.placement.write",
+    "import_departure_report",
+    bodyToSend
+  );
 }

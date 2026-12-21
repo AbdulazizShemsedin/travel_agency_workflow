@@ -204,6 +204,7 @@ export default function DashboardPage() {
     queryFn: fetchOperationsDashboardSnapshotV2,
     staleTime: 0,
     refetchOnWindowFocus: true,
+    refetchInterval: 30000,
   });
 
   const departure = snapshot?.departure ?? {

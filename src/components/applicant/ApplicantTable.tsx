@@ -354,6 +354,7 @@ export function ApplicantTable() {
     queryKey: ["applicants"],
     queryFn: () => listApplicantsV2(),
     enabled: Boolean(authUser),
+    refetchInterval: 30000,
   });
 
   // Join active-placement derived fields onto each applicant row.
@@ -365,6 +366,7 @@ export function ApplicantTable() {
     queryFn: () => listPlacementsV2(undefined, 500),
     enabled: Boolean(authUser),
     staleTime: 30000,
+    refetchInterval: 30000,
     retry: false,
   });
 
@@ -727,6 +729,16 @@ export function ApplicantTable() {
         ["contract_salary_currency", "contract_salary_currency"],
         ["kuwait_agency_name", "kuwait_agency_name"],
         ["kuwait_agency_license", "kuwait_agency_license"],
+        ["ticket_number", "ticket_number"],
+        ["ticket_status", "ticket_status"],
+        ["flight_number", "flight_number"],
+        ["flight_date", "flight_date"],
+        ["flight_time", "flight_time"],
+        ["departure_status", "departure_status"],
+        ["departure_date", "departure_date"],
+        ["departure_time", "departure_time"],
+        ["airline", "airline"],
+        ["departed_on", "departed_on"],
       ] as const;
       for (const [src, dst] of mergeKeys) {
         if ((plc as any)[src] && !(copy as any)[dst]) (copy as any)[dst] = (plc as any)[src];

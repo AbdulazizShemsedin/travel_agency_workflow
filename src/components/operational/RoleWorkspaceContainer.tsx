@@ -194,6 +194,8 @@ export function RoleWorkspaceContainer() {
     queryFn: () => fetchOperationalWorkspaceDataV2(streamType, corridorFilter),
     enabled: isOperationalTab && isTabAllowed,
     staleTime: 0,
+    refetchOnWindowFocus: true,
+    refetchInterval: 30000,
   });
 
   React.useEffect(() => {

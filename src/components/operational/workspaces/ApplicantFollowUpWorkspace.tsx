@@ -541,9 +541,21 @@ export function ApplicantFollowUpWorkspace({
 
       // Ticket direct fields
       syncStr(currentRow.ticketNumber || (currentRow.plc as any)?.ticket_number, ticketNumberVal, setTicketNumberVal);
-      syncDate(currentRow.flightDate || (currentRow.plc as any)?.flight_date, flightDateVal, setFlightDateVal);
-      syncStr(currentRow.flightTime || (currentRow.plc as any)?.flight_time, flightTimeVal, setFlightTimeVal);
-      syncStr((currentRow.plc as any)?.airline, airlineVal, setAirlineVal);
+      syncDate(
+        currentRow.flightDate ||
+          (currentRow.plc as any)?.flight_date ||
+          (currentRow.plc as any)?.departure_date,
+        flightDateVal,
+        setFlightDateVal
+      );
+      syncStr(
+        currentRow.flightTime ||
+          (currentRow.plc as any)?.flight_time ||
+          (currentRow.plc as any)?.departure_time,
+        flightTimeVal,
+        setFlightTimeVal
+      );
+      syncStr(currentRow.airline || (currentRow.plc as any)?.airline, airlineVal, setAirlineVal);
     }
   }, [currentRow]);
 
@@ -4261,6 +4273,25 @@ export function ApplicantFollowUpWorkspace({
                           </div>
                         )}
                       </div>
+
+                      {Boolean(
+                        currentRow.flightNumber ||
+                          (currentRow.plc as any)?.flight_number ||
+                          (currentRow.ticket as any)?.flight_number
+                      ) && (
+                        <div className="space-y-0.5">
+                          <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                            Flight Number
+                          </Label>
+                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between font-mono font-bold text-slate-800 dark:text-zinc-200">
+                            <span className="truncate">
+                              {currentRow.flightNumber ||
+                                (currentRow.plc as any)?.flight_number ||
+                                (currentRow.ticket as any)?.flight_number}
+                            </span>
+                          </div>
+                        </div>
+                      )}
 
                       {/* Field 4: Medical 2 Result */}
                       {showsMedical2(

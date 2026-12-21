@@ -53,7 +53,13 @@ export interface V2PlacementRecord {
   medical_2_examination_date?: string;
   medical_2_date?: string;
   ticket_number?: string;
+  ticket_status?: string;
+  flight_number?: string;
   flight_date?: string;
+  flight_time?: string;
+  departure_status?: string;
+  departure_date?: string;
+  departure_time?: string;
   airline?: string;
   pnr_code?: string;
   ticket_cost?: number;

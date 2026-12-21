@@ -126,6 +126,16 @@ async function withFollowUpPlacementDetails(placements: V2PlacementRecord[]): Pr
             ...(full.contract_signed_date ? { contract_signed_date: full.contract_signed_date } : {}),
             ...(full.musaned_created_on ? { musaned_created_on: full.musaned_created_on } : {}),
             ...(full.musaned ? { musaned: full.musaned } : {}),
+            ...(full.ticket_number ? { ticket_number: full.ticket_number } : {}),
+            ...(full.ticket_status ? { ticket_status: full.ticket_status } : {}),
+            ...(full.flight_number ? { flight_number: full.flight_number } : {}),
+            ...(full.flight_date ? { flight_date: full.flight_date } : {}),
+            ...(full.flight_time ? { flight_time: full.flight_time } : {}),
+            ...(full.airline ? { airline: full.airline } : {}),
+            ...(full.departure_status ? { departure_status: full.departure_status } : {}),
+            ...(full.departure_date ? { departure_date: full.departure_date } : {}),
+            ...(full.departure_time ? { departure_time: full.departure_time } : {}),
+            ...(full.departed_on ? { departed_on: full.departed_on } : {}),
           };
         }
       })
@@ -615,10 +625,16 @@ export async function fetchOperationalWorkspaceDataV2(
       const embassyStatus =
         embassyStep?.status ||
         (plc?.status === "Stamped" ? "Approved" : "Pending");
+      const rawTicketStatus = String((plc as any)?.ticket_status || "").trim();
+      const rawTicketNo = String(plc?.ticket_number || "").trim();
+      const hasTicketNo = Boolean(rawTicketNo && rawTicketNo.toUpperCase() !== "TKT-PENDING");
       const ticketStatus =
-        plc?.status === "Ticketed" || plc?.status === "Departed"
+        plc?.status === "Ticketed" ||
+        plc?.status === "Departed" ||
+        rawTicketStatus.toLowerCase() === "ticketed" ||
+        hasTicketNo
           ? "Booked"
-          : "Pending";
+          : rawTicketStatus || "Pending";
       const ticketNumber = plc?.ticket_number || "—";
 
       const policeAsharaStatus =
@@ -777,7 +793,11 @@ export async function fetchOperationalWorkspaceDataV2(
             ? "Departed"
             : (plc as any)?.departure_status ||
               (applicant as any)?.departure_status ||
-              (plc?.status === "Ticketed" ? "Ticketed" : ticketStatus || "—"),
+              (plc?.status === "Ticketed" ||
+              rawTicketStatus.toLowerCase() === "ticketed" ||
+              hasTicketNo
+                ? "Ticketed"
+                : ticketStatus || "—"),
         lmisStatus,
         lmisRejectionReasons:
           typeof lmisRejectionReasons === "string"
@@ -797,11 +817,19 @@ export async function fetchOperationalWorkspaceDataV2(
           : "",
         ticketStatus,
         ticketNumber,
-        flightDate: plc?.flight_date ? plc.flight_date.split(" ")[0] : "",
+        flightNumber: String((plc as any)?.flight_number || "").trim(),
+        airline: String((plc as any)?.airline || "").trim(),
+        flightDate: (() => {
+          const raw = String(plc?.flight_date || (plc as any)?.departure_date || "").trim();
+          return raw ? raw.split(" ")[0] : "";
+        })(),
         flightTime:
-          (plc as any)?.flight_time ||
-          (plc?.flight_date?.includes(" ") ? plc.flight_date.split(" ")[1] : "") ||
-          "",
+          String(
+            (plc as any)?.flight_time ||
+              (plc as any)?.departure_time ||
+              (plc?.flight_date?.includes(" ") ? plc.flight_date.split(" ")[1] : "") ||
+              ""
+          ).trim(),
         visaDeadline:
           (plc as any)?.visa_expiry_date ||
           (plc as any)?.visa_deadline ||
@@ -852,14 +880,30 @@ export async function fetchOperationalWorkspaceDataV2(
         ticket: plc
           ? ({
               ticket_number: plc.ticket_number || "",
-              flight_date: plc.flight_date ? plc.flight_date.split(" ")[0] : "",
-              flight_time:
+              ticket_status: (plc as any)?.ticket_status || ticketStatus,
+              flight_number: (plc as any)?.flight_number || "",
+              airline: (plc as any)?.airline || "",
+              flight_date: (() => {
+                const raw = String(plc.flight_date || (plc as any)?.departure_date || "").trim();
+                return raw ? raw.split(" ")[0] : "";
+              })(),
+              flight_time: String(
                 (plc as any)?.flight_time ||
-                (plc.flight_date?.includes(" ") ? plc.flight_date.split(" ")[1] : "") ||
-                "",
+                  (plc as any)?.departure_time ||
+                  (plc.flight_date?.includes(" ") ? plc.flight_date.split(" ")[1] : "") ||
+                  ""
+              ).trim(),
             } as any)
           : undefined,
-        departure: plc?.departed_on ? ({ departed_on: plc.departed_on } as any) : undefined,
+        departure:
+          plc?.departed_on || (plc as any)?.departure_status || (plc as any)?.departure_date
+            ? ({
+                departed_on: plc?.departed_on,
+                departure_status: (plc as any)?.departure_status,
+                departure_date: (plc as any)?.departure_date,
+                departure_time: (plc as any)?.departure_time,
+              } as any)
+            : undefined,
 
         // V2 Context
         placementId: plc?.name,

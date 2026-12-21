@@ -30,6 +30,9 @@ export default function ApplicantFollowUpPage({
     queryKey: ["operational_workspace_v2", "follow_up", decodedId],
     queryFn: () => fetchOperationalWorkspaceDataV2("follow_up", "All", decodedId),
     enabled: !!decodedId,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    refetchInterval: 30000,
   });
 
   // 2. Fetch Employees for assignment dropdowns

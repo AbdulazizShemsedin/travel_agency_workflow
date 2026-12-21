@@ -28,6 +28,9 @@ const LMIS_REFRESH_QUERY_KEYS = [
   "placement_clearance_steps",
   "applicants-placement-join",
   "v2_lmis_checks",
+  "operations_dashboard_snapshot",
+  "v2_departures",
+  "dashboard_lmis_issued_all",
   "v2_live_alerts",
   "v2_sent_notifications",
 ] as const;
