@@ -1004,6 +1004,7 @@ const UPDATED_RESULT_TOKENS = new Set([
 
 const UNCHANGED_RESULT_TOKENS = new Set([
   "unchanged",
+  "not_departed",
   "already_changed",
   "already_recorded",
   "already_departed",
@@ -1294,6 +1295,7 @@ export function evaluateDepartureImportResponse(
     );
     const unchangedCount = Number(
       summary.unchanged ??
+        summary.not_departed ??
         summary.already_changed ??
         summary.already_recorded ??
         summary.already_departed ??
@@ -1435,13 +1437,96 @@ export function evaluateDepartureImportResponse(
   };
 }
 
+function isTicketReportRow(row: Record<string, unknown>): boolean {
+  return Boolean(
+    String(row.ticket_status || "").trim() ||
+      String(row.status || "")
+        .trim()
+        .toLowerCase() === "ticketed"
+  );
+}
+
+function mergeGroupOutcomeValues(
+  a: DepartureGroupOutcome,
+  b: DepartureGroupOutcome
+): DepartureGroupOutcome {
+  if (a === "failed" || b === "failed") return "failed";
+  if (a === "updated" || b === "updated") return "updated";
+  if (a === "unchanged" || b === "unchanged") return "unchanged";
+  return "none";
+}
+
+function mergeWaveEvaluations(
+  evaluations: DepartureImportEvaluation[],
+  wantedDeparture: boolean,
+  wantedTicket: boolean
+): DepartureImportEvaluation {
+  if (evaluations.length === 1) {
+    return evaluations[0];
+  }
+
+  let departureOutcome: DepartureGroupOutcome = "none";
+  let ticketOutcome: DepartureGroupOutcome = "none";
+  const departureReasons: string[] = [];
+  const ticketReasons: string[] = [];
+  const errorMessages: string[] = [];
+  const successParts: string[] = [];
+  let updatedCount = 0;
+  let unchangedCount = 0;
+  let failedCount = 0;
+  let isDryRun = false;
+
+  for (const ev of evaluations) {
+    departureOutcome = mergeGroupOutcomeValues(departureOutcome, ev.departureOutcome);
+    ticketOutcome = mergeGroupOutcomeValues(ticketOutcome, ev.ticketOutcome);
+    if (ev.departureReason) departureReasons.push(ev.departureReason);
+    if (ev.ticketReason) ticketReasons.push(ev.ticketReason);
+    if (ev.errorMessage) errorMessages.push(ev.errorMessage);
+    if (ev.successSummaryText) successParts.push(ev.successSummaryText);
+    updatedCount += ev.updatedCount;
+    unchangedCount += ev.unchangedCount;
+    failedCount += ev.failedCount;
+    if (ev.isDryRun) isDryRun = true;
+  }
+
+  if (wantedDeparture && departureOutcome === "none") departureOutcome = "failed";
+  if (wantedTicket && ticketOutcome === "none") ticketOutcome = "failed";
+
+  const persisted = updatedCount + unchangedCount > 0;
+  const allSucceeded =
+    persisted &&
+    failedCount === 0 &&
+    (!wantedDeparture || departureOutcome === "updated" || departureOutcome === "unchanged") &&
+    (!wantedTicket || ticketOutcome === "updated" || ticketOutcome === "unchanged");
+  const partialFailure = persisted && !allSucceeded;
+
+  return {
+    persisted,
+    allSucceeded,
+    partialFailure,
+    isDryRun,
+    departureOutcome,
+    ...(departureReasons[0] ? { departureReason: departureReasons.join(" • ") } : {}),
+    ticketOutcome,
+    ...(ticketReasons[0] ? { ticketReason: ticketReasons.join(" • ") } : {}),
+    updatedCount,
+    unchangedCount,
+    failedCount,
+    ...(errorMessages.length > 0 ? { errorMessage: errorMessages.join(" • ") } : {}),
+    successSummaryText: successParts.join(" • "),
+  };
+}
+
 /**
  * Directly invokes `placement.write?op=import_departure_report` with `{ report: [...] }`
  * containing strictly separated Departure and/or Flight Ticket records matching the
- * backend schemas. Resolves missing `passport_no` strictly via `labor_id` / unique
- * normalized `full_name` when Passport No is hidden on the LMIS detail sidebar, and
- * rejects name-only requests if `passport_no` still cannot be established.
- * Evaluates backend response semantics strictly so HTTP 200 non-updates never report fake success.
+ * backend schemas.
+ *
+ * Splits distinct record types (`ticket` wave first, `departure` wave second) into
+ * independent `report` requests so the backend's per-batch duplicate-passport check
+ * never collides a worker's Departure row against their own Ticket row, while still
+ * keeping genuine same-type duplicates together for validation and handling multi-applicant
+ * batches cleanly.
  */
 export async function submitLmisDepartureImport(params: {
   session: ExtensionAuthSession;
@@ -1504,25 +1589,66 @@ export async function submitLmisDepartureImport(params: {
     };
   }
 
-  const rpcRes = await postAgencyRpc<DepartureImportResponse>(
-    params.session,
-    "agency_tracking.api.placement.write",
-    "import_departure_report",
-    {
-      report: reportRows,
-    }
-  );
+  const ticketWave = reportRows.filter((r) => isTicketReportRow(r));
+  const departureWave = reportRows.filter((r) => !isTicketReportRow(r));
+  const waves: Array<{ kind: "ticket" | "departure"; rows: Record<string, unknown>[] }> = [];
+  if (ticketWave.length > 0) waves.push({ kind: "ticket", rows: ticketWave });
+  if (departureWave.length > 0) waves.push({ kind: "departure", rows: departureWave });
 
-  if (!rpcRes.ok) {
-    return rpcRes;
+  const waveEvaluations: DepartureImportEvaluation[] = [];
+  let lastSuccessData: DepartureImportResponse | undefined;
+  let lastStatusCode = 200;
+
+  for (const wave of waves) {
+    const rpcRes = await postAgencyRpc<DepartureImportResponse>(
+      params.session,
+      "agency_tracking.api.placement.write",
+      "import_departure_report",
+      {
+        report: wave.rows,
+      }
+    );
+    lastStatusCode = rpcRes.statusCode;
+
+    if (!rpcRes.ok) {
+      // Auth failure aborts immediately without reporting partial save
+      if (rpcRes.statusCode === 401 || rpcRes.statusCode === 403 || rpcRes.statusCode === 0) {
+        return rpcRes;
+      }
+      waveEvaluations.push({
+        persisted: false,
+        allSucceeded: false,
+        partialFailure: false,
+        isDryRun: false,
+        departureOutcome: wave.kind === "departure" ? "failed" : "none",
+        ...(wave.kind === "departure" ? { departureReason: rpcRes.message } : {}),
+        ticketOutcome: wave.kind === "ticket" ? "failed" : "none",
+        ...(wave.kind === "ticket" ? { ticketReason: rpcRes.message } : {}),
+        updatedCount: 0,
+        unchangedCount: 0,
+        failedCount: wave.rows.length,
+        errorMessage: rpcRes.message,
+        successSummaryText: "",
+      });
+      continue;
+    }
+
+    lastSuccessData = rpcRes.data;
+    const ev = evaluateDepartureImportResponse(rpcRes.data, wave.rows);
+    waveEvaluations.push(ev);
   }
 
-  const evaluation = evaluateDepartureImportResponse(rpcRes.data, reportRows);
+  const evaluation = mergeWaveEvaluations(
+    waveEvaluations,
+    departureWave.length > 0,
+    ticketWave.length > 0
+  );
+
   if (!evaluation.persisted) {
     return {
       ok: false,
-      statusCode: rpcRes.statusCode,
-      data: rpcRes.data,
+      statusCode: lastStatusCode,
+      data: lastSuccessData,
       evaluation,
       message:
         evaluation.errorMessage ||
@@ -1532,8 +1658,8 @@ export async function submitLmisDepartureImport(params: {
 
   return {
     ok: true,
-    statusCode: rpcRes.statusCode,
-    data: rpcRes.data,
+    statusCode: lastStatusCode,
+    data: lastSuccessData,
     evaluation,
     message: evaluation.partialFailure
       ? evaluation.errorMessage || "Partial sync failure."

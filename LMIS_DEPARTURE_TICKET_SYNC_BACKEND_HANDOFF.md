@@ -8,17 +8,19 @@
 
 ## 1. Exact Error Observed & What Was Verified Live
 
-### Live Routing & Response Findings
-1. **Extension -> Vercel Proxy -> Railway Backend Routing Confirmed:**
-   - Probing `POST https://travel-agency-workflow-c9cp.vercel.app/api/method/agency_tracking.api.placement.write?op=__probe__` returned HTTP `417 ValidationError` from Frappe listing `import_departure_report` among valid `placement.write` operations.
-   - `https://agency-internal-production.up.railway.app/v1/me` returned `404` (`text/plain`), confirming Railway serves Frappe `/api/method/*` directly without `/v1` interception.
-   - Vercel `src/app/api/method/[...slug]/route.ts` forwards cookies, `X-Frappe-CSRF-Token`, URL `?op=import_departure_report`, and body `{ report: [...] }` directly to Railway.
-2. **Initial Bug Fixed Earlier (`417 report is required`):**
-   - Initially the extension sent a flat single object without a `report` wrapper, causing Frappe to return `"report is required: The LMIS page as JSON rows or as copied text."`
-3. **Why Applicant Records Remained Unchanged Even After HTTP 200 ("Saved to Travel Agency System"):**
-   - The extension previously treated any HTTP `200` response lacking a top-level string `message` as full database persistence and rendered local extracted data (`Departure: Pending • Ticket: Ticketed (...)`) without checking `ok === false`, `dry_run`, `summary`, or per-row `rows[].result` (`not_found`, `invalid`, `skipped`, `needs_attention`, `ambiguous`, `conflict`).
-   - Additionally, when `Show Passport No` was unchecked on LMIS (`passport_no` omitted), `resolveMissingPassportsInReportRows()` previously trusted `labor_id` alone without checking whether `labor_name` belonged to a completely different applicant (e.g. demo default `EF10573645` while the displayed worker is `BUSSER FOZIYA AMAN`).
-   - **Current Backend Gap (Unauthenticated 403 prevents live DB inspection):** `import_departure_report` is still undocumented in `src/Assets/new swagger.json` and `FRONTEND_NOTES`, and unauthenticated calls to `import_departure_report` and `api_docs.get_swagger_spec` return `HTTP 403 PermissionError`. The backend must ensure `placement.write?op=import_departure_report` parses BOTH Departure rows and Ticket rows inside `{ "report": [...] }` and returns explicit `summary` + `rows` (`result: "updated" | "unchanged" | "not_found" | ...`, `reason`, `updated_fields`).
+### Live Failure Traced Across Chrome Extension -> Vercel -> Railway Frappe Backend
+1. **Verified Request Routing:**
+   - Extension calls `POST https://travel-agency-workflow-c9cp.vercel.app/api/method/agency_tracking.api.placement.write?op=import_departure_report`, proxied transparently to `https://agency-internal-production.up.railway.app/api/method/agency_tracking.api.placement.write?op=import_departure_report`.
+2. **Exact Backend Duplicate Passport Collision Observed:**
+   - When the extension sent both Departure and Ticket rows for the same applicant in one batch (`report: [departurePendingRow, ticketedRow]`):
+     - **Line 1** (`status: "Pending"`) returned `result: "not_departed"`, `reason: "Not departed yet. Nothing was changed."`
+     - **Line 2** (`status: "Ticketed", ticket_status: "Ticketed", ...`) was rejected before processing with:
+       `result: "needs_attention"`, `reason: "The same passport is on line 1: this row was skipped."`
+   - **Root Cause:** The backend's `import_departure_report` deduplicates rows per batch solely by `passport_no`, so placing an applicant's Departure row on line 1 blocks their own Ticket row on line 2.
+3. **Mitigation Implemented in Extension + Required Backend Fix:**
+   - The extension now separates Ticket rows (Wave 1) and Departure rows (Wave 2) into independent sequential `import_departure_report` calls so a worker's Departure and Ticket rows never collide on `line 1` vs `line 2` within one batch, while genuine duplicate rows of the *same* record type & passport stay together and still trigger duplicate validation.
+   - **Required Backend Python Change (Option B — Composite Dedup Key):** Update `import_departure_report`'s batch deduplication in Python so a single `{ "report": [...] }` batch allows one `departure` record AND one `ticket` record for the same applicant (`seen_keys.add((norm_passport, record_type))`), rejecting only true duplicates of the same `(norm_passport, record_type)`.
+   - **Current Verification Boundary:** Unauthenticated probes return `HTTP 403 PermissionError`, so authenticated end-to-end DB persistence of separated `Ticketed` + `Pending`/`Departed` records still requires verification against Railway once deployed/tested with staff credentials.
 
 ---
 
@@ -82,16 +84,11 @@ The extension keeps **Departure** (from the vertical Process Timeline `Departed 
 
 - **Existing Deployed Endpoint Verified via `__probe__`:**
   `POST /api/method/agency_tracking.api.placement.write?op=import_departure_report`
-- **Current Envelope Sent by Extension (updated):**
+- **Current Sequential Envelopes Sent by Extension (Ticket wave first, Departure wave second):**
+  1) Ticket wave (runs first so Ticketed saves before any departure transition and never collides with line 1 Departure Pending):
   ```json
   {
     "report": [
-      {
-        "passport_no": "EQ7788990",
-        "labor_name": "HAREGEWOYIN KEFELEGH ASFAWU",
-        "labor_id": "EF10573645",
-        "status": "Pending"
-      },
       {
         "passport_no": "EQ7788990",
         "labor_name": "HAREGEWOYIN KEFELEGH ASFAWU",
@@ -100,19 +97,37 @@ The extension keeps **Departure** (from the vertical Process Timeline `Departed 
         "ticket_status": "Ticketed",
         "ticket_number": "0715282907000",
         "flight_number": "ET402",
-        "departure_date": "2026-07-20",
+        "departure_date": "2026-12-26",
         "departure_time": "21:55"
       }
     ]
   }
   ```
-- **Proposed Confirmation / Clarifications Needed from Backend:**
-  1. Confirm whether `placement.write?op=import_departure_report` accepts **both** Departure records (`status: "Pending" | "Departed"`, without `ticket_status`) and Ticket records (`ticket_status: "Ticketed" | "Pending"`) in `report: [...]`, OR whether the backend expects two separate endpoints/envelopes (e.g., `op=import_departure_report` + proposed `op=import_ticket_report`, or `{ departure: ..., ticket: ... }`).
-  2. Never conflate the two `status` meanings:
-     - When `ticket_status === "Ticketed"` and Departure is `Pending`, `departure_status` **must remain `Pending`** (must **not** mark the placement `Departed`).
-     - A Ticket record with `status: "Pending", ticket_status: "Pending"` must **not** overwrite a previously confirmed `Departed` departure milestone.
-  3. Confirm whether optional `dry_run: 1` is supported on `import_departure_report` for preview-before-commit.
-  4. Never route Departure or Ticket records through `clearance.write?op=import_lmis_report` or `clearance.write?op=import_lmis_contracts`.
+  2) Departure wave (runs second; `status: "Pending"` returns `not_departed: "Not departed yet. Nothing was changed."`):
+  ```json
+  {
+    "report": [
+      {
+        "passport_no": "EQ7788990",
+        "labor_name": "HAREGEWOYIN KEFELEGH ASFAWU",
+        "labor_id": "EF10573645",
+        "status": "Pending"
+      }
+    ]
+  }
+  ```
+- **Required Backend Python Rules & Validation Updates:**
+  1. Key per-batch duplicate passport checks by **`(norm_passport, record_type)`** (where `record_type = "ticket"` if `ticket_status` or `status == "Ticketed"`, else `"departure"`) instead of `norm_passport` alone, rejecting only true duplicate `(norm_passport, record_type)` pairs while allowing one Departure record and one Ticket record for the same applicant in the same batch too.
+  2. Preserve all 8 invariants:
+     - `Ticketed` must never imply `Departed` (leave `departure_status` / `departed_on` unchanged).
+     - `Pending` departure must never overwrite an existing `Departed` status.
+     - `Ticketed` record updates ticket fields independently of whether `Departed on` is `Pending` or `Departed`.
+     - Missing / `Pending` ticket must never erase an already-recorded `ticket_number`, `flight_number`, `flight_date`, or `flight_time`.
+     - Reject conflicting `passport_no` / `labor_id` / `labor_name` belonging to different applicants.
+     - Validate `labor_id`, `labor_name`, and normalized `passport_no` consistently.
+     - Repeated identical imports must be idempotent (`unchanged` / `already_recorded` / `not_departed`).
+     - Partial batch failures must return accurate per-row results (`summary` + `rows`) and never claim complete success.
+  3. Never route Departure or Ticket records through `clearance.write?op=import_lmis_report` or `clearance.write?op=import_lmis_contracts`.
 
 ---
 

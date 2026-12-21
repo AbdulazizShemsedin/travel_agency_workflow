@@ -3148,6 +3148,7 @@ var UPDATED_RESULT_TOKENS = /* @__PURE__ */ new Set([
 ]);
 var UNCHANGED_RESULT_TOKENS = /* @__PURE__ */ new Set([
   "unchanged",
+  "not_departed",
   "already_changed",
   "already_recorded",
   "already_departed",
@@ -3342,7 +3343,7 @@ function evaluateDepartureImportResponse(data, submittedRecords = []) {
       summary.updated ?? summary.changed ?? summary.saved ?? summary.recorded ?? summary.persisted ?? 0
     );
     const unchangedCount = Number(
-      summary.unchanged ?? summary.already_changed ?? summary.already_recorded ?? summary.already_departed ?? summary.already_ticketed ?? summary.already_issued ?? 0
+      summary.unchanged ?? summary.not_departed ?? summary.already_changed ?? summary.already_recorded ?? summary.already_departed ?? summary.already_ticketed ?? summary.already_issued ?? 0
     );
     const failedCount = Number(summary.not_found ?? 0) + Number(summary.ambiguous ?? 0) + Number(summary.conflict ?? 0) + Number(summary.labor_id_conflict ?? 0) + Number(summary.needs_attention ?? 0) + Number(summary.needs_review ?? 0) + Number(summary.invalid ?? 0) + Number(summary.failed ?? 0) + Number(summary.rejected ?? 0) + Number(summary.blocked ?? 0) + Number(summary.skipped ?? 0);
     const successCount = updatedCount + unchangedCount;
@@ -3421,6 +3422,64 @@ function evaluateDepartureImportResponse(data, submittedRecords = []) {
     successSummaryText: serverMsg || flatParts.join(" \u2022 ") || "Saved to Travel Agency System."
   };
 }
+function isTicketReportRow(row) {
+  return Boolean(
+    String(row.ticket_status || "").trim() || String(row.status || "").trim().toLowerCase() === "ticketed"
+  );
+}
+function mergeGroupOutcomeValues(a, b) {
+  if (a === "failed" || b === "failed") return "failed";
+  if (a === "updated" || b === "updated") return "updated";
+  if (a === "unchanged" || b === "unchanged") return "unchanged";
+  return "none";
+}
+function mergeWaveEvaluations(evaluations, wantedDeparture, wantedTicket) {
+  if (evaluations.length === 1) {
+    return evaluations[0];
+  }
+  let departureOutcome = "none";
+  let ticketOutcome = "none";
+  const departureReasons = [];
+  const ticketReasons = [];
+  const errorMessages = [];
+  const successParts = [];
+  let updatedCount = 0;
+  let unchangedCount = 0;
+  let failedCount = 0;
+  let isDryRun = false;
+  for (const ev of evaluations) {
+    departureOutcome = mergeGroupOutcomeValues(departureOutcome, ev.departureOutcome);
+    ticketOutcome = mergeGroupOutcomeValues(ticketOutcome, ev.ticketOutcome);
+    if (ev.departureReason) departureReasons.push(ev.departureReason);
+    if (ev.ticketReason) ticketReasons.push(ev.ticketReason);
+    if (ev.errorMessage) errorMessages.push(ev.errorMessage);
+    if (ev.successSummaryText) successParts.push(ev.successSummaryText);
+    updatedCount += ev.updatedCount;
+    unchangedCount += ev.unchangedCount;
+    failedCount += ev.failedCount;
+    if (ev.isDryRun) isDryRun = true;
+  }
+  if (wantedDeparture && departureOutcome === "none") departureOutcome = "failed";
+  if (wantedTicket && ticketOutcome === "none") ticketOutcome = "failed";
+  const persisted = updatedCount + unchangedCount > 0;
+  const allSucceeded = persisted && failedCount === 0 && (!wantedDeparture || departureOutcome === "updated" || departureOutcome === "unchanged") && (!wantedTicket || ticketOutcome === "updated" || ticketOutcome === "unchanged");
+  const partialFailure = persisted && !allSucceeded;
+  return {
+    persisted,
+    allSucceeded,
+    partialFailure,
+    isDryRun,
+    departureOutcome,
+    ...departureReasons[0] ? { departureReason: departureReasons.join(" \u2022 ") } : {},
+    ticketOutcome,
+    ...ticketReasons[0] ? { ticketReason: ticketReasons.join(" \u2022 ") } : {},
+    updatedCount,
+    unchangedCount,
+    failedCount,
+    ...errorMessages.length > 0 ? { errorMessage: errorMessages.join(" \u2022 ") } : {},
+    successSummaryText: successParts.join(" \u2022 ")
+  };
+}
 async function submitLmisDepartureImport(params) {
   const inputRecords = Array.isArray(params.records) && params.records.length > 0 ? params.records : params.payload ? [params.payload] : [];
   if (inputRecords.length === 0) {
@@ -3463,31 +3522,67 @@ async function submitLmisDepartureImport(params) {
       message: "Passport No is required to match this applicant safely; enable Show Passport No on LMIS or verify Labor ID in the Travel Agency System."
     };
   }
-  const rpcRes = await postAgencyRpc(
-    params.session,
-    "agency_tracking.api.placement.write",
-    "import_departure_report",
-    {
-      report: reportRows
+  const ticketWave = reportRows.filter((r) => isTicketReportRow(r));
+  const departureWave = reportRows.filter((r) => !isTicketReportRow(r));
+  const waves = [];
+  if (ticketWave.length > 0) waves.push({ kind: "ticket", rows: ticketWave });
+  if (departureWave.length > 0) waves.push({ kind: "departure", rows: departureWave });
+  const waveEvaluations = [];
+  let lastSuccessData;
+  let lastStatusCode = 200;
+  for (const wave of waves) {
+    const rpcRes = await postAgencyRpc(
+      params.session,
+      "agency_tracking.api.placement.write",
+      "import_departure_report",
+      {
+        report: wave.rows
+      }
+    );
+    lastStatusCode = rpcRes.statusCode;
+    if (!rpcRes.ok) {
+      if (rpcRes.statusCode === 401 || rpcRes.statusCode === 403 || rpcRes.statusCode === 0) {
+        return rpcRes;
+      }
+      waveEvaluations.push({
+        persisted: false,
+        allSucceeded: false,
+        partialFailure: false,
+        isDryRun: false,
+        departureOutcome: wave.kind === "departure" ? "failed" : "none",
+        ...wave.kind === "departure" ? { departureReason: rpcRes.message } : {},
+        ticketOutcome: wave.kind === "ticket" ? "failed" : "none",
+        ...wave.kind === "ticket" ? { ticketReason: rpcRes.message } : {},
+        updatedCount: 0,
+        unchangedCount: 0,
+        failedCount: wave.rows.length,
+        errorMessage: rpcRes.message,
+        successSummaryText: ""
+      });
+      continue;
     }
-  );
-  if (!rpcRes.ok) {
-    return rpcRes;
+    lastSuccessData = rpcRes.data;
+    const ev = evaluateDepartureImportResponse(rpcRes.data, wave.rows);
+    waveEvaluations.push(ev);
   }
-  const evaluation = evaluateDepartureImportResponse(rpcRes.data, reportRows);
+  const evaluation = mergeWaveEvaluations(
+    waveEvaluations,
+    departureWave.length > 0,
+    ticketWave.length > 0
+  );
   if (!evaluation.persisted) {
     return {
       ok: false,
-      statusCode: rpcRes.statusCode,
-      data: rpcRes.data,
+      statusCode: lastStatusCode,
+      data: lastSuccessData,
       evaluation,
       message: evaluation.errorMessage || "Backend did not save Departure or Ticket changes."
     };
   }
   return {
     ok: true,
-    statusCode: rpcRes.statusCode,
-    data: rpcRes.data,
+    statusCode: lastStatusCode,
+    data: lastSuccessData,
     evaluation,
     message: evaluation.partialFailure ? evaluation.errorMessage || "Partial sync failure." : evaluation.successSummaryText
   };
@@ -3892,7 +3987,7 @@ async function syncDeparturePayloadToBackend(scan, bundle) {
   void notifyOpenAgencyTabsOfImport(authSession.agencyOrigin);
   const verifiedParts = [];
   if (evaluation?.departureOutcome === "updated" || evaluation?.departureOutcome === "unchanged") {
-    const verb = evaluation.departureOutcome === "updated" ? "saved" : "unchanged";
+    const verb = evaluation.departureOutcome === "updated" ? "saved" : scan.departure_status === "Pending" ? "not departed" : "unchanged";
     verifiedParts.push(`Departure: ${scan.departure_status} (${verb})`);
   }
   if (evaluation?.ticketOutcome === "updated" || evaluation?.ticketOutcome === "unchanged") {

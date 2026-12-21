@@ -779,63 +779,107 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Separation and Sync", 
     };
 
     try {
-      // A. Separated Departure + Ticket records sent wrapped in `{ report: [...] }` to placement.write?op=import_departure_report
+      // A. Acceptance Case: Separated Departure Pending + Ticketed records for SAME passport
+      //    MUST NOT collide on line 1 vs line 2 ("The same passport is on line 1").
+      //    Wave 1 sends Ticketed ([ticketRecord]), Wave 2 sends Departure Pending ([departureRecord]).
       const resA = await submitLmisDepartureImport({
         session,
         records: [
           {
             passport_no: "007788990",
-            labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
+            labor_name: "BUSSER FOZIYA AMAN",
             labor_id: "EF10573645",
             status: "Pending",
           },
           {
             passport_no: "007788990",
-            labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
+            labor_name: "BUSSER FOZIYA AMAN",
             labor_id: "EF10573645",
             status: "Ticketed",
             ticket_status: "Ticketed",
             ticket_number: "0715282907000",
             flight_number: "ET402",
-            departure_date: "2026-07-20",
+            departure_date: "2026-12-26",
             departure_time: "21:55",
           },
         ],
       });
       assert.equal(resA.ok, true);
-      assert.equal(sentRequests.length, 1);
+      assert.equal(sentRequests.length, 2);
       assert.equal(
         sentRequests[0].url,
         "https://travel-agency-workflow-c9cp.vercel.app/api/method/agency_tracking.api.placement.write?op=import_departure_report"
       );
       assert.equal(sentRequests[0].method, "POST");
+      // Wave 1: Ticketed alone (never blocked by Pending departure on line 1)
       assert.deepEqual(sentRequests[0].body, {
         report: [
           {
             passport_no: "007788990",
-            labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
-            labor_id: "EF10573645",
-            status: "Pending",
-          },
-          {
-            passport_no: "007788990",
-            labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
+            labor_name: "BUSSER FOZIYA AMAN",
             labor_id: "EF10573645",
             status: "Ticketed",
             ticket_status: "Ticketed",
             ticket_number: "0715282907000",
             flight_number: "ET402",
-            departure_date: "2026-07-20",
+            departure_date: "2026-12-26",
             departure_time: "21:55",
           },
         ],
       });
+      // Wave 2: Departure Pending
+      assert.deepEqual(sentRequests[1].body, {
+        report: [
+          {
+            passport_no: "007788990",
+            labor_name: "BUSSER FOZIYA AMAN",
+            labor_id: "EF10573645",
+            status: "Pending",
+          },
+        ],
+      });
+      assert.equal(resA.evaluation?.ticketOutcome, "updated");
+      assert.equal(resA.evaluation?.departureOutcome, "updated");
       assert.equal(
         sentRequests.some((r) => r.url.includes("import_lmis_report") || r.url.includes("import_lmis_contracts")),
         false
       );
 
-      // B. Hidden passport_no on LMIS is resolved by Labor ID and preserves leading zeros
+      // B. Multiple applicants in one batch keep distinct passports in one request per type,
+      //    while genuine duplicate rows of the SAME type stay together for duplicate rejection.
+      sentRequests.length = 0;
+      const resMulti = await submitLmisDepartureImport({
+        session,
+        records: [
+          {
+            passport_no: "EQ1111111",
+            labor_name: "APPLICANT ONE",
+            labor_id: "EF11111111",
+            status: "Ticketed",
+            ticket_status: "Ticketed",
+            ticket_number: "0710000000001",
+            flight_number: "ET401",
+            departure_date: "2026-12-26",
+            departure_time: "10:00",
+          },
+          {
+            passport_no: "EQ2222222",
+            labor_name: "APPLICANT TWO",
+            labor_id: "EF22222222",
+            status: "Ticketed",
+            ticket_status: "Ticketed",
+            ticket_number: "0710000000002",
+            flight_number: "ET402",
+            departure_date: "2026-12-27",
+            departure_time: "12:00",
+          },
+        ],
+      });
+      assert.equal(resMulti.ok, true);
+      assert.equal(sentRequests.length, 1);
+      assert.equal(sentRequests[0].body.report.length, 2);
+
+      // C. Hidden passport_no on LMIS is resolved by Labor ID and preserves leading zeros
       sentRequests.length = 0;
       const resB = await submitLmisDepartureImport({
         session,
@@ -854,7 +898,7 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Separation and Sync", 
       assert.ok(importCall);
       assert.equal(importCall.body.report[0].passport_no, "007788990");
 
-      // C. Rejects name-only submission when passport_no cannot be resolved
+      // D. Rejects name-only submission when passport_no cannot be resolved
       sentRequests.length = 0;
       const resNoPassport = await submitLmisDepartureImport({
         session,
@@ -868,7 +912,7 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Separation and Sync", 
       assert.equal(resNoPassport.ok, false);
       assert.equal(sentRequests.some((r) => r.url.includes("op=import_departure_report")), false);
 
-      // D. Rejects Labor ID mismatch when hidden passport_no resolves to a completely different applicant name
+      // E. Rejects Labor ID mismatch when hidden passport_no resolves to a completely different applicant name
       sentRequests.length = 0;
       const resMismatch = await submitLmisDepartureImport({
         session,
@@ -889,7 +933,7 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Separation and Sync", 
     }
   });
 
-  test("14b. HTTP 200 non-persisting / dry-run / partial-failure responses never report Saved success", async () => {
+  test("14b. HTTP 200 not_departed + partial-failure / dry-run / genuine duplicate handling", async () => {
     const emptyEval = evaluateDepartureImportResponse({}, [{ status: "Pending" }]);
     assert.equal(emptyEval.persisted, false);
     assert.ok(emptyEval.errorMessage?.includes("without confirming"));
@@ -900,48 +944,181 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Separation and Sync", 
     assert.equal(dryRunEval.persisted, false);
     assert.equal(dryRunEval.isDryRun, true);
 
-    const notFoundEval = evaluateDepartureImportResponse(
+    // Exact live backend shape for Pending departure (`not_departed` = valid unchanged confirmation)
+    const pendingNotDepartedEval = evaluateDepartureImportResponse(
       {
         dry_run: false,
-        summary: { total: 2, updated: 0, not_found: 2 },
+        summary: { total: 1, not_departed: 1, updated: 0 },
         rows: [
-          { line: 1, type: "departure", result: "not_found", reason: "No matching placement" },
-          { line: 2, type: "ticket", result: "not_found", reason: "No matching placement" },
+          {
+            line: 1,
+            type: "departure",
+            result: "not_departed",
+            reason: "Not departed yet. Nothing was changed.",
+          },
         ],
       },
-      [
-        { passport_no: "EQ7788990", status: "Pending" },
-        { passport_no: "EQ7788990", status: "Ticketed", ticket_status: "Ticketed", ticket_number: "0715282907000" },
-      ]
+      [{ passport_no: "EQ1991143", status: "Pending" }]
     );
-    assert.equal(notFoundEval.persisted, false);
-    assert.equal(notFoundEval.departureOutcome, "failed");
-    assert.equal(notFoundEval.ticketOutcome, "failed");
-    assert.ok(notFoundEval.errorMessage?.includes("No matching placement"));
+    assert.equal(pendingNotDepartedEval.persisted, true);
+    assert.equal(pendingNotDepartedEval.allSucceeded, true);
+    assert.equal(pendingNotDepartedEval.departureOutcome, "unchanged");
 
-    const partialEval = evaluateDepartureImportResponse(
+    // Partial failure when backend returns not_departed on departure AND needs_attention on ticket
+    const partialRealScreenshotEval = evaluateDepartureImportResponse(
       {
         dry_run: false,
-        summary: { total: 2, updated: 1, invalid: 1 },
+        summary: { total: 2, not_departed: 1, needs_attention: 1 },
         rows: [
-          { line: 1, type: "departure", result: "updated", departure_status: "Pending" },
-          { line: 2, type: "ticket", result: "invalid", reason: "Placement is not Stamped yet" },
+          {
+            line: 1,
+            result: "not_departed",
+            reason: "Not departed yet. Nothing was changed.",
+          },
+          {
+            line: 2,
+            result: "needs_attention",
+            reason: "The same passport is on line 1: this row was skipped.",
+          },
         ],
       },
       [
-        { passport_no: "EQ7788990", status: "Pending" },
-        { passport_no: "EQ7788990", status: "Ticketed", ticket_status: "Ticketed", ticket_number: "0715282907000" },
+        { passport_no: "EQ1991143", status: "Pending" },
+        { passport_no: "EQ1991143", status: "Ticketed", ticket_status: "Ticketed", ticket_number: "0715282907000" },
       ]
     );
-    assert.equal(partialEval.persisted, true);
-    assert.equal(partialEval.allSucceeded, false);
-    assert.equal(partialEval.partialFailure, true);
-    assert.equal(partialEval.departureOutcome, "updated");
-    assert.equal(partialEval.ticketOutcome, "failed");
-    assert.equal(partialEval.ticketReason, "Placement is not Stamped yet");
+    assert.equal(partialRealScreenshotEval.allSucceeded, false);
+    assert.equal(partialRealScreenshotEval.partialFailure, true);
+    assert.equal(partialRealScreenshotEval.departureOutcome, "unchanged");
+    assert.equal(partialRealScreenshotEval.ticketOutcome, "failed");
+
+    // Acceptance End-to-End Mocked Flow: Ticket wave updated + Departure wave returns not_departed
+    const originalFetch = globalThis.fetch;
+    const waveCalls: any[] = [];
+    globalThis.fetch = (async (_url: any, init?: any) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      waveCalls.push(body);
+      const first = body?.report?.[0];
+      if (first?.ticket_status === "Ticketed") {
+        // Reject genuine duplicate ticket rows in same batch cleanly
+        if (body.report.length === 2 && body.report[0].passport_no === body.report[1].passport_no) {
+          return new Response(
+            JSON.stringify({
+              message: {
+                dry_run: false,
+                summary: { total: 2, updated: 1, needs_attention: 1 },
+                rows: [
+                  { line: 1, type: "ticket", result: "updated", ticket_status: "Ticketed", ticket_number: first.ticket_number },
+                  { line: 2, type: "ticket", result: "needs_attention", reason: "The same passport is on line 1: this row was skipped." },
+                ],
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            message: {
+              dry_run: false,
+              summary: { total: 1, updated: 1 },
+              rows: [
+                {
+                  line: 1,
+                  type: "ticket",
+                  result: "updated",
+                  ticket_status: "Ticketed",
+                  ticket_number: first.ticket_number,
+                  flight_number: first.flight_number,
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          message: {
+            dry_run: false,
+            summary: { total: 1, not_departed: 1 },
+            rows: [
+              {
+                line: 1,
+                type: "departure",
+                result: "not_departed",
+                reason: "Not departed yet. Nothing was changed.",
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }) as typeof fetch;
+
+    const session: ExtensionAuthSession = {
+      agencyOrigin: "https://travel-agency-workflow-c9cp.vercel.app",
+      csrfToken: "test-csrf",
+      user: { email: "staff@agency.com", fullName: "Staff User", roles: ["Ticketer"] },
+    };
+
+    try {
+      const acceptanceRes = await submitLmisDepartureImport({
+        session,
+        records: [
+          {
+            passport_no: "EQ1991143",
+            labor_name: "BUSSER FOZIYA AMAN",
+            labor_id: "EF10573645",
+            status: "Pending",
+          },
+          {
+            passport_no: "EQ1991143",
+            labor_name: "BUSSER FOZIYA AMAN",
+            labor_id: "EF10573645",
+            status: "Ticketed",
+            ticket_status: "Ticketed",
+            ticket_number: "0715282907000",
+            flight_number: "ET402",
+            departure_date: "2026-12-26",
+            departure_time: "21:55",
+          },
+        ],
+      });
+      assert.equal(waveCalls.length, 2);
+      assert.equal(acceptanceRes.ok, true);
+      assert.equal(acceptanceRes.evaluation?.allSucceeded, true);
+      assert.equal(acceptanceRes.evaluation?.ticketOutcome, "updated");
+      assert.equal(acceptanceRes.evaluation?.departureOutcome, "unchanged");
+
+      // Genuine duplicate rows (two Ticket records with the same passport) stay in ONE batch and trigger duplicate warning
+      waveCalls.length = 0;
+      const genuineDupRes = await submitLmisDepartureImport({
+        session,
+        records: [
+          {
+            passport_no: "EQ1991143",
+            labor_name: "BUSSER FOZIYA AMAN",
+            status: "Ticketed",
+            ticket_status: "Ticketed",
+            ticket_number: "0715282907000",
+          },
+          {
+            passport_no: "EQ1991143",
+            labor_name: "BUSSER FOZIYA AMAN",
+            status: "Ticketed",
+            ticket_status: "Ticketed",
+            ticket_number: "0715282907000",
+          },
+        ],
+      });
+      assert.equal(waveCalls.length, 1);
+      assert.equal(genuineDupRes.evaluation?.partialFailure, true);
+      assert.equal(genuineDupRes.evaluation?.allSucceeded, false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
 
     // Verify submitLmisDepartureImport turns HTTP 200 not_found into ok: false
-    const originalFetch = globalThis.fetch;
     globalThis.fetch = (async () =>
       new Response(
         JSON.stringify({
@@ -953,12 +1130,6 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Separation and Sync", 
         }),
         { status: 200, headers: { "content-type": "application/json" } }
       )) as typeof fetch;
-
-    const session: ExtensionAuthSession = {
-      agencyOrigin: "https://travel-agency-workflow-c9cp.vercel.app",
-      csrfToken: "test-csrf",
-      user: { email: "staff@agency.com", fullName: "Staff User", roles: ["Ticketer"] },
-    };
 
     try {
       const res = await submitLmisDepartureImport({

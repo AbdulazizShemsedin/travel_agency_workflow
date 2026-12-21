@@ -568,7 +568,12 @@ async function syncDeparturePayloadToBackend(
   // Build summary strictly from backend-verified outcome + submitted values
   const verifiedParts: string[] = [];
   if (evaluation?.departureOutcome === "updated" || evaluation?.departureOutcome === "unchanged") {
-    const verb = evaluation.departureOutcome === "updated" ? "saved" : "unchanged";
+    const verb =
+      evaluation.departureOutcome === "updated"
+        ? "saved"
+        : scan.departure_status === "Pending"
+        ? "not departed"
+        : "unchanged";
     verifiedParts.push(`Departure: ${scan.departure_status} (${verb})`);
   }
   if (evaluation?.ticketOutcome === "updated" || evaluation?.ticketOutcome === "unchanged") {
