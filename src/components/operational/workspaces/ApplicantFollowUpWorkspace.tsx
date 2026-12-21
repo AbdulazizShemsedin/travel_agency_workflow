@@ -539,22 +539,10 @@ export function ApplicantFollowUpWorkspace({
       syncStr((currentRow.plc as any)?.kuwait_agency_name || (currentRow.embassy as any)?.kuwait_agency_name, kuwaitAgencyNameVal, setKuwaitAgencyNameVal);
       syncStr((currentRow.plc as any)?.kuwait_agency_license || (currentRow.embassy as any)?.kuwait_agency_license, kuwaitAgencyLicenseVal, setKuwaitAgencyLicenseVal);
 
-      // Ticket direct fields
+      // Ticket direct fields (keep scheduled agency flight_date/flight_time distinct from LMIS departure_date/time)
       syncStr(currentRow.ticketNumber || (currentRow.plc as any)?.ticket_number, ticketNumberVal, setTicketNumberVal);
-      syncDate(
-        currentRow.flightDate ||
-          (currentRow.plc as any)?.flight_date ||
-          (currentRow.plc as any)?.departure_date,
-        flightDateVal,
-        setFlightDateVal
-      );
-      syncStr(
-        currentRow.flightTime ||
-          (currentRow.plc as any)?.flight_time ||
-          (currentRow.plc as any)?.departure_time,
-        flightTimeVal,
-        setFlightTimeVal
-      );
+      syncDate(currentRow.flightDate || (currentRow.plc as any)?.flight_date, flightDateVal, setFlightDateVal);
+      syncStr(currentRow.flightTime || (currentRow.plc as any)?.flight_time, flightTimeVal, setFlightTimeVal);
       syncStr(currentRow.airline || (currentRow.plc as any)?.airline, airlineVal, setAirlineVal);
     }
   }, [currentRow]);

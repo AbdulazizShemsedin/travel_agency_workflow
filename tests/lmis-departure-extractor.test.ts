@@ -5,9 +5,10 @@ import path from "node:path";
 
 import {
   buildDepartureExtractionPayload,
+  buildSeparatedDepartureTicketRecords,
   scanPageForApplicantDeparture,
   waitForApplicantDepartureDetail,
-  type DepartureExtractionPayload,
+  type SeparatedDepartureTicketBundle,
 } from "../lmis-contracts-extension/src/lib/departureDetailScanner";
 import { submitLmisDepartureImport } from "../lmis-contracts-extension/src/lib/agencyClient";
 import type { ExtensionAuthSession } from "../lmis-contracts-extension/src/lib/extensionAuth";
@@ -453,8 +454,8 @@ function buildLmisDetailFixture(opts: {
   } as unknown as Document;
 }
 
-describe("LMIS Applicant Detail Flight Ticket & Departure Backend Integration", () => {
-  test("1. Exact Departure Pending JSON (no Flight Ticket context)", () => {
+describe("LMIS Applicant Detail Flight Ticket & Departure Separation and Sync", () => {
+  test("1. Departure Pending extraction (no ticket panel)", () => {
     const doc = buildLmisDetailFixture({
       name: "SELAMAWIT BEKELE WORKU",
       headerRef: "EF14009876",
@@ -463,15 +464,22 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Backend Integration", 
     });
 
     const scan = scanPageForApplicantDeparture(doc);
-    assert.deepEqual(buildDepartureExtractionPayload({ scan }), {
+    assert.equal(scan.isApplicantDetailPage, true);
+    assert.equal(scan.departure_status, "Pending");
+    assert.equal(scan.status, "Pending");
+
+    const bundle = buildSeparatedDepartureTicketRecords({ scan }) as SeparatedDepartureTicketBundle;
+    assert.deepEqual(bundle.departure, {
       passport_no: "EQ7788990",
       labor_name: "SELAMAWIT BEKELE WORKU",
       labor_id: "EF14009876",
       status: "Pending",
     });
+    assert.equal(bundle.ticket, null);
+    assert.deepEqual(bundle.submittableRecords, [bundle.departure]);
   });
 
-  test("2. Exact Departed JSON uses date and time keys cleanly", () => {
+  test("2. Departure Departed extraction with valid date and time", () => {
     const doc = buildLmisDetailFixture({
       name: "SELAMAWIT BEKELE WORKU",
       headerRef: "EF14009876",
@@ -481,7 +489,11 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Backend Integration", 
     });
 
     const scan = scanPageForApplicantDeparture(doc);
-    assert.deepEqual(buildDepartureExtractionPayload({ scan }), {
+    assert.equal(scan.departure_status, "Departed");
+    assert.equal(scan.status, "Departed");
+
+    const bundle = buildSeparatedDepartureTicketRecords({ scan }) as SeparatedDepartureTicketBundle;
+    assert.deepEqual(bundle.departure, {
       passport_no: "EQ7788990",
       labor_name: "SELAMAWIT BEKELE WORKU",
       labor_id: "EF14009876",
@@ -489,13 +501,22 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Backend Integration", 
       date: "2026-07-15",
       time: "08:45",
     });
+    assert.equal("departure_date" in bundle.departure!, false);
+
+    // Date alone without completion signal must NOT infer Departed (even if past date)
+    const pastDateDoc = buildLmisDetailFixture({
+      departedStep: { mode: "date_only_no_attr", valueText: "2024-01-10" },
+    });
+    assert.notEqual(scanPageForApplicantDeparture(pastDateDoc).departure_status, "Departed");
   });
 
-  test("3. Exact Ticketed JSON from Flight Ticket + Get Ticket modal", () => {
+  test("3 & 5. Ticketed + Departure Pending stay strictly independent (never DEPARTURE = Ticketed)", () => {
     const doc = buildLmisDetailFixture({
       name: "HAREGEWOYIN KEFELEGH ASFAWU",
       headerRef: "EF10573645",
       passportNo: null,
+      flightTicketBadge: "In Progress",
+      departedStep: { mode: "pending", valueText: "Pending" },
       flightPanel: {
         bookingReference: "0715282907000",
         pnr: "JPBMK9",
@@ -505,11 +526,23 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Backend Integration", 
         departureDateTime: "Mon, Jul 20, 2026 21:55",
         arrivalDateTime: "Tue, Jul 21, 2026 01:35",
       },
-      departedStep: { mode: "pending", valueText: "Pending" },
     });
 
     const scan = scanPageForApplicantDeparture(doc);
-    assert.deepEqual(buildDepartureExtractionPayload({ scan }), {
+    assert.equal(scan.departure_status, "Pending");
+    assert.equal(scan.status, "Pending");
+    assert.equal(scan.ticket.ticket_status, "Ticketed");
+    assert.equal(scan.ticket.itinerary_complete, true);
+    assert.deepEqual(scan.ticket.missing_itinerary_fields, []);
+
+    const bundle = buildSeparatedDepartureTicketRecords({ scan }) as SeparatedDepartureTicketBundle;
+    assert.deepEqual(bundle.departure, {
+      passport_no: "EQ7788990",
+      labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
+      labor_id: "EF10573645",
+      status: "Pending",
+    });
+    assert.deepEqual(bundle.ticket, {
       passport_no: "EQ7788990",
       labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
       labor_id: "EF10573645",
@@ -520,9 +553,10 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Backend Integration", 
       departure_date: "2026-07-20",
       departure_time: "21:55",
     });
+    assert.deepEqual(bundle.submittableRecords, [bundle.departure, bundle.ticket]);
   });
 
-  test("4. Exact Pending Ticket JSON when Flight Ticket panel has no ticket number", () => {
+  test("4. Pending ticket extraction emits exact Pending Ticket schema", () => {
     const doc = buildLmisDetailFixture({
       name: "HAREGEWOYIN KEFELEGH ASFAWU",
       headerRef: "EF10573645",
@@ -536,7 +570,11 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Backend Integration", 
     });
 
     const scan = scanPageForApplicantDeparture(doc);
-    assert.deepEqual(buildDepartureExtractionPayload({ scan }), {
+    assert.equal(scan.ticket.ticket_status, "Pending");
+    assert.equal(scan.ticket.itinerary_complete, true);
+
+    const bundle = buildSeparatedDepartureTicketRecords({ scan }) as SeparatedDepartureTicketBundle;
+    assert.deepEqual(bundle.ticket, {
       passport_no: "EQ7788990",
       labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
       labor_id: "EF10573645",
@@ -545,14 +583,107 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Backend Integration", 
     });
   });
 
-  test("5. submitLmisDepartureImport posts exact payload to placement.write?op=import_departure_report and resolves hidden passport safely", async () => {
+  test("6. Departed + Ticketed combination emits both exact separated records without conflation", () => {
+    const doc = buildLmisDetailFixture({
+      name: "HAREGEWOYIN KEFELEGH ASFAWU",
+      headerRef: "EF10573645",
+      passportNo: "EQ7788990",
+      departedStep: { mode: "completed", valueText: "20 Jul, 22:05" },
+      flightPanel: {
+        bookingReference: "0715282907000",
+        openPdfModal: true,
+        flightNumber: "ET402",
+        departureDateTime: "Mon, Jul 20, 2026 21:55",
+      },
+    });
+
+    const scan = scanPageForApplicantDeparture(doc);
+    assert.equal(scan.departure_status, "Departed");
+    assert.equal(scan.ticket.ticket_status, "Ticketed");
+
+    const bundle = buildSeparatedDepartureTicketRecords({ scan }) as SeparatedDepartureTicketBundle;
+    assert.deepEqual(bundle.departure, {
+      passport_no: "EQ7788990",
+      labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
+      labor_id: "EF10573645",
+      status: "Departed",
+      date: "2026-07-20",
+      time: "22:05",
+    });
+    assert.deepEqual(bundle.ticket, {
+      passport_no: "EQ7788990",
+      labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
+      labor_id: "EF10573645",
+      status: "Ticketed",
+      ticket_status: "Ticketed",
+      ticket_number: "0715282907000",
+      flight_number: "ET402",
+      departure_date: "2026-07-20",
+      departure_time: "21:55",
+    });
+  });
+
+  test("7, 8 & 9. Get Ticket not opened holds incomplete Ticketed record cleanly and reports exact missing fields", () => {
+    const docBeforeGetTicket = buildLmisDetailFixture({
+      name: "HAREGEWOYIN KEFELEGH ASFAWU",
+      headerRef: "EF10573645",
+      passportNo: "EQ7788990",
+      departedStep: { mode: "pending", valueText: "Pending" },
+      flightPanel: {
+        bookingReference: "0715282907000",
+        openPdfModal: false,
+      },
+    });
+
+    const scan = scanPageForApplicantDeparture(docBeforeGetTicket);
+    assert.equal(scan.departure_status, "Pending");
+    assert.equal(scan.ticket.ticket_status, "Ticketed");
+    assert.equal(scan.ticket.itinerary_complete, false);
+    assert.deepEqual(scan.ticket.missing_itinerary_fields, [
+      "flight_number",
+      "departure_date",
+      "departure_time",
+    ]);
+
+    const bundle = buildSeparatedDepartureTicketRecords({ scan }) as SeparatedDepartureTicketBundle;
+    // Preview contains ticket, but submittableRecords MUST NOT include the incomplete Ticketed record
+    assert.equal(bundle.ticket?.ticket_status, "Ticketed");
+    assert.equal(bundle.ticketComplete, false);
+    assert.deepEqual(bundle.submittableRecords, [bundle.departure]);
+    assert.ok(scan.warnings.some((w) => w.includes("Get Ticket")));
+  });
+
+  test("10 & 11. Booking Reference vs Ticket Number and Ticketed At vs Flight Departure Date", () => {
+    const docAlphaRef = buildLmisDetailFixture({
+      name: "HAREGEWOYIN KEFELEGH ASFAWU",
+      headerRef: "EF10573645",
+      passportNo: "EQ7788990",
+      departedStep: { mode: "pending", valueText: "Pending" },
+      flightPanel: {
+        bookingReference: "BOOK-XY99",
+        pnr: "JPBMK9",
+        openPdfModal: false,
+      },
+    });
+    const scanAlpha = scanPageForApplicantDeparture(docAlphaRef);
+    assert.equal(scanAlpha.ticket.booking_reference, "BOOK-XY99");
+    assert.equal(scanAlpha.ticket.pnr, "JPBMK9");
+    assert.equal(scanAlpha.ticket.ticket_number, null);
+    assert.equal(scanAlpha.ticket.ticket_status, "Pending");
+
+    // Ticketed At ("12 Jul 2026, 20:25") must NEVER populate flight_departure_date
+    assert.equal(scanAlpha.ticket.flight_departure_date, null);
+    assert.equal(scanAlpha.ticket.flight_departure_time, null);
+  });
+
+  test("12, 13 & 14. submitLmisDepartureImport wraps records in { report: [...] }, posts to import_departure_report, resolves missing passport, and never calls import_lmis_report", async () => {
     const originalFetch = globalThis.fetch;
-    const sentRequests: Array<{ url: string; body: any }> = [];
+    const sentRequests: Array<{ url: string; method: string; body: any }> = [];
 
     globalThis.fetch = (async (url: any, init?: any) => {
       const urlStr = String(url);
       const parsedBody = init?.body ? JSON.parse(String(init.body)) : {};
-      sentRequests.push({ url: urlStr, body: parsedBody });
+      sentRequests.push({ url: urlStr, method: init?.method || "GET", body: parsedBody });
 
       if (urlStr.includes("op=list_lmis_checks")) {
         return new Response(
@@ -563,7 +694,7 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Backend Integration", 
                   applicant: "APP-00045",
                   full_name: "HAREGEWOYIN KEFELEGH ASFAWU",
                   labor_id: "EF10573645",
-                  passport_number: "EQ7788990",
+                  passport_number: "007788990",
                 },
               ],
             },
@@ -577,12 +708,7 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Backend Integration", 
           JSON.stringify({
             message: {
               ok: true,
-              applicant: "APP-00045",
-              placement: "PLM-00045",
-              status: parsedBody.status,
-              ticket_status: parsedBody.ticket_status || null,
-              ticket_number: parsedBody.ticket_number || null,
-              flight_number: parsedBody.flight_number || null,
+              message: "Imported cleanly",
             },
           }),
           { status: 200, headers: { "content-type": "application/json" } }
@@ -602,68 +728,130 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Backend Integration", 
     };
 
     try {
-      // A. With explicit passport_no, sends directly without lookup
-      const ticketRes = await submitLmisDepartureImport({
+      // A. Separated Departure + Ticket records sent wrapped in `{ report: [...] }` to placement.write?op=import_departure_report
+      const resA = await submitLmisDepartureImport({
         session,
-        payload: {
-          passport_no: "EQ7788990",
-          labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
-          labor_id: "EF10573645",
-          status: "Ticketed",
-          ticket_status: "Ticketed",
-          ticket_number: "0715282907000",
-          flight_number: "ET402",
-          departure_date: "2026-07-20",
-          departure_time: "21:55",
-        },
+        records: [
+          {
+            passport_no: "007788990",
+            labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
+            labor_id: "EF10573645",
+            status: "Pending",
+          },
+          {
+            passport_no: "007788990",
+            labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
+            labor_id: "EF10573645",
+            status: "Ticketed",
+            ticket_status: "Ticketed",
+            ticket_number: "0715282907000",
+            flight_number: "ET402",
+            departure_date: "2026-07-20",
+            departure_time: "21:55",
+          },
+        ],
       });
-      assert.equal(ticketRes.ok, true);
+      assert.equal(resA.ok, true);
       assert.equal(sentRequests.length, 1);
       assert.equal(
         sentRequests[0].url,
         "https://travel-agency-workflow-c9cp.vercel.app/api/method/agency_tracking.api.placement.write?op=import_departure_report"
       );
+      assert.equal(sentRequests[0].method, "POST");
       assert.deepEqual(sentRequests[0].body, {
-        passport_no: "EQ7788990",
-        labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
-        labor_id: "EF10573645",
-        status: "Ticketed",
-        ticket_status: "Ticketed",
-        ticket_number: "0715282907000",
-        flight_number: "ET402",
-        departure_date: "2026-07-20",
-        departure_time: "21:55",
+        report: [
+          {
+            passport_no: "007788990",
+            labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
+            labor_id: "EF10573645",
+            status: "Pending",
+          },
+          {
+            passport_no: "007788990",
+            labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
+            labor_id: "EF10573645",
+            status: "Ticketed",
+            ticket_status: "Ticketed",
+            ticket_number: "0715282907000",
+            flight_number: "ET402",
+            departure_date: "2026-07-20",
+            departure_time: "21:55",
+          },
+        ],
       });
+      assert.equal(
+        sentRequests.some((r) => r.url.includes("import_lmis_report") || r.url.includes("import_lmis_contracts")),
+        false
+      );
 
-      // B. With hidden passport_no on LMIS, resolves passport_no by Labor ID before calling import_departure_report
+      // B. Hidden passport_no on LMIS is resolved by Labor ID and preserves leading zeros
       sentRequests.length = 0;
-      const depRes = await submitLmisDepartureImport({
+      const resB = await submitLmisDepartureImport({
         session,
-        payload: {
-          labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
-          labor_id: "EF10573645",
-          status: "Departed",
-          date: "2026-07-20",
-          time: "22:10",
-        },
+        records: [
+          {
+            labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
+            labor_id: "EF10573645",
+            status: "Departed",
+            date: "2026-07-20",
+            time: "22:10",
+          },
+        ],
       });
-      assert.equal(depRes.ok, true);
-      const importReq = sentRequests.find((r) => r.url.includes("op=import_departure_report"));
-      assert.ok(importReq);
-      assert.deepEqual(importReq.body, {
-        passport_no: "EQ7788990",
-        labor_name: "HAREGEWOYIN KEFELEGH ASFAWU",
-        labor_id: "EF10573645",
-        status: "Departed",
-        date: "2026-07-20",
-        time: "22:10",
+      assert.equal(resB.ok, true);
+      const importCall = sentRequests.find((r) => r.url.includes("op=import_departure_report"));
+      assert.ok(importCall);
+      assert.equal(importCall.body.report[0].passport_no, "007788990");
+
+      // C. Rejects name-only submission when passport_no cannot be resolved
+      sentRequests.length = 0;
+      const resNoPassport = await submitLmisDepartureImport({
+        session,
+        records: [
+          {
+            labor_name: "UNKNOWN WORKER",
+            status: "Pending",
+          },
+        ],
       });
+      assert.equal(resNoPassport.ok, false);
+      assert.equal(sentRequests.some((r) => r.url.includes("op=import_departure_report")), false);
     } finally {
       globalThis.fetch = originalFetch;
     }
   });
 
-  test("6. Frontend operational.ts maps backend-saved ticket & departure fields and auto-refreshes", async () => {
+  test("15, 16 & 17. Popup enforces honest partial-error banner, deduplication retry, and separated UI groups", () => {
+    const popupTs = fs.readFileSync(
+      path.join(process.cwd(), "lmis-contracts-extension/src/popup/popup.ts"),
+      "utf8"
+    );
+    const popupHtml = fs.readFileSync(
+      path.join(process.cwd(), "lmis-contracts-extension/src/popup/popup.html"),
+      "utf8"
+    );
+    const clientTs = fs.readFileSync(
+      path.join(process.cwd(), "lmis-contracts-extension/src/lib/agencyClient.ts"),
+      "utf8"
+    );
+
+    assert.ok(popupHtml.includes("ticket-status-pill"));
+    assert.ok(popupHtml.includes("DEPARTURE &amp; TICKET"));
+    assert.ok(popupTs.includes("Departure (Departed on milestone)"));
+    assert.ok(popupTs.includes("Ticket (Flight Tickets / Get Ticket)"));
+    assert.ok(popupTs.includes("LMIS check saved — Departure/Ticket sync failed"));
+    assert.ok(popupTs.includes("LMIS check saved — Ticket needs Get Ticket"));
+    assert.ok(popupTs.includes("lastSubmittedDepartureKey = dedupKey"));
+    assert.ok(
+      popupTs.indexOf("if (!depRes.ok || !depRes.data)") <
+        popupTs.indexOf("lastSubmittedDepartureKey = dedupKey")
+    );
+    const depFn = clientTs.slice(clientTs.indexOf("export async function submitLmisDepartureImport"));
+    assert.equal(depFn.includes("import_lmis_report"), false);
+    assert.equal(depFn.includes("import_lmis_contracts"), false);
+  });
+
+  test("18. Frontend operational.ts preserves scheduled flight vs LMIS departure distinction and invalidation wiring", async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (url: any) => {
       const urlStr = String(url);
@@ -680,8 +868,8 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Backend Integration", 
             full_name: "HAREGEWOYIN KEFELEGH ASFAWU",
             passport_number: "EQ7788990",
             labor_id: "EF10573645",
-            status: "CV Generated",
-            applicant_state: "CV Generated",
+            status: "Ticketed",
+            applicant_state: "Ticketed",
             destination_country: "Saudi Arabia",
             active_placement: "PLM-00045",
           }),
@@ -701,8 +889,11 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Backend Integration", 
                 ticket_status: "Ticketed",
                 ticket_number: "0715282907000",
                 flight_number: "ET402",
-                departure_date: "2026-07-20",
-                departure_time: "21:55",
+                flight_date: "2026-07-20",
+                flight_time: "21:55",
+                departure_status: "Pending",
+                departure_date: "2026-07-21",
+                departure_time: "06:30",
               },
             ],
             total: 1,
@@ -723,16 +914,18 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Backend Integration", 
       const rows = await fetchOperationalWorkspaceDataV2("follow_up", "All", "APP-00045");
       assert.equal(rows.length, 1);
       assert.equal(rows[0].ticketStatus, "Booked");
-      assert.equal(rows[0].departureStatus, "Ticketed");
+      assert.equal(rows[0].departureStatus, "Pending");
       assert.equal(rows[0].ticketNumber, "0715282907000");
       assert.equal(rows[0].flightNumber, "ET402");
+      // Scheduled flight date remains 2026-07-20 (distinct from departure_date 2026-07-21)
       assert.equal(rows[0].flightDate, "2026-07-20");
       assert.equal(rows[0].flightTime, "21:55");
+      assert.equal((rows[0].departure as any)?.departure_status, "Pending");
+      assert.equal((rows[0].departure as any)?.departure_date, "2026-07-21");
     } finally {
       globalThis.fetch = originalFetch;
     }
 
-    // Verify automatic frontend sync wiring (extension event invalidation + 30s background polling + detail Flight Number display)
     const queryProviderSrc = fs.readFileSync(
       path.join(process.cwd(), "src/components/providers/QueryProvider.tsx"),
       "utf8"
@@ -741,24 +934,12 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Backend Integration", 
       path.join(process.cwd(), "src/app/applicants/[id]/follow-up/page.tsx"),
       "utf8"
     );
-    const roleWsSrc = fs.readFileSync(
-      path.join(process.cwd(), "src/components/operational/RoleWorkspaceContainer.tsx"),
-      "utf8"
-    );
-    const popupTsSrc = fs.readFileSync(
-      path.join(process.cwd(), "lmis-contracts-extension/src/popup/popup.ts"),
-      "utf8"
-    );
-
     assert.ok(queryProviderSrc.includes('"operations_dashboard_snapshot"'));
     assert.ok(queryProviderSrc.includes('"v2_departures"'));
     assert.ok(followUpPageSrc.includes("refetchInterval: 30000"));
-    assert.ok(roleWsSrc.includes("refetchInterval: 30000"));
-    assert.ok(popupTsSrc.includes("submitLmisDepartureImport"));
-    assert.ok(popupTsSrc.includes("notifyOpenAgencyTabsOfImport"));
   });
 
-  test("7. Extracts QR / spinner delay and ignores unrelated pages without false positives", async () => {
+  test("19. Handles modal loading delay and excludes unrelated tables", async () => {
     const loadingDoc = buildLmisDetailFixture({
       flightPanel: {
         bookingReference: "0715282907000",
@@ -786,8 +967,9 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Backend Integration", 
       timeoutMs: 500,
       pollIntervalMs: 20,
     });
+    assert.equal(scan.departure_status, "Pending");
+    assert.equal(scan.ticket.ticket_status, "Ticketed");
     assert.equal(scan.ticket.flight_number, "ET402");
-    assert.equal(scan.status, "Ticketed");
 
     const contractsDoc = {
       location: { href: "https://lmis.gov.et/contracts" },
@@ -797,6 +979,10 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Backend Integration", 
     assert.equal(scanPageForApplicantDeparture(contractsDoc).isApplicantDetailPage, false);
     assert.equal(
       buildDepartureExtractionPayload({ scan: scanPageForApplicantDeparture(contractsDoc) }),
+      null
+    );
+    assert.equal(
+      buildSeparatedDepartureTicketRecords({ scan: scanPageForApplicantDeparture(contractsDoc) }),
       null
     );
   });

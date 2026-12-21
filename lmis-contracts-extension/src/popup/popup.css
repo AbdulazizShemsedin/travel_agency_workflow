@@ -467,6 +467,15 @@ body {
   color: var(--err-text);
 }
 
+.status-warning {
+  background-color: var(--warn-bg);
+  border-color: var(--warn-border);
+}
+
+.status-warning .status-title {
+  color: var(--warn-ink);
+}
+
 .field-caption {
   font-size: 10px;
   font-weight: 700;
@@ -755,6 +764,24 @@ body {
   color: var(--ink-primary);
   font-weight: 600;
   word-break: break-word;
+}
+
+.detail-group-title {
+  grid-column: 1 / -1;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--accent-ink);
+  padding-top: 5px;
+  margin-top: 3px;
+  border-top: 1px solid var(--line-border);
+}
+
+.detail-group-title:first-child {
+  border-top: none;
+  margin-top: 0;
+  padding-top: 0;
 }
 
 /* Backend Result Box — explicit dark/light contrast to prevent white-box bugs */

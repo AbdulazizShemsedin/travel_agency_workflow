@@ -793,11 +793,7 @@ export async function fetchOperationalWorkspaceDataV2(
             ? "Departed"
             : (plc as any)?.departure_status ||
               (applicant as any)?.departure_status ||
-              (plc?.status === "Ticketed" ||
-              rawTicketStatus.toLowerCase() === "ticketed" ||
-              hasTicketNo
-                ? "Ticketed"
-                : ticketStatus || "—"),
+              (plc?.status === "Ticketed" ? "Ticketed" : ticketStatus || "—"),
         lmisStatus,
         lmisRejectionReasons:
           typeof lmisRejectionReasons === "string"
@@ -819,14 +815,10 @@ export async function fetchOperationalWorkspaceDataV2(
         ticketNumber,
         flightNumber: String((plc as any)?.flight_number || "").trim(),
         airline: String((plc as any)?.airline || "").trim(),
-        flightDate: (() => {
-          const raw = String(plc?.flight_date || (plc as any)?.departure_date || "").trim();
-          return raw ? raw.split(" ")[0] : "";
-        })(),
+        flightDate: plc?.flight_date ? plc.flight_date.split(" ")[0] : "",
         flightTime:
           String(
             (plc as any)?.flight_time ||
-              (plc as any)?.departure_time ||
               (plc?.flight_date?.includes(" ") ? plc.flight_date.split(" ")[1] : "") ||
               ""
           ).trim(),
@@ -883,13 +875,9 @@ export async function fetchOperationalWorkspaceDataV2(
               ticket_status: (plc as any)?.ticket_status || ticketStatus,
               flight_number: (plc as any)?.flight_number || "",
               airline: (plc as any)?.airline || "",
-              flight_date: (() => {
-                const raw = String(plc.flight_date || (plc as any)?.departure_date || "").trim();
-                return raw ? raw.split(" ")[0] : "";
-              })(),
+              flight_date: plc.flight_date ? plc.flight_date.split(" ")[0] : "",
               flight_time: String(
                 (plc as any)?.flight_time ||
-                  (plc as any)?.departure_time ||
                   (plc.flight_date?.includes(" ") ? plc.flight_date.split(" ")[1] : "") ||
                   ""
               ).trim(),

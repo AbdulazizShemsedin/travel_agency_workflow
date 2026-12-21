@@ -11,7 +11,10 @@
 
 import type { CollectedContractRow } from "./contractsDomScanner";
 import type { ApplicantDetailScanResult } from "./applicantDetailScanner";
-import type { DepartureExtractionPayload } from "./departureDetailScanner";
+import type {
+  DepartureExtractionPayload,
+  DepartureExtractionRecord,
+} from "./departureDetailScanner";
 import {
   ensureSessionCsrfToken,
   extractBackendErrorMessage,
@@ -808,45 +811,79 @@ export async function submitLmisReportImport(params: {
 }
 
 /**
- * Directly invokes `placement.write?op=import_departure_report` with the exact
- * single-applicant Departure / Flight Ticket payload expected by the backend.
- * Resolves missing `passport_no` strictly via `labor_id` / unique normalized `full_name`
- * when Passport No is hidden on the LMIS detail sidebar.
+ * Directly invokes `placement.write?op=import_departure_report` with `{ report: [...] }`
+ * containing strictly separated Departure and/or Flight Ticket records matching the
+ * backend schemas. Resolves missing `passport_no` strictly via `labor_id` / unique
+ * normalized `full_name` when Passport No is hidden on the LMIS detail sidebar, and
+ * rejects name-only requests if `passport_no` still cannot be established.
  */
 export async function submitLmisDepartureImport(params: {
   session: ExtensionAuthSession;
-  payload: DepartureExtractionPayload;
+  records?: DepartureExtractionRecord[];
+  payload?: DepartureExtractionPayload | DepartureExtractionRecord;
 }): Promise<ApiCallResult<DepartureImportResponse>> {
-  const { payload } = params;
-  const hasAnyId = Boolean(
-    String(payload.passport_no || "").trim() ||
-      String(payload.labor_id || "").trim() ||
-      String(payload.labor_name || "").trim()
-  );
-  if (!hasAnyId) {
+  const inputRecords: Array<DepartureExtractionRecord | DepartureExtractionPayload> =
+    Array.isArray(params.records) && params.records.length > 0
+      ? params.records
+      : params.payload
+      ? [params.payload]
+      : [];
+
+  if (inputRecords.length === 0) {
     return {
       ok: false,
       statusCode: 400,
-      message: "Applicant identifier (Passport No or Labor ID) is required.",
+      message: "No complete Departure or Ticket record is ready to sync.",
     };
   }
 
-  let bodyToSend: Record<string, unknown> = { ...payload };
-  if (!String(payload.passport_no || "").trim()) {
-    const resolved = await resolveMissingPassportsInReportRows(params.session, [bodyToSend]);
+  for (const rec of inputRecords) {
+    const hasAnyId = Boolean(
+      String(rec.passport_no || "").trim() ||
+        String(rec.labor_id || "").trim() ||
+        String(rec.labor_name || "").trim()
+    );
+    if (!hasAnyId) {
+      return {
+        ok: false,
+        statusCode: 400,
+        message: "Applicant identifier (Passport No or Labor ID) is required.",
+      };
+    }
+  }
+
+  let reportRows: Record<string, unknown>[] = inputRecords.map((r) => ({ ...r }));
+  const needsLookup = reportRows.some((r) => !String(r.passport_no || "").trim());
+  if (needsLookup) {
+    const resolved = await resolveMissingPassportsInReportRows(params.session, reportRows);
     if (!resolved.ok) {
       return resolved;
     }
-    const firstResolved = resolved.rows[0];
-    if (firstResolved && typeof firstResolved === "object" && !Array.isArray(firstResolved)) {
-      bodyToSend = firstResolved as Record<string, unknown>;
-    }
+    reportRows = resolved.rows.filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item) && typeof item === "object" && !Array.isArray(item)
+    );
+  }
+
+  // Enforce passport matching (no name-only guessing) and preserve passport_no as string
+  const missingPassportAfterLookup = reportRows.some(
+    (r) => !String(r.passport_no || "").trim()
+  );
+  if (missingPassportAfterLookup) {
+    return {
+      ok: false,
+      statusCode: 400,
+      message:
+        "Passport No is required to match this applicant safely; enable Show Passport No on LMIS or verify Labor ID in the Travel Agency System.",
+    };
   }
 
   return postAgencyRpc<DepartureImportResponse>(
     params.session,
     "agency_tracking.api.placement.write",
     "import_departure_report",
-    bodyToSend
+    {
+      report: reportRows,
+    }
   );
 }

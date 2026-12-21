@@ -1,27 +1,28 @@
 # LMIS Departure & Flight Ticket Backend Integration Contract
 
 **Extension Repository:** `lmis-contracts-extension/` (`Ethio-LMIS Contracts Collector` v1.1.0, Manifest V3)  
-**Backend Endpoint:** `POST /api/method/agency_tracking.api.placement.write?op=import_departure_report`  
-**Scope:** Single-applicant **Applicant Detail** (`Mode B`) extraction and automatic frontend synchronization.
+**Target Operation:** `POST /api/method/agency_tracking.api.placement.write?op=import_departure_report`  
+**Backend Status Note:** See [`LMIS_DEPARTURE_TICKET_SYNC_BACKEND_HANDOFF.md`](./LMIS_DEPARTURE_TICKET_SYNC_BACKEND_HANDOFF.md) — `import_departure_report` is deployed on `placement.write` and requires a `report` JSON payload (`"report is required: The LMIS page as JSON rows or as copied text."`), while authenticated verification of separated Departure + Ticket records remains pending backend confirmation.
 
 ---
 
-## 1. Extension-to-Backend Integration (`import_departure_report`)
+## 1. Independent Extraction Model (`departureDetailScanner.ts`)
 
-- **`submitLmisDepartureImport()`** (`lmis-contracts-extension/src/lib/agencyClient.ts`) posts directly to:
-  `POST /api/method/agency_tracking.api.placement.write?op=import_departure_report`
-  using the user's browser session cookies and `X-Frappe-CSRF-Token` (with automatic CSRF refresh retry on `400 CSRFTokenError`).
-- When `Passport No` is hidden on the LMIS detail view (`passport_no` absent), the extension resolves the real `passport_number` beforehand using `clearance.read?op=list_lmis_checks` / `applicant.read?op=list_applicants` strictly by `labor_id` or unique normalized `full_name`.
-- Triggered both:
-  1. Automatically alongside Mode B detail sync when the extension popup opens on an LMIS Applicant Detail page (`handleSaveToSystem`).
-  2. Manually when clicking **Extract departure information** (`handleExtractDepartureClick`) after opening the `Flight Ticket` / `Get Ticket` view.
-- After every successful backend save, the extension dispatches `LMIS_IMPORT_COMPLETED` to open agency portal tabs, and the agency frontend invalidates and refreshes queries (plus 30-second background polling).
+1. **Departure (`Departed on` timeline milestone only):**
+   - `departure_status`: `"Departed" | "Pending" | "Not departed" | "Unknown" | "Ambiguous"`.
+   - Never inferred from `ticket_status === "Ticketed"`, past flight dates, or the horizontal `Flight Ticket` stepper badge.
+   - Only includes `date` (`YYYY-MM-DD`) and `time` (`HH:mm`) when `Departed on` is completed and valid.
+2. **Ticket (`Flight Tickets` section & `Get Ticket` modal):**
+   - `ticket_status`: `"Ticketed" | "Pending"`.
+   - `ticket_number`: mapped only from established ticket sources (`eTicket Receipt(s)`, explicit `Ticket Number`/`Ticket No`, QR `Ref:`, or numeric e-ticket `Booking Reference`). Short alphanumeric booking references or PNR codes (`booking_reference`, `pnr`) are kept separate.
+   - `flight_number`, `departure_date`, `departure_time`: extracted from itinerary details (`Flight Ticket PDF Viewer` opened via `Get Ticket` or explicit itinerary labels). Metadata timestamps (`Ticketed At`, `Created At`, `Paid At`, `Expires At`, `Last Updated`) are excluded.
+   - Incomplete `Ticketed` guard: if `flight_number`, `departure_date`, or `departure_time` is not visible yet, the extension reports missing fields (`Click Get Ticket on LMIS, then click Rescan`) and holds back the incomplete Ticketed record instead of silently submitting it.
 
 ---
 
-## 2. Exact JSON Payloads Sent to `import_departure_report`
+## 2. Exact Individual Record Schemas Sent Inside `{ "report": [...] }`
 
-### A. Departure Pending (Timeline `Departed on: Pending`, no Flight Ticket view active)
+### Departure Pending
 ```json
 {
   "passport_no": "EQ7788990",
@@ -31,7 +32,7 @@
 }
 ```
 
-### B. Departed (`Departed on` milestone completed)
+### Departed
 ```json
 {
   "passport_no": "EQ7788990",
@@ -43,7 +44,7 @@
 }
 ```
 
-### C. Ticket (`Ticketed` — Flight Ticket has `ticket_number`)
+### Ticketed
 ```json
 {
   "passport_no": "EQ7788990",
@@ -57,9 +58,8 @@
   "departure_time": "21:55"
 }
 ```
-*(Includes `"airline"` when explicitly present on the page.)*
 
-### D. Pending Ticket (Flight Ticket view present without `ticket_number`)
+### Pending Ticket
 ```json
 {
   "passport_no": "EQ7788990",
@@ -70,33 +70,4 @@
 }
 ```
 
----
-
-## 3. Exact TypeScript Interface
-
-```ts
-export type NormalizedTicketStatus = "Ticketed" | "Pending";
-
-export type CombinedDepartureSystemStatus =
-  | "Departed"
-  | "Ticketed"
-  | "Pending"
-  | "Not departed"
-  | "Unknown"
-  | "Ambiguous";
-
-export interface DepartureExtractionPayload {
-  passport_no?: string;
-  labor_name?: string;
-  labor_id?: string;
-  status: CombinedDepartureSystemStatus;
-  date?: string;
-  time?: string;
-  ticket_status?: NormalizedTicketStatus;
-  ticket_number?: string;
-  airline?: string;
-  flight_number?: string;
-  departure_date?: string;
-  departure_time?: string;
-}
-```
+*(Airline is included as `"airline"` only if explicitly available. Leading zeros on strings are preserved. Records without a resolved `passport_no` are not sent as name-only requests.)*
