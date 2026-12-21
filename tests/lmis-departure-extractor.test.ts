@@ -11,7 +11,10 @@ import {
   type SeparatedDepartureTicketBundle,
 } from "../lmis-contracts-extension/src/lib/departureDetailScanner";
 import { scanPageForContractsTables } from "../lmis-contracts-extension/src/lib/contractsDomScanner";
-import { submitLmisDepartureImport } from "../lmis-contracts-extension/src/lib/agencyClient";
+import {
+  evaluateDepartureImportResponse,
+  submitLmisDepartureImport,
+} from "../lmis-contracts-extension/src/lib/agencyClient";
 import type { ExtensionAuthSession } from "../lmis-contracts-extension/src/lib/extensionAuth";
 import { fetchOperationalWorkspaceDataV2 } from "../src/lib/api/v2/operational";
 
@@ -738,11 +741,25 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Separation and Sync", 
       }
 
       if (urlStr.includes("op=import_departure_report")) {
+        const rows = Array.isArray(parsedBody?.report)
+          ? parsedBody.report.map((row: any, i: number) => ({
+              line: i + 1,
+              type: row.ticket_status ? "ticket" : "departure",
+              passport_no: row.passport_no,
+              result: "updated",
+              departure_status: row.ticket_status ? undefined : row.status,
+              ticket_status: row.ticket_status || undefined,
+              ticket_number: row.ticket_number || undefined,
+              flight_number: row.flight_number || undefined,
+            }))
+          : [];
         return new Response(
           JSON.stringify({
             message: {
               ok: true,
-              message: "Imported cleanly",
+              dry_run: false,
+              summary: { total: rows.length, updated: rows.length, unchanged: 0, failed: 0 },
+              rows,
             },
           }),
           { status: 200, headers: { "content-type": "application/json" } }
@@ -850,6 +867,106 @@ describe("LMIS Applicant Detail Flight Ticket & Departure Separation and Sync", 
       });
       assert.equal(resNoPassport.ok, false);
       assert.equal(sentRequests.some((r) => r.url.includes("op=import_departure_report")), false);
+
+      // D. Rejects Labor ID mismatch when hidden passport_no resolves to a completely different applicant name
+      sentRequests.length = 0;
+      const resMismatch = await submitLmisDepartureImport({
+        session,
+        records: [
+          {
+            labor_name: "BUSSER FOZIYA AMAN",
+            labor_id: "EF10573645",
+            status: "Pending",
+          },
+        ],
+      });
+      assert.equal(resMismatch.ok, false);
+      assert.equal(resMismatch.statusCode, 409);
+      assert.ok(resMismatch.message.includes("HAREGEWOYIN"));
+      assert.equal(sentRequests.some((r) => r.url.includes("op=import_departure_report")), false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("14b. HTTP 200 non-persisting / dry-run / partial-failure responses never report Saved success", async () => {
+    const emptyEval = evaluateDepartureImportResponse({}, [{ status: "Pending" }]);
+    assert.equal(emptyEval.persisted, false);
+    assert.ok(emptyEval.errorMessage?.includes("without confirming"));
+
+    const dryRunEval = evaluateDepartureImportResponse({ dry_run: true, summary: { updated: 0 } }, [
+      { status: "Pending" },
+    ]);
+    assert.equal(dryRunEval.persisted, false);
+    assert.equal(dryRunEval.isDryRun, true);
+
+    const notFoundEval = evaluateDepartureImportResponse(
+      {
+        dry_run: false,
+        summary: { total: 2, updated: 0, not_found: 2 },
+        rows: [
+          { line: 1, type: "departure", result: "not_found", reason: "No matching placement" },
+          { line: 2, type: "ticket", result: "not_found", reason: "No matching placement" },
+        ],
+      },
+      [
+        { passport_no: "EQ7788990", status: "Pending" },
+        { passport_no: "EQ7788990", status: "Ticketed", ticket_status: "Ticketed", ticket_number: "0715282907000" },
+      ]
+    );
+    assert.equal(notFoundEval.persisted, false);
+    assert.equal(notFoundEval.departureOutcome, "failed");
+    assert.equal(notFoundEval.ticketOutcome, "failed");
+    assert.ok(notFoundEval.errorMessage?.includes("No matching placement"));
+
+    const partialEval = evaluateDepartureImportResponse(
+      {
+        dry_run: false,
+        summary: { total: 2, updated: 1, invalid: 1 },
+        rows: [
+          { line: 1, type: "departure", result: "updated", departure_status: "Pending" },
+          { line: 2, type: "ticket", result: "invalid", reason: "Placement is not Stamped yet" },
+        ],
+      },
+      [
+        { passport_no: "EQ7788990", status: "Pending" },
+        { passport_no: "EQ7788990", status: "Ticketed", ticket_status: "Ticketed", ticket_number: "0715282907000" },
+      ]
+    );
+    assert.equal(partialEval.persisted, true);
+    assert.equal(partialEval.allSucceeded, false);
+    assert.equal(partialEval.partialFailure, true);
+    assert.equal(partialEval.departureOutcome, "updated");
+    assert.equal(partialEval.ticketOutcome, "failed");
+    assert.equal(partialEval.ticketReason, "Placement is not Stamped yet");
+
+    // Verify submitLmisDepartureImport turns HTTP 200 not_found into ok: false
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          message: {
+            dry_run: false,
+            summary: { total: 1, updated: 0, not_found: 1 },
+            rows: [{ line: 1, result: "not_found", reason: "Applicant not found in Placement" }],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )) as typeof fetch;
+
+    const session: ExtensionAuthSession = {
+      agencyOrigin: "https://travel-agency-workflow-c9cp.vercel.app",
+      csrfToken: "test-csrf",
+      user: { email: "staff@agency.com", fullName: "Staff User", roles: ["Ticketer"] },
+    };
+
+    try {
+      const res = await submitLmisDepartureImport({
+        session,
+        records: [{ passport_no: "EQ7788990", status: "Pending" }],
+      });
+      assert.equal(res.ok, false);
+      assert.ok(res.message.includes("Applicant not found in Placement"));
     } finally {
       globalThis.fetch = originalFetch;
     }

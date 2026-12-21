@@ -2769,7 +2769,21 @@ async function postAgencyRpc(session, methodPath, op, body, isCsrfRetry = false)
         message: res.status === 400 && isCsrfError ? "We could not verify your session. Please sign in again." : res.status === 401 ? "Your sign-in session has expired. Please sign in again." : res.status === 403 ? "Your account does not have permission to use this feature." : rawMsg || (res.status >= 500 ? "The agency service is temporarily unavailable." : "We could not complete the request. Please try again.")
       };
     }
-    const payload = parsed && typeof parsed === "object" && "message" in parsed && parsed.message ? parsed.message : parsed;
+    const payload = parsed && typeof parsed === "object" && "message" in parsed && parsed.message !== void 0 ? parsed.message : parsed;
+    const payloadObj = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : null;
+    const hasEmbeddedExc = Boolean(parsed?.exc || parsed?.exc_type || parsed?.exception);
+    const hasPayloadFailureFlag = payloadObj !== null && (payloadObj.ok === false || payloadObj.success === false || Boolean(payloadObj.error) || Array.isArray(payloadObj.errors) && payloadObj.errors.length > 0);
+    if (hasEmbeddedExc || hasPayloadFailureFlag) {
+      const embeddedErrMsg = typeof payloadObj?.error === "string" && payloadObj.error.trim() || (Array.isArray(payloadObj?.errors) && payloadObj.errors.length > 0 ? payloadObj.errors.map(
+        (e) => typeof e === "string" ? e : e?.message || e?.reason || JSON.stringify(e)
+      ).filter(Boolean).join(" \u2022 ") : "") || typeof payloadObj?.reason === "string" && payloadObj.reason.trim() || typeof payloadObj?.message === "string" && payloadObj.message.trim() || extractBackendErrorMessage(parsed, "") || "The backend rejected this update.";
+      return {
+        ok: false,
+        statusCode: res.status,
+        data: payload,
+        message: embeddedErrMsg
+      };
+    }
     return {
       ok: true,
       statusCode: res.status,
@@ -2890,7 +2904,7 @@ function extractLookupRows(payload) {
 function getCandidateDisplayName(item) {
   return String(item.full_name || "").trim() || [item.first_name, item.middle_name, item.last_name].map((part) => String(part || "").trim()).filter(Boolean).join(" ");
 }
-function pickUniquePassport(candidates, predicate) {
+function pickUniqueCandidate(candidates, predicate) {
   const distinct = /* @__PURE__ */ new Map();
   for (const item of candidates) {
     if (!item || typeof item !== "object" || !predicate(item)) continue;
@@ -2898,16 +2912,35 @@ function pickUniquePassport(candidates, predicate) {
     const normPassport = normalizeIdToken(rawPassport);
     if (!normPassport) continue;
     if (!distinct.has(normPassport)) {
-      distinct.set(normPassport, rawPassport);
+      distinct.set(normPassport, {
+        passportNo: rawPassport,
+        displayName: getCandidateDisplayName(item)
+      });
     }
   }
   if (distinct.size === 1) {
-    return { status: "matched", passportNo: Array.from(distinct.values())[0] };
+    const only = Array.from(distinct.values())[0];
+    return { status: "matched", passportNo: only.passportNo, displayName: only.displayName };
   }
   if (distinct.size > 1) {
     return { status: "ambiguous" };
   }
   return { status: "none" };
+}
+function pickUniquePassport(candidates, predicate) {
+  const res = pickUniqueCandidate(candidates, predicate);
+  if (res.status === "matched") {
+    return { status: "matched", passportNo: res.passportNo };
+  }
+  return res;
+}
+function namesShareAnyToken(nameA, nameB) {
+  const tokensA = normalizePersonName(nameA).split(" ").filter((t) => t.length >= 2);
+  const tokensB = new Set(
+    normalizePersonName(nameB).split(" ").filter((t) => t.length >= 2)
+  );
+  if (tokensA.length === 0 || tokensB.size === 0) return true;
+  return tokensA.some((t) => tokensB.has(t));
 }
 async function resolveMissingPassportsInReportRows(session, rows) {
   const needsResolution = rows.some(
@@ -2951,7 +2984,7 @@ async function resolveMissingPassportsInReportRows(session, rows) {
         return { ok: false, statusCode: 401, message: checksByIdRes.message };
       }
       if (checksByIdRes.ok) {
-        const pick = pickUniquePassport(
+        const pick = pickUniqueCandidate(
           extractLookupRows(checksByIdRes.data),
           (c) => normalizeIdToken(c.labor_id) === normLaborId
         );
@@ -2963,6 +2996,13 @@ async function resolveMissingPassportsInReportRows(session, rows) {
           };
         }
         if (pick.status === "matched") {
+          if (normLaborName && pick.displayName && !namesShareAnyToken(laborName, pick.displayName)) {
+            return {
+              ok: false,
+              statusCode: 409,
+              message: `Labor ID "${laborId}" is assigned to "${pick.displayName}" in the Travel Agency System, not "${laborName}". Enable Show Passport No on LMIS or correct the Labor ID.`
+            };
+          }
           matchedPassport = pick.passportNo;
         }
       }
@@ -3033,7 +3073,10 @@ async function resolveMissingPassportsInReportRows(session, rows) {
       if (applicantsRes.ok) {
         const appRows = extractLookupRows(applicantsRes.data);
         if (normLaborId) {
-          const byId = pickUniquePassport(appRows, (c) => normalizeIdToken(c.labor_id) === normLaborId);
+          const byId = pickUniqueCandidate(
+            appRows,
+            (c) => normalizeIdToken(c.labor_id) === normLaborId
+          );
           if (byId.status === "ambiguous") {
             return {
               ok: false,
@@ -3041,7 +3084,16 @@ async function resolveMissingPassportsInReportRows(session, rows) {
               message: `Multiple applicants matched Labor ID "${laborId}". Enable Show Passport No on the LMIS page to identify the right applicant.`
             };
           }
-          if (byId.status === "matched") matchedPassport = byId.passportNo;
+          if (byId.status === "matched") {
+            if (normLaborName && byId.displayName && !namesShareAnyToken(laborName, byId.displayName)) {
+              return {
+                ok: false,
+                statusCode: 409,
+                message: `Labor ID "${laborId}" is assigned to "${byId.displayName}" in the Travel Agency System, not "${laborName}". Enable Show Passport No on LMIS or correct the Labor ID.`
+              };
+            }
+            matchedPassport = byId.passportNo;
+          }
         }
         if (!matchedPassport && normLaborName) {
           const byName = pickUniquePassport(
@@ -3080,6 +3132,294 @@ async function submitLmisReportImport(params) {
     report: normalizedReport,
     ...params.dryRun ? { dry_run: 1 } : {}
   });
+}
+var UPDATED_RESULT_TOKENS = /* @__PURE__ */ new Set([
+  "updated",
+  "changed",
+  "saved",
+  "recorded",
+  "persisted",
+  "issued",
+  "ticketed",
+  "departed",
+  "completed",
+  "success",
+  "ok"
+]);
+var UNCHANGED_RESULT_TOKENS = /* @__PURE__ */ new Set([
+  "unchanged",
+  "already_changed",
+  "already_recorded",
+  "already_departed",
+  "already_ticketed",
+  "already_issued",
+  "replayed"
+]);
+var FAILED_RESULT_TOKENS = /* @__PURE__ */ new Set([
+  "not_found",
+  "ambiguous",
+  "conflict",
+  "labor_id_conflict",
+  "needs_attention",
+  "needs_review",
+  "invalid",
+  "failed",
+  "error",
+  "rejected",
+  "blocked",
+  "skipped"
+]);
+function classifyRowResultToken(raw) {
+  const norm = String(raw || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (!norm) return "unknown";
+  if (UPDATED_RESULT_TOKENS.has(norm)) return "updated";
+  if (UNCHANGED_RESULT_TOKENS.has(norm)) return "unchanged";
+  if (FAILED_RESULT_TOKENS.has(norm)) return "failed";
+  return "unknown";
+}
+function inferSubmittedKindForLine(submitted, lineNum) {
+  if (!lineNum || lineNum < 1 || lineNum > submitted.length) return null;
+  const item = submitted[lineNum - 1];
+  if (!item) return null;
+  return item.ticket_status || String(item.status || "") === "Ticketed" ? "ticket" : "departure";
+}
+function inferRowKind(row, submitted, idx) {
+  const explicitType = String(row.type || row.record_type || "").trim().toLowerCase();
+  if (explicitType === "ticket" || explicitType === "flight_ticket") return "ticket";
+  if (explicitType === "departure") return "departure";
+  if (row.ticket_status !== void 0 && row.ticket_status !== null && String(row.ticket_status).trim() !== "") {
+    return "ticket";
+  }
+  if (row.ticket_number !== void 0 && row.ticket_number !== null && String(row.ticket_number).trim() !== "") {
+    return "ticket";
+  }
+  if (String(row.status || "").trim().toLowerCase() === "ticketed") {
+    return "ticket";
+  }
+  const byLine = inferSubmittedKindForLine(submitted, Number(row.line || idx + 1));
+  if (byLine) return byLine;
+  return "unknown";
+}
+function combineGroupOutcomes(outcomes) {
+  if (outcomes.length === 0) return { outcome: "none" };
+  const failed = outcomes.find((o) => o.outcome === "failed");
+  if (failed) {
+    return { outcome: "failed", reason: failed.reason };
+  }
+  if (outcomes.some((o) => o.outcome === "updated")) {
+    return { outcome: "updated" };
+  }
+  return { outcome: "unchanged" };
+}
+function evaluateDepartureImportResponse(data, submittedRecords = []) {
+  const wantDeparture = submittedRecords.some(
+    (r) => !r.ticket_status && String(r.status || "") !== "Ticketed"
+  );
+  const wantTicket = submittedRecords.some(
+    (r) => Boolean(r.ticket_status) || String(r.status || "") === "Ticketed"
+  );
+  if (!data || typeof data !== "object") {
+    return {
+      persisted: false,
+      allSucceeded: false,
+      partialFailure: false,
+      isDryRun: false,
+      departureOutcome: wantDeparture ? "failed" : "none",
+      ticketOutcome: wantTicket ? "failed" : "none",
+      updatedCount: 0,
+      unchangedCount: 0,
+      failedCount: submittedRecords.length || 1,
+      errorMessage: "Backend returned an empty response and did not confirm saving changes.",
+      successSummaryText: ""
+    };
+  }
+  if (data.dry_run === true || data.dry_run === 1) {
+    return {
+      persisted: false,
+      allSucceeded: false,
+      partialFailure: false,
+      isDryRun: true,
+      departureOutcome: wantDeparture ? "failed" : "none",
+      ticketOutcome: wantTicket ? "failed" : "none",
+      updatedCount: 0,
+      unchangedCount: 0,
+      failedCount: submittedRecords.length || 1,
+      errorMessage: "Backend returned a preview (dry run) without saving changes to the database.",
+      successSummaryText: ""
+    };
+  }
+  if (data.ok === false || data.success === false || Boolean(data.error) || Array.isArray(data.errors) && data.errors.length > 0) {
+    const errText = typeof data.error === "string" && data.error.trim() || (Array.isArray(data.errors) && data.errors.length > 0 ? data.errors.map((e) => typeof e === "string" ? e : JSON.stringify(e)).join(" \u2022 ") : "") || String(data.message || data.reason || "").trim() || "Backend rejected the Departure/Ticket update.";
+    return {
+      persisted: false,
+      allSucceeded: false,
+      partialFailure: false,
+      isDryRun: false,
+      departureOutcome: wantDeparture ? "failed" : "none",
+      ticketOutcome: wantTicket ? "failed" : "none",
+      departureReason: wantDeparture ? errText : void 0,
+      ticketReason: wantTicket ? errText : void 0,
+      updatedCount: 0,
+      unchangedCount: 0,
+      failedCount: submittedRecords.length || 1,
+      errorMessage: errText,
+      successSummaryText: ""
+    };
+  }
+  const rows = Array.isArray(data.rows) ? data.rows : [];
+  const summary = data.summary && typeof data.summary === "object" ? data.summary : void 0;
+  if (rows.length > 0) {
+    const depItems = [];
+    const tktItems = [];
+    const genericItems = [];
+    const failureReasons = [];
+    const persistedDescriptions = [];
+    let updatedCount = 0;
+    let unchangedCount = 0;
+    let failedCount = 0;
+    rows.forEach((row, idx) => {
+      const cls = classifyRowResultToken(row.result || row.outcome || row.status);
+      const rowReason = String(row.reason || row.error || row.message || "").trim();
+      let mapped;
+      if (cls === "updated") {
+        mapped = "updated";
+        updatedCount++;
+      } else if (cls === "unchanged") {
+        mapped = "unchanged";
+        unchangedCount++;
+      } else if (cls === "failed") {
+        mapped = "failed";
+        failedCount++;
+      } else {
+        mapped = "failed";
+        failedCount++;
+      }
+      if (mapped === "failed") {
+        const prefix = row.result ? `${row.result}: ` : "";
+        failureReasons.push(
+          rowReason ? `${prefix}${rowReason}` : `${row.result || "unconfirmed"} on line ${row.line || idx + 1}`
+        );
+      } else {
+        const labelParts = [
+          row.departure_status ? `Departure: ${row.departure_status}` : "",
+          row.ticket_status ? `Ticket: ${row.ticket_status}${row.ticket_number ? ` (${row.ticket_number}${row.flight_number ? ` \u2022 ${row.flight_number}` : ""})` : ""}` : ""
+        ].filter(Boolean);
+        if (labelParts.length > 0) {
+          persistedDescriptions.push(labelParts.join(" \u2022 "));
+        }
+      }
+      const kind = inferRowKind(row, submittedRecords, idx);
+      const entry = { outcome: mapped, reason: rowReason || row.result || void 0 };
+      if (kind === "departure") depItems.push(entry);
+      else if (kind === "ticket") tktItems.push(entry);
+      else genericItems.push(entry);
+    });
+    const depRes = depItems.length > 0 ? combineGroupOutcomes(depItems) : wantDeparture && genericItems.length > 0 ? combineGroupOutcomes(genericItems) : wantDeparture ? { outcome: "none" } : { outcome: "none" };
+    const tktRes = tktItems.length > 0 ? combineGroupOutcomes(tktItems) : wantTicket && genericItems.length > 0 ? combineGroupOutcomes(genericItems) : wantTicket ? { outcome: "none" } : { outcome: "none" };
+    const successCount = updatedCount + unchangedCount;
+    const persisted = successCount > 0;
+    const allSucceeded = persisted && failedCount === 0;
+    const partialFailure = persisted && failedCount > 0;
+    const serverMsg2 = String(data.message || data.reason || "").trim();
+    return {
+      persisted,
+      allSucceeded,
+      partialFailure,
+      isDryRun: false,
+      departureOutcome: depRes.outcome,
+      departureReason: depRes.reason,
+      ticketOutcome: tktRes.outcome,
+      ticketReason: tktRes.reason,
+      updatedCount,
+      unchangedCount,
+      failedCount,
+      errorMessage: failedCount > 0 ? failureReasons.join(" \u2022 ") || serverMsg2 || "One or more records were not saved by backend." : void 0,
+      successSummaryText: serverMsg2 || persistedDescriptions.join(" \u2022 ") || `${updatedCount} updated${unchangedCount > 0 ? `, ${unchangedCount} already up to date` : ""}`
+    };
+  }
+  if (summary) {
+    const updatedCount = Number(
+      summary.updated ?? summary.changed ?? summary.saved ?? summary.recorded ?? summary.persisted ?? 0
+    );
+    const unchangedCount = Number(
+      summary.unchanged ?? summary.already_changed ?? summary.already_recorded ?? summary.already_departed ?? summary.already_ticketed ?? summary.already_issued ?? 0
+    );
+    const failedCount = Number(summary.not_found ?? 0) + Number(summary.ambiguous ?? 0) + Number(summary.conflict ?? 0) + Number(summary.labor_id_conflict ?? 0) + Number(summary.needs_attention ?? 0) + Number(summary.needs_review ?? 0) + Number(summary.invalid ?? 0) + Number(summary.failed ?? 0) + Number(summary.rejected ?? 0) + Number(summary.blocked ?? 0) + Number(summary.skipped ?? 0);
+    const successCount = updatedCount + unchangedCount;
+    const persisted = successCount > 0;
+    const allSucceeded = persisted && failedCount === 0;
+    const partialFailure = persisted && failedCount > 0;
+    const serverMsg2 = String(data.message || data.reason || "").trim();
+    const summaryFailParts = [];
+    for (const k of [
+      "not_found",
+      "ambiguous",
+      "conflict",
+      "labor_id_conflict",
+      "needs_attention",
+      "needs_review",
+      "invalid",
+      "failed",
+      "rejected",
+      "blocked",
+      "skipped"
+    ]) {
+      if (Number(summary[k] ?? 0) > 0) {
+        summaryFailParts.push(`${summary[k]} ${k.replace(/_/g, " ")}`);
+      }
+    }
+    return {
+      persisted,
+      allSucceeded,
+      partialFailure,
+      isDryRun: false,
+      departureOutcome: wantDeparture ? allSucceeded ? updatedCount > 0 ? "updated" : "unchanged" : persisted ? "unchanged" : "failed" : "none",
+      ticketOutcome: wantTicket ? allSucceeded ? updatedCount > 0 ? "updated" : "unchanged" : "failed" : "none",
+      updatedCount,
+      unchangedCount,
+      failedCount: failedCount || (persisted ? 0 : submittedRecords.length || 1),
+      errorMessage: !allSucceeded ? serverMsg2 || summaryFailParts.join(", ") || "Backend processed the request with 0 saved updates." : void 0,
+      successSummaryText: serverMsg2 || `${updatedCount} updated${unchangedCount > 0 ? `, ${unchangedCount} already up to date` : ""}`
+    };
+  }
+  const flatResultClass = classifyRowResultToken(data.result);
+  const hasExplicitPersistenceSignal = flatResultClass === "updated" || flatResultClass === "unchanged" || Array.isArray(data.updated_fields) && data.updated_fields.length > 0 || data.ok === true && Boolean(
+    data.placement || data.applicant || data.departure_status || data.ticket_status || data.ticket_number || data.departed_on
+  );
+  if (flatResultClass === "failed" || !hasExplicitPersistenceSignal) {
+    const serverMsg2 = String(data.message || data.reason || "").trim();
+    return {
+      persisted: false,
+      allSucceeded: false,
+      partialFailure: false,
+      isDryRun: false,
+      departureOutcome: wantDeparture ? "failed" : "none",
+      ticketOutcome: wantTicket ? "failed" : "none",
+      updatedCount: 0,
+      unchangedCount: 0,
+      failedCount: submittedRecords.length || 1,
+      errorMessage: serverMsg2 || "Backend returned HTTP 200 without confirming any database update.",
+      successSummaryText: ""
+    };
+  }
+  const outcomeKind = flatResultClass === "unchanged" ? "unchanged" : "updated";
+  const serverMsg = String(data.message || data.reason || "").trim();
+  const flatParts = [
+    data.departure_status ? `Departure: ${data.departure_status}` : "",
+    data.ticket_status ? `Ticket: ${data.ticket_status}${data.ticket_number ? ` (${data.ticket_number}${data.flight_number ? ` \u2022 ${data.flight_number}` : ""})` : ""}` : ""
+  ].filter(Boolean);
+  return {
+    persisted: true,
+    allSucceeded: true,
+    partialFailure: false,
+    isDryRun: false,
+    departureOutcome: wantDeparture ? outcomeKind : "none",
+    ticketOutcome: wantTicket ? outcomeKind : "none",
+    updatedCount: outcomeKind === "updated" ? submittedRecords.length || 1 : 0,
+    unchangedCount: outcomeKind === "unchanged" ? submittedRecords.length || 1 : 0,
+    failedCount: 0,
+    successSummaryText: serverMsg || flatParts.join(" \u2022 ") || "Saved to Travel Agency System."
+  };
 }
 async function submitLmisDepartureImport(params) {
   const inputRecords = Array.isArray(params.records) && params.records.length > 0 ? params.records : params.payload ? [params.payload] : [];
@@ -3123,7 +3463,7 @@ async function submitLmisDepartureImport(params) {
       message: "Passport No is required to match this applicant safely; enable Show Passport No on LMIS or verify Labor ID in the Travel Agency System."
     };
   }
-  return postAgencyRpc(
+  const rpcRes = await postAgencyRpc(
     params.session,
     "agency_tracking.api.placement.write",
     "import_departure_report",
@@ -3131,6 +3471,26 @@ async function submitLmisDepartureImport(params) {
       report: reportRows
     }
   );
+  if (!rpcRes.ok) {
+    return rpcRes;
+  }
+  const evaluation = evaluateDepartureImportResponse(rpcRes.data, reportRows);
+  if (!evaluation.persisted) {
+    return {
+      ok: false,
+      statusCode: rpcRes.statusCode,
+      data: rpcRes.data,
+      evaluation,
+      message: evaluation.errorMessage || "Backend did not save Departure or Ticket changes."
+    };
+  }
+  return {
+    ok: true,
+    statusCode: rpcRes.statusCode,
+    data: rpcRes.data,
+    evaluation,
+    message: evaluation.partialFailure ? evaluation.errorMessage || "Partial sync failure." : evaluation.successSummaryText
+  };
 }
 
 // src/popup/popup.ts
@@ -3491,29 +3851,65 @@ async function syncDeparturePayloadToBackend(scan, bundle) {
       attempted: true,
       ok: false,
       incompleteTicketOnly: false,
+      evaluation: depRes.evaluation,
       summaryText: depRes.message || "Departure & Ticket sync failed."
+    };
+  }
+  const evaluation = depRes.evaluation;
+  const heldTicketNote = !bundle.ticketComplete ? "Open 'Get Ticket' on LMIS and Rescan to sync flight number and flight date" : "";
+  if (evaluation?.partialFailure) {
+    void notifyOpenAgencyTabsOfImport(authSession.agencyOrigin);
+    const parts = [];
+    if (evaluation.departureOutcome === "updated" || evaluation.departureOutcome === "unchanged") {
+      parts.push(
+        `Departure ${evaluation.departureOutcome === "unchanged" ? "verified" : "saved"} (${scan.departure_status})`
+      );
+    } else if (evaluation.departureOutcome === "failed") {
+      parts.push(
+        `Departure failed${evaluation.departureReason ? ` (${evaluation.departureReason})` : ""}`
+      );
+    }
+    if (evaluation.ticketOutcome === "updated" || evaluation.ticketOutcome === "unchanged") {
+      parts.push(
+        `Ticket ${evaluation.ticketOutcome === "unchanged" ? "verified" : "saved"} (${scan.ticket.ticket_status})`
+      );
+    } else if (evaluation.ticketOutcome === "failed") {
+      parts.push(
+        `Ticket failed${evaluation.ticketReason ? ` (${evaluation.ticketReason})` : ""}`
+      );
+    }
+    if (heldTicketNote) parts.push(heldTicketNote);
+    return {
+      attempted: true,
+      ok: false,
+      partialFailure: true,
+      incompleteTicketOnly: !bundle.ticketComplete,
+      evaluation,
+      summaryText: parts.join(" \u2022 ") || evaluation.errorMessage || "Partial sync failure."
     };
   }
   lastSubmittedDepartureKey = dedupKey;
   void notifyOpenAgencyTabsOfImport(authSession.agencyOrigin);
-  const serverMsg = String(depRes.data.message || depRes.data.reason || "").trim();
-  const heldTicketNote = !bundle.ticketComplete ? "Open 'Get Ticket' on LMIS and Rescan to sync flight number and flight date" : "";
-  if (serverMsg) {
-    return {
-      attempted: true,
-      ok: true,
-      incompleteTicketOnly: !bundle.ticketComplete,
-      summaryText: heldTicketNote ? `${serverMsg} \u2022 ${heldTicketNote}` : serverMsg
-    };
+  const verifiedParts = [];
+  if (evaluation?.departureOutcome === "updated" || evaluation?.departureOutcome === "unchanged") {
+    const verb = evaluation.departureOutcome === "updated" ? "saved" : "unchanged";
+    verifiedParts.push(`Departure: ${scan.departure_status} (${verb})`);
   }
-  const depPart = bundle.departure ? `Departure: ${bundle.departure.status}` : "";
-  const ticketPart = bundle.ticket && bundle.ticketComplete ? bundle.ticket.ticket_status === "Ticketed" ? `Ticket: Ticketed (${bundle.ticket.ticket_number}${bundle.ticket.flight_number ? ` \u2022 ${bundle.ticket.flight_number}` : ""})` : "Ticket: Pending" : "";
-  const parts = [depPart, ticketPart, heldTicketNote].filter(Boolean);
+  if (evaluation?.ticketOutcome === "updated" || evaluation?.ticketOutcome === "unchanged") {
+    const verb = evaluation.ticketOutcome === "updated" ? "saved" : "unchanged";
+    const tktLabel = scan.ticket.ticket_status === "Ticketed" && scan.ticket.ticket_number ? `${scan.ticket.ticket_status} (${scan.ticket.ticket_number}${scan.ticket.flight_number ? ` \u2022 ${scan.ticket.flight_number}` : ""})` : scan.ticket.ticket_status;
+    verifiedParts.push(`Ticket: ${tktLabel} (${verb})`);
+  }
+  if (verifiedParts.length === 0 && evaluation?.successSummaryText) {
+    verifiedParts.push(evaluation.successSummaryText);
+  }
+  if (heldTicketNote) verifiedParts.push(heldTicketNote);
   return {
     attempted: true,
     ok: true,
     incompleteTicketOnly: !bundle.ticketComplete,
-    summaryText: parts.length > 0 ? parts.join(" \u2022 ") : "Saved to Travel Agency System."
+    evaluation,
+    summaryText: verifiedParts.join(" \u2022 ") || "Saved to Travel Agency System."
   };
 }
 function buildCurrentContractsPackage() {
@@ -3997,13 +4393,14 @@ async function handleSaveToSystem() {
       ...parts,
       ...departureNote ? [departureNote] : [],
       ...incompleteTicketMsg ? [incompleteTicketMsg] : [],
-      ...departureFailedMsg ? [`Departure/Ticket sync failed: ${departureFailedMsg}`] : []
+      ...departureFailedMsg ? [departureFailedMsg] : []
     ];
     if (departureFailedMsg) {
       hasSavedCurrentExtraction = false;
+      const depPartOk = Boolean(departureNote);
       showStatus(
         "error",
-        lmisCheckSaved ? "LMIS check saved \u2014 Departure/Ticket sync failed" : "LMIS & Departure sync failed",
+        lmisCheckSaved && depPartOk ? "LMIS check saved \u2014 Partial Departure/Ticket failure" : lmisCheckSaved ? "LMIS check saved \u2014 Departure/Ticket sync failed" : depPartOk ? "Partial Departure/Ticket sync failure" : "LMIS & Departure sync failed",
         combinedDetails.join(" \u2022 ")
       );
       return;

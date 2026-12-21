@@ -8,27 +8,17 @@
 
 ## 1. Exact Error Observed & What Was Verified Live
 
-### What Failed Previously
-When the browser extension extracted a **Mode B Applicant Detail** page, it executed two sequential writes:
-1. `POST /api/method/agency_tracking.api.clearance.write?op=import_lmis_report` with `{ report: [...] }` → **Succeeded** (`1 checked`).
-2. `POST /api/method/agency_tracking.api.placement.write?op=import_departure_report` → **Failed** with:
-   `report is required: The LMIS page as JSON rows or as copied text.`
-
-### Request That Caused the Error (Previously Sent)
-- **HTTP Method & Path:** `POST /api/method/agency_tracking.api.placement.write?op=import_departure_report`
-- **Previous Request Body (flat single object, missing `report` wrapper):**
-```json
-{
-  "passport_no": "EQ7788990",
-  "labor_name": "HAREGEWOYIN KEFELEGH ASFAWU",
-  "labor_id": "EF10573645",
-  "status": "Ticketed",
-  "ticket_status": "Ticketed",
-  "ticket_number": "0715282907000"
-}
-```
-- **Why It Failed:** Probing `placement.write?op=__probe__` confirmed `import_departure_report` exists on `placement.write`, and its Frappe parameter validation requires `report` (`"The LMIS page as JSON rows or as copied text."`), following the same `{ report: [...] }` request pattern as `import_lmis_report`.
-- **Current Unverified Gap:** `import_departure_report` is not yet documented in `src/Assets/new swagger.json` or `FRONTEND_NOTES.md`, and unauthenticated calls to `import_departure_report` and `api_docs.get_swagger_spec` return `HTTP 403 PermissionError`. Therefore, authenticated server acceptance of separated Departure + Ticket records inside `placement.write?op=import_departure_report` has **not yet been verified live**.
+### Live Routing & Response Findings
+1. **Extension -> Vercel Proxy -> Railway Backend Routing Confirmed:**
+   - Probing `POST https://travel-agency-workflow-c9cp.vercel.app/api/method/agency_tracking.api.placement.write?op=__probe__` returned HTTP `417 ValidationError` from Frappe listing `import_departure_report` among valid `placement.write` operations.
+   - `https://agency-internal-production.up.railway.app/v1/me` returned `404` (`text/plain`), confirming Railway serves Frappe `/api/method/*` directly without `/v1` interception.
+   - Vercel `src/app/api/method/[...slug]/route.ts` forwards cookies, `X-Frappe-CSRF-Token`, URL `?op=import_departure_report`, and body `{ report: [...] }` directly to Railway.
+2. **Initial Bug Fixed Earlier (`417 report is required`):**
+   - Initially the extension sent a flat single object without a `report` wrapper, causing Frappe to return `"report is required: The LMIS page as JSON rows or as copied text."`
+3. **Why Applicant Records Remained Unchanged Even After HTTP 200 ("Saved to Travel Agency System"):**
+   - The extension previously treated any HTTP `200` response lacking a top-level string `message` as full database persistence and rendered local extracted data (`Departure: Pending • Ticket: Ticketed (...)`) without checking `ok === false`, `dry_run`, `summary`, or per-row `rows[].result` (`not_found`, `invalid`, `skipped`, `needs_attention`, `ambiguous`, `conflict`).
+   - Additionally, when `Show Passport No` was unchecked on LMIS (`passport_no` omitted), `resolveMissingPassportsInReportRows()` previously trusted `labor_id` alone without checking whether `labor_name` belonged to a completely different applicant (e.g. demo default `EF10573645` while the displayed worker is `BUSSER FOZIYA AMAN`).
+   - **Current Backend Gap (Unauthenticated 403 prevents live DB inspection):** `import_departure_report` is still undocumented in `src/Assets/new swagger.json` and `FRONTEND_NOTES`, and unauthenticated calls to `import_departure_report` and `api_docs.get_swagger_spec` return `HTTP 403 PermissionError`. The backend must ensure `placement.write?op=import_departure_report` parses BOTH Departure rows and Ticket rows inside `{ "report": [...] }` and returns explicit `summary` + `rows` (`result: "updated" | "unchanged" | "not_found" | ...`, `reason`, `updated_fields`).
 
 ---
 

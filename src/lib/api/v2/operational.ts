@@ -120,7 +120,7 @@ async function withFollowUpPlacementDetails(placements: V2PlacementRecord[]): Pr
     await Promise.all(
       missing.slice(start, start + atOnce).map(async ({ p, index }) => {
         const full = await getPlacementV2(p.name).catch(() => null);
-        if (full) {
+        if (full && (!full.name || full.name === p.name)) {
           result[index] = {
             ...p,
             ...(full.contract_signed_date ? { contract_signed_date: full.contract_signed_date } : {}),
@@ -317,6 +317,29 @@ export async function fetchOperationalWorkspaceDataV2(
           if (directPlc?.name && directPlc.status !== "Cancelled") {
             plc = directPlc;
           }
+        }
+      }
+      if (
+        (single || singleId) &&
+        plc?.name &&
+        plc.status !== "Cancelled" &&
+        (!("departure_status" in plc) || !("ticket_status" in plc) || !("flight_number" in plc))
+      ) {
+        const directPlc = await getPlacementV2(plc.name).catch(() => null);
+        if (directPlc?.name === plc.name) {
+          plc = {
+            ...plc,
+            ...(directPlc.ticket_number ? { ticket_number: directPlc.ticket_number } : {}),
+            ...(directPlc.ticket_status ? { ticket_status: directPlc.ticket_status } : {}),
+            ...(directPlc.flight_number ? { flight_number: directPlc.flight_number } : {}),
+            ...(directPlc.flight_date ? { flight_date: directPlc.flight_date } : {}),
+            ...(directPlc.flight_time ? { flight_time: directPlc.flight_time } : {}),
+            ...(directPlc.airline ? { airline: directPlc.airline } : {}),
+            ...(directPlc.departure_status ? { departure_status: directPlc.departure_status } : {}),
+            ...(directPlc.departure_date ? { departure_date: directPlc.departure_date } : {}),
+            ...(directPlc.departure_time ? { departure_time: directPlc.departure_time } : {}),
+            ...(directPlc.departed_on ? { departed_on: directPlc.departed_on } : {}),
+          };
         }
       }
       const dest =

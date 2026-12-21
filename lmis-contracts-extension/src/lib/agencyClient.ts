@@ -171,9 +171,67 @@ export interface ReportImportResponse {
   rows: ReportImportRowResult[];
 }
 
+export interface DepartureImportRowResult {
+  line?: number;
+  type?: "departure" | "ticket" | string;
+  record_type?: "departure" | "ticket" | string;
+  passport_no?: string;
+  passport_number?: string;
+  labor_name?: string;
+  labor_id?: string;
+  status?: string | null;
+  departure_status?: string | null;
+  ticket_status?: string | null;
+  ticket_number?: string | null;
+  flight_number?: string | null;
+  result?: string;
+  outcome?: string;
+  reason?: string | null;
+  error?: string | null;
+  message?: string | null;
+  applicant?: string | null;
+  full_name?: string | null;
+  placement?: string | null;
+  updated_fields?: string[];
+  [key: string]: unknown;
+}
+
+export interface DepartureImportSummary {
+  total?: number;
+  rows?: number;
+  updated?: number;
+  changed?: number;
+  saved?: number;
+  recorded?: number;
+  persisted?: number;
+  unchanged?: number;
+  already_changed?: number;
+  already_recorded?: number;
+  already_departed?: number;
+  already_ticketed?: number;
+  already_issued?: number;
+  not_found?: number;
+  ambiguous?: number;
+  conflict?: number;
+  labor_id_conflict?: number;
+  needs_attention?: number;
+  needs_review?: number;
+  invalid?: number;
+  failed?: number;
+  rejected?: number;
+  blocked?: number;
+  skipped?: number;
+  [key: string]: number | undefined;
+}
+
 export interface DepartureImportResponse {
   ok?: boolean;
+  success?: boolean;
+  dry_run?: boolean | number;
+  complete?: boolean;
   result?: string;
+  error?: string | null;
+  errors?: unknown[];
   message?: string | null;
   reason?: string | null;
   applicant?: string | null;
@@ -192,8 +250,28 @@ export interface DepartureImportResponse {
   departure_time?: string | null;
   departed_on?: string | null;
   updated_fields?: string[];
+  summary?: DepartureImportSummary;
+  rows?: DepartureImportRowResult[];
   warnings?: string[];
   [key: string]: unknown;
+}
+
+export type DepartureGroupOutcome = "updated" | "unchanged" | "failed" | "none";
+
+export interface DepartureImportEvaluation {
+  persisted: boolean;
+  allSucceeded: boolean;
+  partialFailure: boolean;
+  isDryRun: boolean;
+  departureOutcome: DepartureGroupOutcome;
+  departureReason?: string;
+  ticketOutcome: DepartureGroupOutcome;
+  ticketReason?: string;
+  updatedCount: number;
+  unchangedCount: number;
+  failedCount: number;
+  errorMessage?: string;
+  successSummaryText: string;
 }
 
 export interface ApiCallResult<T> {
@@ -201,6 +279,7 @@ export interface ApiCallResult<T> {
   statusCode: number;
   data?: T;
   message: string;
+  evaluation?: DepartureImportEvaluation;
 }
 
 function generateBatchId(): string {
@@ -382,9 +461,50 @@ async function postAgencyRpc<T>(
     }
 
     const payload =
-      parsed && typeof parsed === "object" && "message" in parsed && parsed.message
+      parsed && typeof parsed === "object" && "message" in parsed && parsed.message !== undefined
         ? parsed.message
         : parsed;
+
+    const payloadObj =
+      payload && typeof payload === "object" && !Array.isArray(payload)
+        ? (payload as Record<string, any>)
+        : null;
+
+    // Catch Frappe / backend application errors even when HTTP status is 200
+    const hasEmbeddedExc = Boolean(parsed?.exc || parsed?.exc_type || parsed?.exception);
+    const hasPayloadFailureFlag =
+      payloadObj !== null &&
+      (payloadObj.ok === false ||
+        payloadObj.success === false ||
+        Boolean(payloadObj.error) ||
+        (Array.isArray(payloadObj.errors) && payloadObj.errors.length > 0));
+
+    if (hasEmbeddedExc || hasPayloadFailureFlag) {
+      const embeddedErrMsg =
+        (typeof payloadObj?.error === "string" && payloadObj.error.trim()) ||
+        (Array.isArray(payloadObj?.errors) && payloadObj.errors.length > 0
+          ? payloadObj.errors
+              .map((e: unknown) =>
+                typeof e === "string"
+                  ? e
+                  : (e as Record<string, any>)?.message ||
+                    (e as Record<string, any>)?.reason ||
+                    JSON.stringify(e)
+              )
+              .filter(Boolean)
+              .join(" • ")
+          : "") ||
+        (typeof payloadObj?.reason === "string" && payloadObj.reason.trim()) ||
+        (typeof payloadObj?.message === "string" && payloadObj.message.trim()) ||
+        extractBackendErrorMessage(parsed, "") ||
+        "The backend rejected this update.";
+      return {
+        ok: false,
+        statusCode: res.status,
+        data: payload as T,
+        message: embeddedErrMsg,
+      };
+    }
 
     return {
       ok: true,
@@ -565,27 +685,58 @@ function getCandidateDisplayName(item: Record<string, any>): string {
   );
 }
 
-function pickUniquePassport(
+function pickUniqueCandidate(
   candidates: Record<string, any>[],
   predicate: (item: Record<string, any>) => boolean
-): { status: "matched"; passportNo: string } | { status: "ambiguous" } | { status: "none" } {
-  const distinct = new Map<string, string>();
+):
+  | { status: "matched"; passportNo: string; displayName: string }
+  | { status: "ambiguous" }
+  | { status: "none" } {
+  const distinct = new Map<string, { passportNo: string; displayName: string }>();
   for (const item of candidates) {
     if (!item || typeof item !== "object" || !predicate(item)) continue;
     const rawPassport = String(item.passport_number || "").trim();
     const normPassport = normalizeIdToken(rawPassport);
     if (!normPassport) continue;
     if (!distinct.has(normPassport)) {
-      distinct.set(normPassport, rawPassport);
+      distinct.set(normPassport, {
+        passportNo: rawPassport,
+        displayName: getCandidateDisplayName(item),
+      });
     }
   }
   if (distinct.size === 1) {
-    return { status: "matched", passportNo: Array.from(distinct.values())[0] };
+    const only = Array.from(distinct.values())[0];
+    return { status: "matched", passportNo: only.passportNo, displayName: only.displayName };
   }
   if (distinct.size > 1) {
     return { status: "ambiguous" };
   }
   return { status: "none" };
+}
+
+function pickUniquePassport(
+  candidates: Record<string, any>[],
+  predicate: (item: Record<string, any>) => boolean
+): { status: "matched"; passportNo: string } | { status: "ambiguous" } | { status: "none" } {
+  const res = pickUniqueCandidate(candidates, predicate);
+  if (res.status === "matched") {
+    return { status: "matched", passportNo: res.passportNo };
+  }
+  return res;
+}
+
+function namesShareAnyToken(nameA: string, nameB: string): boolean {
+  const tokensA = normalizePersonName(nameA)
+    .split(" ")
+    .filter((t) => t.length >= 2);
+  const tokensB = new Set(
+    normalizePersonName(nameB)
+      .split(" ")
+      .filter((t) => t.length >= 2)
+  );
+  if (tokensA.length === 0 || tokensB.size === 0) return true;
+  return tokensA.some((t) => tokensB.has(t));
 }
 
 /**
@@ -653,7 +804,7 @@ async function resolveMissingPassportsInReportRows(
         return { ok: false, statusCode: 401, message: checksByIdRes.message };
       }
       if (checksByIdRes.ok) {
-        const pick = pickUniquePassport(
+        const pick = pickUniqueCandidate(
           extractLookupRows(checksByIdRes.data),
           (c) => normalizeIdToken(c.labor_id) === normLaborId
         );
@@ -665,6 +816,17 @@ async function resolveMissingPassportsInReportRows(
           };
         }
         if (pick.status === "matched") {
+          if (
+            normLaborName &&
+            pick.displayName &&
+            !namesShareAnyToken(laborName, pick.displayName)
+          ) {
+            return {
+              ok: false,
+              statusCode: 409,
+              message: `Labor ID "${laborId}" is assigned to "${pick.displayName}" in the Travel Agency System, not "${laborName}". Enable Show Passport No on LMIS or correct the Labor ID.`,
+            };
+          }
           matchedPassport = pick.passportNo;
         }
       }
@@ -742,7 +904,10 @@ async function resolveMissingPassportsInReportRows(
       if (applicantsRes.ok) {
         const appRows = extractLookupRows(applicantsRes.data);
         if (normLaborId) {
-          const byId = pickUniquePassport(appRows, (c) => normalizeIdToken(c.labor_id) === normLaborId);
+          const byId = pickUniqueCandidate(
+            appRows,
+            (c) => normalizeIdToken(c.labor_id) === normLaborId
+          );
           if (byId.status === "ambiguous") {
             return {
               ok: false,
@@ -750,7 +915,20 @@ async function resolveMissingPassportsInReportRows(
               message: `Multiple applicants matched Labor ID "${laborId}". Enable Show Passport No on the LMIS page to identify the right applicant.`,
             };
           }
-          if (byId.status === "matched") matchedPassport = byId.passportNo;
+          if (byId.status === "matched") {
+            if (
+              normLaborName &&
+              byId.displayName &&
+              !namesShareAnyToken(laborName, byId.displayName)
+            ) {
+              return {
+                ok: false,
+                statusCode: 409,
+                message: `Labor ID "${laborId}" is assigned to "${byId.displayName}" in the Travel Agency System, not "${laborName}". Enable Show Passport No on LMIS or correct the Labor ID.`,
+              };
+            }
+            matchedPassport = byId.passportNo;
+          }
         }
         if (!matchedPassport && normLaborName) {
           const byName = pickUniquePassport(
@@ -810,12 +988,460 @@ export async function submitLmisReportImport(params: {
   });
 }
 
+const UPDATED_RESULT_TOKENS = new Set([
+  "updated",
+  "changed",
+  "saved",
+  "recorded",
+  "persisted",
+  "issued",
+  "ticketed",
+  "departed",
+  "completed",
+  "success",
+  "ok",
+]);
+
+const UNCHANGED_RESULT_TOKENS = new Set([
+  "unchanged",
+  "already_changed",
+  "already_recorded",
+  "already_departed",
+  "already_ticketed",
+  "already_issued",
+  "replayed",
+]);
+
+const FAILED_RESULT_TOKENS = new Set([
+  "not_found",
+  "ambiguous",
+  "conflict",
+  "labor_id_conflict",
+  "needs_attention",
+  "needs_review",
+  "invalid",
+  "failed",
+  "error",
+  "rejected",
+  "blocked",
+  "skipped",
+]);
+
+function classifyRowResultToken(raw?: string | null): "updated" | "unchanged" | "failed" | "unknown" {
+  const norm = String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+  if (!norm) return "unknown";
+  if (UPDATED_RESULT_TOKENS.has(norm)) return "updated";
+  if (UNCHANGED_RESULT_TOKENS.has(norm)) return "unchanged";
+  if (FAILED_RESULT_TOKENS.has(norm)) return "failed";
+  return "unknown";
+}
+
+function inferSubmittedKindForLine(
+  submitted: Record<string, unknown>[],
+  lineNum?: number
+): "departure" | "ticket" | null {
+  if (!lineNum || lineNum < 1 || lineNum > submitted.length) return null;
+  const item = submitted[lineNum - 1];
+  if (!item) return null;
+  return item.ticket_status || String(item.status || "") === "Ticketed"
+    ? "ticket"
+    : "departure";
+}
+
+function inferRowKind(
+  row: DepartureImportRowResult,
+  submitted: Record<string, unknown>[],
+  idx: number
+): "departure" | "ticket" | "unknown" {
+  const explicitType = String(row.type || row.record_type || "")
+    .trim()
+    .toLowerCase();
+  if (explicitType === "ticket" || explicitType === "flight_ticket") return "ticket";
+  if (explicitType === "departure") return "departure";
+  if (
+    row.ticket_status !== undefined &&
+    row.ticket_status !== null &&
+    String(row.ticket_status).trim() !== ""
+  ) {
+    return "ticket";
+  }
+  if (
+    row.ticket_number !== undefined &&
+    row.ticket_number !== null &&
+    String(row.ticket_number).trim() !== ""
+  ) {
+    return "ticket";
+  }
+  if (
+    String(row.status || "")
+      .trim()
+      .toLowerCase() === "ticketed"
+  ) {
+    return "ticket";
+  }
+  const byLine = inferSubmittedKindForLine(submitted, Number(row.line || idx + 1));
+  if (byLine) return byLine;
+  return "unknown";
+}
+
+function combineGroupOutcomes(
+  outcomes: Array<{ outcome: "updated" | "unchanged" | "failed"; reason?: string }>
+): { outcome: DepartureGroupOutcome; reason?: string } {
+  if (outcomes.length === 0) return { outcome: "none" };
+  const failed = outcomes.find((o) => o.outcome === "failed");
+  if (failed) {
+    return { outcome: "failed", reason: failed.reason };
+  }
+  if (outcomes.some((o) => o.outcome === "updated")) {
+    return { outcome: "updated" };
+  }
+  return { outcome: "unchanged" };
+}
+
+/**
+ * Inspects the actual backend response from `placement.write?op=import_departure_report`
+ * to confirm whether Departure / Ticket records actually persisted, failed per-row, or returned
+ * a non-persisting dry-run/empty response. Never assumes HTTP 200 means database mutation.
+ */
+export function evaluateDepartureImportResponse(
+  data: DepartureImportResponse | null | undefined,
+  submittedRecords: Record<string, unknown>[] = []
+): DepartureImportEvaluation {
+  const wantDeparture = submittedRecords.some(
+    (r) => !r.ticket_status && String(r.status || "") !== "Ticketed"
+  );
+  const wantTicket = submittedRecords.some(
+    (r) => Boolean(r.ticket_status) || String(r.status || "") === "Ticketed"
+  );
+
+  if (!data || typeof data !== "object") {
+    return {
+      persisted: false,
+      allSucceeded: false,
+      partialFailure: false,
+      isDryRun: false,
+      departureOutcome: wantDeparture ? "failed" : "none",
+      ticketOutcome: wantTicket ? "failed" : "none",
+      updatedCount: 0,
+      unchangedCount: 0,
+      failedCount: submittedRecords.length || 1,
+      errorMessage: "Backend returned an empty response and did not confirm saving changes.",
+      successSummaryText: "",
+    };
+  }
+
+  if (data.dry_run === true || data.dry_run === 1) {
+    return {
+      persisted: false,
+      allSucceeded: false,
+      partialFailure: false,
+      isDryRun: true,
+      departureOutcome: wantDeparture ? "failed" : "none",
+      ticketOutcome: wantTicket ? "failed" : "none",
+      updatedCount: 0,
+      unchangedCount: 0,
+      failedCount: submittedRecords.length || 1,
+      errorMessage: "Backend returned a preview (dry run) without saving changes to the database.",
+      successSummaryText: "",
+    };
+  }
+
+  if (
+    data.ok === false ||
+    data.success === false ||
+    Boolean(data.error) ||
+    (Array.isArray(data.errors) && data.errors.length > 0)
+  ) {
+    const errText =
+      (typeof data.error === "string" && data.error.trim()) ||
+      (Array.isArray(data.errors) && data.errors.length > 0
+        ? data.errors.map((e) => (typeof e === "string" ? e : JSON.stringify(e))).join(" • ")
+        : "") ||
+      String(data.message || data.reason || "").trim() ||
+      "Backend rejected the Departure/Ticket update.";
+    return {
+      persisted: false,
+      allSucceeded: false,
+      partialFailure: false,
+      isDryRun: false,
+      departureOutcome: wantDeparture ? "failed" : "none",
+      ticketOutcome: wantTicket ? "failed" : "none",
+      departureReason: wantDeparture ? errText : undefined,
+      ticketReason: wantTicket ? errText : undefined,
+      updatedCount: 0,
+      unchangedCount: 0,
+      failedCount: submittedRecords.length || 1,
+      errorMessage: errText,
+      successSummaryText: "",
+    };
+  }
+
+  const rows = Array.isArray(data.rows) ? data.rows : [];
+  const summary =
+    data.summary && typeof data.summary === "object" ? data.summary : undefined;
+
+  if (rows.length > 0) {
+    const depItems: Array<{ outcome: "updated" | "unchanged" | "failed"; reason?: string }> = [];
+    const tktItems: Array<{ outcome: "updated" | "unchanged" | "failed"; reason?: string }> = [];
+    const genericItems: Array<{ outcome: "updated" | "unchanged" | "failed"; reason?: string }> = [];
+    const failureReasons: string[] = [];
+    const persistedDescriptions: string[] = [];
+
+    let updatedCount = 0;
+    let unchangedCount = 0;
+    let failedCount = 0;
+
+    rows.forEach((row, idx) => {
+      const cls = classifyRowResultToken(row.result || row.outcome || row.status);
+      const rowReason = String(row.reason || row.error || row.message || "").trim();
+      let mapped: "updated" | "unchanged" | "failed";
+      if (cls === "updated") {
+        mapped = "updated";
+        updatedCount++;
+      } else if (cls === "unchanged") {
+        mapped = "unchanged";
+        unchangedCount++;
+      } else if (cls === "failed") {
+        mapped = "failed";
+        failedCount++;
+      } else {
+        // Unknown row result must NOT be treated as updated
+        mapped = "failed";
+        failedCount++;
+      }
+
+      if (mapped === "failed") {
+        const prefix = row.result ? `${row.result}: ` : "";
+        failureReasons.push(
+          rowReason ? `${prefix}${rowReason}` : `${row.result || "unconfirmed"} on line ${row.line || idx + 1}`
+        );
+      } else {
+        const labelParts = [
+          row.departure_status ? `Departure: ${row.departure_status}` : "",
+          row.ticket_status
+            ? `Ticket: ${row.ticket_status}${row.ticket_number ? ` (${row.ticket_number}${row.flight_number ? ` • ${row.flight_number}` : ""})` : ""}`
+            : "",
+        ].filter(Boolean);
+        if (labelParts.length > 0) {
+          persistedDescriptions.push(labelParts.join(" • "));
+        }
+      }
+
+      const kind = inferRowKind(row, submittedRecords, idx);
+      const entry = { outcome: mapped, reason: rowReason || row.result || undefined };
+      if (kind === "departure") depItems.push(entry);
+      else if (kind === "ticket") tktItems.push(entry);
+      else genericItems.push(entry);
+    });
+
+    const depRes =
+      depItems.length > 0
+        ? combineGroupOutcomes(depItems)
+        : wantDeparture && genericItems.length > 0
+        ? combineGroupOutcomes(genericItems)
+        : wantDeparture
+        ? { outcome: "none" as DepartureGroupOutcome }
+        : { outcome: "none" as DepartureGroupOutcome };
+    const tktRes =
+      tktItems.length > 0
+        ? combineGroupOutcomes(tktItems)
+        : wantTicket && genericItems.length > 0
+        ? combineGroupOutcomes(genericItems)
+        : wantTicket
+        ? { outcome: "none" as DepartureGroupOutcome }
+        : { outcome: "none" as DepartureGroupOutcome };
+
+    const successCount = updatedCount + unchangedCount;
+    const persisted = successCount > 0;
+    const allSucceeded = persisted && failedCount === 0;
+    const partialFailure = persisted && failedCount > 0;
+    const serverMsg = String(data.message || data.reason || "").trim();
+
+    return {
+      persisted,
+      allSucceeded,
+      partialFailure,
+      isDryRun: false,
+      departureOutcome: depRes.outcome,
+      departureReason: depRes.reason,
+      ticketOutcome: tktRes.outcome,
+      ticketReason: tktRes.reason,
+      updatedCount,
+      unchangedCount,
+      failedCount,
+      errorMessage:
+        failedCount > 0
+          ? failureReasons.join(" • ") || serverMsg || "One or more records were not saved by backend."
+          : undefined,
+      successSummaryText:
+        serverMsg ||
+        persistedDescriptions.join(" • ") ||
+        `${updatedCount} updated${unchangedCount > 0 ? `, ${unchangedCount} already up to date` : ""}`,
+    };
+  }
+
+  if (summary) {
+    const updatedCount = Number(
+      summary.updated ??
+        summary.changed ??
+        summary.saved ??
+        summary.recorded ??
+        summary.persisted ??
+        0
+    );
+    const unchangedCount = Number(
+      summary.unchanged ??
+        summary.already_changed ??
+        summary.already_recorded ??
+        summary.already_departed ??
+        summary.already_ticketed ??
+        summary.already_issued ??
+        0
+    );
+    const failedCount =
+      Number(summary.not_found ?? 0) +
+      Number(summary.ambiguous ?? 0) +
+      Number(summary.conflict ?? 0) +
+      Number(summary.labor_id_conflict ?? 0) +
+      Number(summary.needs_attention ?? 0) +
+      Number(summary.needs_review ?? 0) +
+      Number(summary.invalid ?? 0) +
+      Number(summary.failed ?? 0) +
+      Number(summary.rejected ?? 0) +
+      Number(summary.blocked ?? 0) +
+      Number(summary.skipped ?? 0);
+
+    const successCount = updatedCount + unchangedCount;
+    const persisted = successCount > 0;
+    const allSucceeded = persisted && failedCount === 0;
+    const partialFailure = persisted && failedCount > 0;
+    const serverMsg = String(data.message || data.reason || "").trim();
+
+    const summaryFailParts: string[] = [];
+    for (const k of [
+      "not_found",
+      "ambiguous",
+      "conflict",
+      "labor_id_conflict",
+      "needs_attention",
+      "needs_review",
+      "invalid",
+      "failed",
+      "rejected",
+      "blocked",
+      "skipped",
+    ]) {
+      if (Number(summary[k] ?? 0) > 0) {
+        summaryFailParts.push(`${summary[k]} ${k.replace(/_/g, " ")}`);
+      }
+    }
+
+    return {
+      persisted,
+      allSucceeded,
+      partialFailure,
+      isDryRun: false,
+      departureOutcome: wantDeparture
+        ? allSucceeded
+          ? updatedCount > 0
+            ? "updated"
+            : "unchanged"
+          : persisted
+          ? "unchanged"
+          : "failed"
+        : "none",
+      ticketOutcome: wantTicket
+        ? allSucceeded
+          ? updatedCount > 0
+            ? "updated"
+            : "unchanged"
+          : "failed"
+        : "none",
+      updatedCount,
+      unchangedCount,
+      failedCount: failedCount || (persisted ? 0 : submittedRecords.length || 1),
+      errorMessage:
+        !allSucceeded
+          ? serverMsg ||
+            summaryFailParts.join(", ") ||
+            "Backend processed the request with 0 saved updates."
+          : undefined,
+      successSummaryText:
+        serverMsg ||
+        `${updatedCount} updated${unchangedCount > 0 ? `, ${unchangedCount} already up to date` : ""}`,
+    };
+  }
+
+  // Flat single-record object response: require explicit positive confirmation fields
+  const flatResultClass = classifyRowResultToken(data.result);
+  const hasExplicitPersistenceSignal =
+    flatResultClass === "updated" ||
+    flatResultClass === "unchanged" ||
+    (Array.isArray(data.updated_fields) && data.updated_fields.length > 0) ||
+    (data.ok === true &&
+      Boolean(
+        data.placement ||
+          data.applicant ||
+          data.departure_status ||
+          data.ticket_status ||
+          data.ticket_number ||
+          data.departed_on
+      ));
+
+  if (flatResultClass === "failed" || !hasExplicitPersistenceSignal) {
+    const serverMsg = String(data.message || data.reason || "").trim();
+    return {
+      persisted: false,
+      allSucceeded: false,
+      partialFailure: false,
+      isDryRun: false,
+      departureOutcome: wantDeparture ? "failed" : "none",
+      ticketOutcome: wantTicket ? "failed" : "none",
+      updatedCount: 0,
+      unchangedCount: 0,
+      failedCount: submittedRecords.length || 1,
+      errorMessage:
+        serverMsg ||
+        "Backend returned HTTP 200 without confirming any database update.",
+      successSummaryText: "",
+    };
+  }
+
+  const outcomeKind: DepartureGroupOutcome =
+    flatResultClass === "unchanged" ? "unchanged" : "updated";
+  const serverMsg = String(data.message || data.reason || "").trim();
+  const flatParts = [
+    data.departure_status ? `Departure: ${data.departure_status}` : "",
+    data.ticket_status
+      ? `Ticket: ${data.ticket_status}${data.ticket_number ? ` (${data.ticket_number}${data.flight_number ? ` • ${data.flight_number}` : ""})` : ""}`
+      : "",
+  ].filter(Boolean);
+
+  return {
+    persisted: true,
+    allSucceeded: true,
+    partialFailure: false,
+    isDryRun: false,
+    departureOutcome: wantDeparture ? outcomeKind : "none",
+    ticketOutcome: wantTicket ? outcomeKind : "none",
+    updatedCount: outcomeKind === "updated" ? submittedRecords.length || 1 : 0,
+    unchangedCount: outcomeKind === "unchanged" ? submittedRecords.length || 1 : 0,
+    failedCount: 0,
+    successSummaryText:
+      serverMsg || flatParts.join(" • ") || "Saved to Travel Agency System.",
+  };
+}
+
 /**
  * Directly invokes `placement.write?op=import_departure_report` with `{ report: [...] }`
  * containing strictly separated Departure and/or Flight Ticket records matching the
  * backend schemas. Resolves missing `passport_no` strictly via `labor_id` / unique
  * normalized `full_name` when Passport No is hidden on the LMIS detail sidebar, and
  * rejects name-only requests if `passport_no` still cannot be established.
+ * Evaluates backend response semantics strictly so HTTP 200 non-updates never report fake success.
  */
 export async function submitLmisDepartureImport(params: {
   session: ExtensionAuthSession;
@@ -878,7 +1504,7 @@ export async function submitLmisDepartureImport(params: {
     };
   }
 
-  return postAgencyRpc<DepartureImportResponse>(
+  const rpcRes = await postAgencyRpc<DepartureImportResponse>(
     params.session,
     "agency_tracking.api.placement.write",
     "import_departure_report",
@@ -886,4 +1512,31 @@ export async function submitLmisDepartureImport(params: {
       report: reportRows,
     }
   );
+
+  if (!rpcRes.ok) {
+    return rpcRes;
+  }
+
+  const evaluation = evaluateDepartureImportResponse(rpcRes.data, reportRows);
+  if (!evaluation.persisted) {
+    return {
+      ok: false,
+      statusCode: rpcRes.statusCode,
+      data: rpcRes.data,
+      evaluation,
+      message:
+        evaluation.errorMessage ||
+        "Backend did not save Departure or Ticket changes.",
+    };
+  }
+
+  return {
+    ok: true,
+    statusCode: rpcRes.statusCode,
+    data: rpcRes.data,
+    evaluation,
+    message: evaluation.partialFailure
+      ? evaluation.errorMessage || "Partial sync failure."
+      : evaluation.successSummaryText,
+  };
 }

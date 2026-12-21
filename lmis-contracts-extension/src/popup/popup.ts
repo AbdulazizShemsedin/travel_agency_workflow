@@ -48,6 +48,7 @@ import {
   submitLmisContractsImport,
   submitLmisDepartureImport,
   submitLmisReportImport,
+  type DepartureImportEvaluation,
   type UnifiedLmisPackage,
 } from "../lib/agencyClient";
 
@@ -455,8 +456,10 @@ async function syncDeparturePayloadToBackend(
 ): Promise<{
   attempted: boolean;
   ok: boolean;
+  partialFailure?: boolean;
   incompleteTicketOnly: boolean;
   summaryText: string;
+  evaluation?: DepartureImportEvaluation;
   requiresAuth?: boolean;
 }> {
   if (!authSession) {
@@ -517,41 +520,76 @@ async function syncDeparturePayloadToBackend(
       attempted: true,
       ok: false,
       incompleteTicketOnly: false,
+      evaluation: depRes.evaluation,
       summaryText: depRes.message || "Departure & Ticket sync failed.",
+    };
+  }
+
+  const evaluation = depRes.evaluation;
+  const heldTicketNote = !bundle.ticketComplete
+    ? "Open 'Get Ticket' on LMIS and Rescan to sync flight number and flight date"
+    : "";
+
+  if (evaluation?.partialFailure) {
+    void notifyOpenAgencyTabsOfImport(authSession.agencyOrigin);
+    const parts: string[] = [];
+    if (evaluation.departureOutcome === "updated" || evaluation.departureOutcome === "unchanged") {
+      parts.push(
+        `Departure ${evaluation.departureOutcome === "unchanged" ? "verified" : "saved"} (${scan.departure_status})`
+      );
+    } else if (evaluation.departureOutcome === "failed") {
+      parts.push(
+        `Departure failed${evaluation.departureReason ? ` (${evaluation.departureReason})` : ""}`
+      );
+    }
+    if (evaluation.ticketOutcome === "updated" || evaluation.ticketOutcome === "unchanged") {
+      parts.push(
+        `Ticket ${evaluation.ticketOutcome === "unchanged" ? "verified" : "saved"} (${scan.ticket.ticket_status})`
+      );
+    } else if (evaluation.ticketOutcome === "failed") {
+      parts.push(
+        `Ticket failed${evaluation.ticketReason ? ` (${evaluation.ticketReason})` : ""}`
+      );
+    }
+    if (heldTicketNote) parts.push(heldTicketNote);
+    return {
+      attempted: true,
+      ok: false,
+      partialFailure: true,
+      incompleteTicketOnly: !bundle.ticketComplete,
+      evaluation,
+      summaryText: parts.join(" • ") || evaluation.errorMessage || "Partial sync failure.",
     };
   }
 
   lastSubmittedDepartureKey = dedupKey;
   void notifyOpenAgencyTabsOfImport(authSession.agencyOrigin);
 
-  const serverMsg = String(depRes.data.message || depRes.data.reason || "").trim();
-  const heldTicketNote = !bundle.ticketComplete
-    ? "Open 'Get Ticket' on LMIS and Rescan to sync flight number and flight date"
-    : "";
-
-  if (serverMsg) {
-    return {
-      attempted: true,
-      ok: true,
-      incompleteTicketOnly: !bundle.ticketComplete,
-      summaryText: heldTicketNote ? `${serverMsg} • ${heldTicketNote}` : serverMsg,
-    };
+  // Build summary strictly from backend-verified outcome + submitted values
+  const verifiedParts: string[] = [];
+  if (evaluation?.departureOutcome === "updated" || evaluation?.departureOutcome === "unchanged") {
+    const verb = evaluation.departureOutcome === "updated" ? "saved" : "unchanged";
+    verifiedParts.push(`Departure: ${scan.departure_status} (${verb})`);
   }
-
-  const depPart = bundle.departure ? `Departure: ${bundle.departure.status}` : "";
-  const ticketPart =
-    bundle.ticket && bundle.ticketComplete
-      ? bundle.ticket.ticket_status === "Ticketed"
-        ? `Ticket: Ticketed (${bundle.ticket.ticket_number}${bundle.ticket.flight_number ? ` • ${bundle.ticket.flight_number}` : ""})`
-        : "Ticket: Pending"
-      : "";
-  const parts = [depPart, ticketPart, heldTicketNote].filter(Boolean);
+  if (evaluation?.ticketOutcome === "updated" || evaluation?.ticketOutcome === "unchanged") {
+    const verb = evaluation.ticketOutcome === "updated" ? "saved" : "unchanged";
+    const tktLabel =
+      scan.ticket.ticket_status === "Ticketed" && scan.ticket.ticket_number
+        ? `${scan.ticket.ticket_status} (${scan.ticket.ticket_number}${scan.ticket.flight_number ? ` • ${scan.ticket.flight_number}` : ""})`
+        : scan.ticket.ticket_status;
+    verifiedParts.push(`Ticket: ${tktLabel} (${verb})`);
+  }
+  if (verifiedParts.length === 0 && evaluation?.successSummaryText) {
+    verifiedParts.push(evaluation.successSummaryText);
+  }
+  if (heldTicketNote) verifiedParts.push(heldTicketNote);
 
   return {
     attempted: true,
     ok: true,
     incompleteTicketOnly: !bundle.ticketComplete,
-    summaryText: parts.length > 0 ? parts.join(" • ") : "Saved to Travel Agency System.",
+    evaluation,
+    summaryText: verifiedParts.join(" • ") || "Saved to Travel Agency System.",
   };
 }
 
@@ -1158,15 +1196,20 @@ async function handleSaveToSystem() {
       ...parts,
       ...(departureNote ? [departureNote] : []),
       ...(incompleteTicketMsg ? [incompleteTicketMsg] : []),
-      ...(departureFailedMsg ? [`Departure/Ticket sync failed: ${departureFailedMsg}`] : []),
+      ...(departureFailedMsg ? [departureFailedMsg] : []),
     ];
 
     if (departureFailedMsg) {
       hasSavedCurrentExtraction = false;
+      const depPartOk = Boolean(departureNote);
       showStatus(
         "error",
-        lmisCheckSaved
+        lmisCheckSaved && depPartOk
+          ? "LMIS check saved — Partial Departure/Ticket failure"
+          : lmisCheckSaved
           ? "LMIS check saved — Departure/Ticket sync failed"
+          : depPartOk
+          ? "Partial Departure/Ticket sync failure"
           : "LMIS & Departure sync failed",
         combinedDetails.join(" • ")
       );

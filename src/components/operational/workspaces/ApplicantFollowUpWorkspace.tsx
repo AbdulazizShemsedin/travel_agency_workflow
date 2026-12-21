@@ -4281,6 +4281,46 @@ export function ApplicantFollowUpWorkspace({
                         </div>
                       )}
 
+                      {Boolean(
+                        (currentRow.plc as any)?.ticket_status ||
+                          (currentRow.ticket as any)?.ticket_status
+                      ) && (
+                        <div className="space-y-0.5">
+                          <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                            LMIS Ticket Status
+                          </Label>
+                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between font-semibold text-slate-800 dark:text-zinc-200">
+                            <span className="truncate">
+                              {(currentRow.plc as any)?.ticket_status ||
+                                (currentRow.ticket as any)?.ticket_status}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {Boolean(
+                        (currentRow.departure as any)?.departure_date ||
+                          (currentRow.departure as any)?.departure_time ||
+                          (currentRow.departure as any)?.departed_on
+                      ) && (
+                        <div className="space-y-0.5">
+                          <Label className="text-[10px] font-semibold text-slate-600 dark:text-zinc-400">
+                            LMIS Departed On
+                          </Label>
+                          <div className="h-7 sm:h-7.5 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#16161d] flex items-center justify-between font-mono text-slate-800 dark:text-zinc-200">
+                            <span className="truncate">
+                              {(currentRow.departure as any)?.departed_on ||
+                                [
+                                  (currentRow.departure as any)?.departure_date,
+                                  (currentRow.departure as any)?.departure_time,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" ")}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
                       {/* Field 4: Medical 2 Result */}
                       {showsMedical2(
                         currentRow.gender || currentRow.applicant?.gender || (currentRow.plc as any)?.applicant_gender || (currentRow.plc as any)?.gender,
