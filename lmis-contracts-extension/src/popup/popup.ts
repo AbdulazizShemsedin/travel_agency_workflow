@@ -23,6 +23,12 @@ import {
   type ApplicantDetailScanResult,
 } from "../lib/applicantDetailScanner";
 import {
+  buildDepartureExtractionPayload,
+  scanPageForApplicantDeparture,
+  type DepartureDetailScanResult,
+  type DepartureExtractionPayload,
+} from "../lib/departureDetailScanner";
+import {
   scanPageForLmisReport,
   type LmisReportScanResult,
 } from "../lib/statusReportScanner";
@@ -66,6 +72,18 @@ const btnCopyDiagnostics = document.getElementById("btn-copy-diagnostics") as HT
 // Utility & Status DOM elements
 const btnRetry = document.getElementById("btn-retry") as HTMLButtonElement;
 const btnNextPage = document.getElementById("btn-next-page") as HTMLButtonElement;
+const btnExtractDeparture = document.getElementById("btn-extract-departure") as HTMLButtonElement;
+const departurePreviewCard = document.getElementById("departure-preview-card") as HTMLElement;
+const departureStatusPill = document.getElementById("departure-status-pill") as HTMLSpanElement;
+const btnCloseDeparture = document.getElementById("btn-close-departure") as HTMLButtonElement;
+const departureNotice = document.getElementById("departure-notice") as HTMLDivElement;
+const departureDetailsGrid = document.getElementById("departure-details-grid") as HTMLDivElement;
+const departureWarnings = document.getElementById("departure-warnings") as HTMLDivElement;
+const departureCopyRow = document.getElementById("departure-copy-row") as HTMLDivElement;
+const btnCopyDepartureJson = document.getElementById("btn-copy-departure-json") as HTMLButtonElement;
+const departureCopyFeedback = document.getElementById("departure-copy-feedback") as HTMLSpanElement;
+const departureJsonDetails = document.getElementById("departure-json-details") as HTMLDetailsElement;
+const departureJsonPre = document.getElementById("departure-json-pre") as HTMLPreElement;
 const statusCard = document.getElementById("status-card") as HTMLElement;
 const statusTitle = document.getElementById("status-title") as HTMLDivElement;
 const statusDetail = document.getElementById("status-detail") as HTMLDivElement;
@@ -121,6 +139,8 @@ let pendingContractsPkg: UnifiedLmisPackage | null = null;
 let pendingReportText = "";
 let hasSavedCurrentExtraction = false;
 let isSubmittingBackend = false;
+let isExtractingDeparture = false;
+let lastDeparturePayload: DepartureExtractionPayload | null = null;
 
 function showStatus(kind: "working" | "success" | "error" | "hidden", title = "", detail = "") {
   if (kind === "hidden") {
@@ -260,6 +280,207 @@ function getFetchedCountDescription(): string {
 function updateActionButtonsState() {
   btnRetry.disabled = isSubmittingBackend;
   btnNextPage.disabled = isSubmittingBackend;
+  if (btnExtractDeparture) {
+    btnExtractDeparture.disabled = isExtractingDeparture;
+  }
+}
+
+function appendDetailGridRow(container: HTMLElement, label: string, value: string) {
+  const lbl = document.createElement("span");
+  lbl.className = "detail-label";
+  lbl.textContent = label;
+  const val = document.createElement("span");
+  val.className = "detail-value";
+  val.textContent = value;
+  container.appendChild(lbl);
+  container.appendChild(val);
+}
+
+function renderDeparturePreview(
+  scan: DepartureDetailScanResult | null,
+  payload: DepartureExtractionPayload | null,
+  message?: string
+) {
+  if (!departurePreviewCard) return;
+
+  if (!scan || !scan.isApplicantDetailPage || !payload) {
+    lastDeparturePayload = null;
+    departurePreviewCard.style.display = "flex";
+    departureStatusPill.textContent = "Not detected";
+    departureStatusPill.className = "dep-status-pill dep-missing";
+    departureNotice.textContent =
+      message ||
+      "Open an LMIS Applicant Detail page first, then click Extract departure information.";
+    departureDetailsGrid.innerHTML = "";
+    departureDetailsGrid.style.display = "none";
+    departureWarnings.innerHTML = "";
+    departureWarnings.style.display = "none";
+    departureCopyRow.style.display = "none";
+    departureJsonDetails.style.display = "none";
+    departureJsonPre.textContent = "";
+    return;
+  }
+
+  lastDeparturePayload = payload;
+  const { applicant, departure, ticket, warnings } = scan;
+
+  const pillCssSuffix =
+    payload.status === "Departed"
+      ? "departed"
+      : payload.status === "Ticketed"
+      ? "ticketed"
+      : payload.status === "Not departed"
+      ? "not_departed"
+      : payload.status === "Unknown"
+      ? "unknown"
+      : payload.status === "Ambiguous"
+      ? "ambiguous"
+      : "pending";
+
+  departurePreviewCard.style.display = "flex";
+  departureStatusPill.textContent = payload.status;
+  departureStatusPill.className = `dep-status-pill dep-${pillCssSuffix}`;
+  departureNotice.textContent =
+    message || "Preview only — extracted locally and not sent to Travel Agency System.";
+
+  departureDetailsGrid.innerHTML = "";
+  appendDetailGridRow(departureDetailsGrid, "Applicant", payload.labor_name || "—");
+  appendDetailGridRow(departureDetailsGrid, "Passport No", payload.passport_no || "Not shown");
+  appendDetailGridRow(departureDetailsGrid, "Labor ID", payload.labor_id || "Not shown");
+  if (applicant.unclassified_reference) {
+    appendDetailGridRow(departureDetailsGrid, "Profile Ref", applicant.unclassified_reference);
+  }
+  appendDetailGridRow(departureDetailsGrid, "Status", payload.status);
+  appendDetailGridRow(departureDetailsGrid, "Ticket Status", payload.ticket_status);
+  appendDetailGridRow(departureDetailsGrid, "Ticket No", payload.ticket_number || "—");
+  appendDetailGridRow(departureDetailsGrid, "Airline", payload.airline || "Not available");
+  appendDetailGridRow(departureDetailsGrid, "Flight No", payload.flight_number || "—");
+  appendDetailGridRow(departureDetailsGrid, "Departure Date", payload.departure_date || "—");
+  appendDetailGridRow(departureDetailsGrid, "Departure Time", payload.departure_time || "—");
+  if (ticket.pnr) {
+    appendDetailGridRow(departureDetailsGrid, "PNR", ticket.pnr);
+  }
+  appendDetailGridRow(
+    departureDetailsGrid,
+    "Departed on",
+    departure.raw_departure_status || departure.normalized_departure_status
+  );
+  departureDetailsGrid.style.display = "grid";
+
+  departureWarnings.innerHTML = "";
+  if (warnings.length > 0) {
+    warnings.forEach((w) => {
+      const div = document.createElement("div");
+      div.textContent = w;
+      departureWarnings.appendChild(div);
+    });
+    departureWarnings.style.display = "flex";
+  } else {
+    departureWarnings.style.display = "none";
+  }
+
+  departureCopyFeedback.textContent = "";
+  departureCopyRow.style.display = "flex";
+  departureJsonDetails.style.display = "block";
+  departureJsonPre.textContent = JSON.stringify(payload, null, 2);
+}
+
+async function scanDepartureAllFrames(): Promise<DepartureDetailScanResult | null> {
+  if (!activeTabId) return null;
+  const customDomains = await getAuthorizedCustomDomains();
+  const runOnce = async (): Promise<DepartureDetailScanResult | null> => {
+    const exec = await chromeExt.scripting.executeScript({
+      target: { tabId: activeTabId, allFrames: true },
+      func: scanPageForApplicantDeparture,
+    });
+    for (const frame of exec || []) {
+      const res = frame?.result as DepartureDetailScanResult | undefined;
+      if (!res?.isApplicantDetailPage) continue;
+      const host = extractPortalHostname(res.pageUrl);
+      if (
+        frame.frameId !== 0 &&
+        host &&
+        host !== activeDomain &&
+        !isAuthorizedPortalDomain(host, customDomains)
+      ) {
+        continue;
+      }
+      return res;
+    }
+    return null;
+  };
+
+  let scan = await runOnce();
+  // Brief bounded poll for dynamically rendered timelines or Flight Ticket PDF modal spinner
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const waitingForTimeline =
+      !scan?.isApplicantDetailPage ||
+      scan.departure.normalized_departure_status === "missing";
+    const waitingForModalItinerary =
+      Boolean(scan?.ticket.ticket_itinerary_modal_open) &&
+      !scan?.ticket.flight_number &&
+      !scan?.ticket.flight_departure_date;
+    if (!waitingForTimeline && !waitingForModalItinerary) {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 150));
+    const nextScan = await runOnce();
+    if (nextScan) {
+      scan = nextScan;
+    }
+  }
+  return scan;
+}
+
+async function handleExtractDepartureClick() {
+  if (isExtractingDeparture) return;
+  if (!activeTabId || !activeDomain) {
+    renderDeparturePreview(null, null, "Open an LMIS Applicant Detail tab first.");
+    return;
+  }
+  if (!domainAuthorized) {
+    renderDeparturePreview(
+      null,
+      null,
+      "Allow website access above first, then click Extract departure information."
+    );
+    return;
+  }
+
+  isExtractingDeparture = true;
+  updateActionButtonsState();
+  if (departurePreviewCard && departureNotice) {
+    departurePreviewCard.style.display = "flex";
+    departureStatusPill.textContent = "Scanning…";
+    departureStatusPill.className = "dep-status-pill dep-pending";
+    departureNotice.textContent = "Inspecting LMIS Applicant Detail page…";
+    departureDetailsGrid.style.display = "none";
+    departureWarnings.style.display = "none";
+    departureCopyRow.style.display = "none";
+    departureJsonDetails.style.display = "none";
+  }
+  try {
+    const scan = await scanDepartureAllFrames();
+    if (!scan || !scan.isApplicantDetailPage) {
+      renderDeparturePreview(
+        null,
+        null,
+        "Current tab is not recognized as an LMIS Applicant Detail page."
+      );
+      return;
+    }
+    const payload = buildDepartureExtractionPayload({ scan });
+    renderDeparturePreview(scan, payload);
+  } catch {
+    renderDeparturePreview(
+      null,
+      null,
+      "Could not inspect this page for departure information. Reload the tab and try again."
+    );
+  } finally {
+    isExtractingDeparture = false;
+    updateActionButtonsState();
+  }
 }
 
 function buildCurrentContractsPackage(): UnifiedLmisPackage | null {
@@ -921,6 +1142,41 @@ btnAuthorizeDomain?.addEventListener("click", async () => {
 
 btnRetry?.addEventListener("click", () => {
   void runPageDetection(false);
+});
+
+btnExtractDeparture?.addEventListener("click", () => {
+  void handleExtractDepartureClick();
+});
+
+btnCloseDeparture?.addEventListener("click", () => {
+  if (departurePreviewCard) departurePreviewCard.style.display = "none";
+});
+
+btnCopyDepartureJson?.addEventListener("click", async () => {
+  if (!lastDeparturePayload) return;
+  const serialized = JSON.stringify(lastDeparturePayload, null, 2);
+  try {
+    await navigator.clipboard.writeText(serialized);
+    departureCopyFeedback.textContent = "Copied JSON";
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = serialized;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand("copy");
+      departureCopyFeedback.textContent = "Copied JSON";
+    } catch {
+      departureCopyFeedback.textContent = "Copy failed";
+    } finally {
+      document.body.removeChild(ta);
+    }
+  }
+  setTimeout(() => {
+    if (departureCopyFeedback) departureCopyFeedback.textContent = "";
+  }, 1800);
 });
 
 btnNextPage?.addEventListener("click", async () => {

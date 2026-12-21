@@ -580,7 +580,7 @@ export async function importMusanedReportV2(
 ): Promise<V2MusanedImportResponse> {
   const cleanUrl = String(fileUrl || "").trim();
   if (!cleanUrl) {
-    throw new ApiV2Error("A valid uploaded .xlsx file URL is required for Musaned import.", 400);
+    throw new ApiV2Error("A valid uploaded spreadsheet file URL is required for Musaned import.", 400);
   }
   const cleanReason = typeof options.gapReason === "string" ? options.gapReason.trim() : "";
   const res = await requestV2<any>(

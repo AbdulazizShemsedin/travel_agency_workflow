@@ -309,4 +309,39 @@ describe("Musaned Bulk Excel Extractor, Matching & Agency Registration", () => {
     assert.ok(wsSrc.includes("Import anyway"));
     assert.ok(wsSrc.includes("activeResponse.continuity"));
   });
+
+  test("Musaned Doc accepts .xls, .xlsx, .xlsm, .xlsb, and .csv without frontend .xls rejection", async () => {
+    const repoRoot = path.resolve(__dirname, "..");
+    const {
+      isSupportedMusanedSpreadsheetFile,
+      MUSANED_SPREADSHEET_INPUT_ACCEPT,
+    } = await import("../src/lib/musaned/file-formats");
+
+    for (const validName of [
+      "musaned.xlsx",
+      "legacy-export.xls",
+      "MACRO_WORKBOOK.XLSM",
+      "binary-sheet.xlsb",
+      "report.csv",
+      "  trimmed-report.XLS  ",
+    ]) {
+      assert.equal(isSupportedMusanedSpreadsheetFile(validName), true, validName);
+    }
+
+    for (const invalidName of ["", ".xls", ".xlsx", "contract.pdf", "passport.png", "notes.docx"]) {
+      assert.equal(isSupportedMusanedSpreadsheetFile(invalidName), false, invalidName);
+    }
+
+    for (const ext of [".xlsx", ".xls", ".xlsm", ".xlsb", ".csv"]) {
+      assert.ok(MUSANED_SPREADSHEET_INPUT_ACCEPT.includes(ext), ext);
+    }
+
+    const wsSrc = fs.readFileSync(
+      path.join(repoRoot, "src/components/applicant/MusanedExtractorWorkspace.tsx"),
+      "utf8"
+    );
+    assert.equal(wsSrc.includes("Old .xls Excel files are not supported"), false);
+    assert.ok(wsSrc.includes("isSupportedMusanedSpreadsheetFile"));
+    assert.ok(wsSrc.includes("accept={MUSANED_SPREADSHEET_INPUT_ACCEPT}"));
+  });
 });

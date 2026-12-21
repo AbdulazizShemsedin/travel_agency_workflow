@@ -29,6 +29,10 @@ import {
 } from "@/lib/api/v2/documents";
 import { formatCleanErrorMessage } from "@/lib/utils/error-formatter";
 import { selectMusanedMatches, MusanedSelectionOutcome } from "@/lib/musaned/auto-select";
+import {
+  isSupportedMusanedSpreadsheetFile,
+  MUSANED_SPREADSHEET_INPUT_ACCEPT,
+} from "@/lib/musaned/file-formats";
 import { musanedConflictKey, overwriteMusanedConflicts, MusanedOverwriteResult } from "@/lib/musaned/overwrite-conflicts";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { Input } from "@/components/ui/input";
@@ -188,7 +192,7 @@ export function MusanedExtractorWorkspace() {
         description: `Scanned ${total} row(s): ${matched} matched${wouldCreate ? `, ${wouldCreate} new to register` : ""}. Review before confirming.`,
       });
     } catch (err: unknown) {
-      const msg = formatCleanErrorMessage(err) || "Unable to inspect the uploaded Musaned .xlsx report.";
+      const msg = formatCleanErrorMessage(err) || "Unable to inspect the uploaded Musaned Excel report.";
       setErrorMessage(msg);
       toast.error("Musaned Preview Failed", { description: msg });
     } finally {
@@ -197,15 +201,8 @@ export function MusanedExtractorWorkspace() {
   };
 
   const processSelectedFile = async (file: File) => {
-    const lowerName = file.name.toLowerCase().trim();
-    if (lowerName.endsWith(".xls")) {
-      const msg = "Old .xls Excel files are not supported. Please save it as .xlsx and upload again.";
-      setErrorMessage(msg);
-      toast.error("Unsupported Excel Format (.xls)", { description: msg });
-      return;
-    }
-    if (!lowerName.endsWith(".xlsx")) {
-      const msg = "Please select a valid Musaned .xlsx workbook.";
+    if (!isSupportedMusanedSpreadsheetFile(file.name)) {
+      const msg = "Please select a valid Musaned Excel or spreadsheet file (.xlsx, .xls, .xlsm, .xlsb, or .csv).";
       setErrorMessage(msg);
       toast.error("Invalid File Type", { description: msg });
       return;
@@ -239,7 +236,7 @@ export function MusanedExtractorWorkspace() {
         description: `Scanned ${total} row(s): ${matched} matched${wouldCreate ? `, ${wouldCreate} new to register` : ""}. Review before confirming.`,
       });
     } catch (err: unknown) {
-      const msg = formatCleanErrorMessage(err) || "Unable to inspect the uploaded Musaned .xlsx report.";
+      const msg = formatCleanErrorMessage(err) || "Unable to inspect the uploaded Musaned Excel report.";
       setErrorMessage(msg);
       toast.error("Musaned Preview Failed", { description: msg });
     } finally {
@@ -355,10 +352,10 @@ export function MusanedExtractorWorkspace() {
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Bulk Multi-Applicant Musaned Report Import (.xlsx)
+                Bulk Multi-Applicant Musaned Report Import
               </h2>
               <p className="text-xs text-slate-500 dark:text-zinc-400">
-                Upload a Musaned employment requests report (.xlsx), preview matched candidates and agencies via dry run, and confirm import.
+                Upload a Musaned employment requests Excel report (.xlsx, .xls, .xlsm, .xlsb, or .csv), preview matched candidates and agencies, and confirm import.
               </p>
             </div>
           </div>
@@ -376,7 +373,7 @@ export function MusanedExtractorWorkspace() {
             <input
               ref={fileInputRef}
               type="file"
-              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              accept={MUSANED_SPREADSHEET_INPUT_ACCEPT}
               onChange={handleFileChange}
               className="hidden"
             />
@@ -399,14 +396,14 @@ export function MusanedExtractorWorkspace() {
                   </div>
                   <div>
                     <p className="text-sm font-bold text-slate-900 dark:text-white">
-                      Upload Musaned Excel Report (.xlsx)
+                      Upload Musaned Excel Report
                     </p>
                     <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
-                      Only modern <code>.xlsx</code> workbooks are supported. Old <code>.xls</code> files must be saved as <code>.xlsx</code> first.
+                      Supported formats: <code>.xlsx</code>, <code>.xls</code>, <code>.xlsm</code>, <code>.xlsb</code>, and <code>.csv</code>.
                     </p>
                   </div>
                   <Button type="button" size="sm" className="bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold">
-                    Choose .xlsx Workbook
+                    Choose Excel Workbook
                   </Button>
                 </>
               )}
